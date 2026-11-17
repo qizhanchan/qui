@@ -77,6 +77,7 @@ const (
 	BufferVertex   BufferUsage = 0x20
 	BufferUniform  BufferUsage = 0x40
 	BufferStorage  BufferUsage = 0x80
+	BufferIndirect BufferUsage = 0x100
 )
 
 type VertexFormat uint32
@@ -452,6 +453,8 @@ func (_ *RenderPass) SetIndexBuffer(_ *Buffer, _ IndexFormat, _ uint64, _ uint64
 func (_ *RenderPass) Draw(_ int, _ int, _ int, _ int) {}
 
 func (_ *RenderPass) DrawIndexed(_ int, _ int, _ int, _ int, _ int) {}
+
+func (_ *RenderPass) DrawIndexedIndirect(_ *Buffer, _ uint64) {}
 
 func (_ *RenderPass) SetViewport(_ float32, _ float32, _ float32, _ float32, _ float32, _ float32) {}
 

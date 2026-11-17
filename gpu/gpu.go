@@ -118,6 +118,7 @@ const (
 	BufferVertex              = wgpu.BufferVertex
 	BufferUniform             = wgpu.BufferUniform
 	BufferStorage             = wgpu.BufferStorage
+	BufferIndirect            = wgpu.BufferIndirect
 	VertexFloat32             = wgpu.VertexFloat32
 	VertexFloat32x2           = wgpu.VertexFloat32x2
 	VertexFloat32x3           = wgpu.VertexFloat32x3

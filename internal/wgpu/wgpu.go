@@ -25,6 +25,7 @@ static uint64_t quiFlag(int i) {
     case 11: return WGPUBufferUsage_Uniform;
     case 12: return WGPUBufferUsage_Storage;
     case 13: return WGPUColorWriteMask_All;
+    case 14: return WGPUBufferUsage_Indirect;
     }
     return 0;
 }
@@ -282,14 +283,15 @@ const (
 type BufferUsage uint64
 
 const (
-	BufferMapRead  BufferUsage = 0x1  // WGPUBufferUsage_MapRead
-	BufferMapWrite BufferUsage = 0x2  // WGPUBufferUsage_MapWrite
-	BufferCopySrc  BufferUsage = 0x4  // WGPUBufferUsage_CopySrc
-	BufferCopyDst  BufferUsage = 0x8  // WGPUBufferUsage_CopyDst
-	BufferIndex    BufferUsage = 0x10 // WGPUBufferUsage_Index
-	BufferVertex   BufferUsage = 0x20 // WGPUBufferUsage_Vertex
-	BufferUniform  BufferUsage = 0x40 // WGPUBufferUsage_Uniform
-	BufferStorage  BufferUsage = 0x80 // WGPUBufferUsage_Storage
+	BufferMapRead  BufferUsage = 0x1   // WGPUBufferUsage_MapRead
+	BufferMapWrite BufferUsage = 0x2   // WGPUBufferUsage_MapWrite
+	BufferCopySrc  BufferUsage = 0x4   // WGPUBufferUsage_CopySrc
+	BufferCopyDst  BufferUsage = 0x8   // WGPUBufferUsage_CopyDst
+	BufferIndex    BufferUsage = 0x10  // WGPUBufferUsage_Index
+	BufferVertex   BufferUsage = 0x20  // WGPUBufferUsage_Vertex
+	BufferUniform  BufferUsage = 0x40  // WGPUBufferUsage_Uniform
+	BufferStorage  BufferUsage = 0x80  // WGPUBufferUsage_Storage
+	BufferIndirect BufferUsage = 0x100 // WGPUBufferUsage_Indirect
 )
 
 type VertexFormat uint32
@@ -1316,6 +1318,14 @@ func (p *RenderPass) DrawIndexed(indices, instances, firstIndex, baseVertex, fir
 		C.int32_t(baseVertex), C.uint32_t(firstInstance))
 }
 
+// DrawIndexedIndirect issues one indexed draw with the counts and offsets
+// stored in buffer at offset (five uint32: index count, instance count,
+// first index, base vertex, first instance). The buffer must include
+// BufferIndirect.
+func (p *RenderPass) DrawIndexedIndirect(buffer *Buffer, offset uint64) {
+	C.wgpuRenderPassEncoderDrawIndexedIndirect(p.c, buffer.c, C.uint64_t(offset))
+}
+
 func (p *RenderPass) SetViewport(x, y, w, h, minDepth, maxDepth float32) {
 	C.wgpuRenderPassEncoderSetViewport(p.c, C.float(x), C.float(y), C.float(w), C.float(h), C.float(minDepth), C.float(maxDepth))
 }
@@ -1351,6 +1361,7 @@ func flagConstMismatch() string {
 		{"BufferUniform", uint64(BufferUniform), uint64(C.quiFlag(11))},
 		{"BufferStorage", uint64(BufferStorage), uint64(C.quiFlag(12))},
 		{"colorWriteAll", 0xF, uint64(C.quiFlag(13))},
+		{"BufferIndirect", uint64(BufferIndirect), uint64(C.quiFlag(14))},
 	}
 	for _, c := range checks {
 		if c.got != c.want {
