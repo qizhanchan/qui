@@ -52,11 +52,11 @@ func (b *Buffer) MapReadAsync(off, size uint64) error {
 	if b.mapStatus != nil {
 		return errors.New("wgpu: buffer map already pending or mapped")
 	}
-	// The callback writes the status into C memory: it may run after b
-	// is garbage, so the cell outlives a buffer released mid-map.
-	b.mapStatus = (*C.int)(C.calloc(1, C.size_t(unsafe.Sizeof(C.int(0)))))
+	b.mapStatus = C.quiWGPUMapReadAsync(b.c, C.size_t(off), C.size_t(size))
+	if b.mapStatus == nil {
+		return errors.New("wgpu: cannot allocate async map status")
+	}
 	b.mapOff, b.mapSize = off, size
-	C.quiWGPUMapReadAsync(b.c, C.size_t(off), C.size_t(size), b.mapStatus)
 	return nil
 }
 
@@ -66,17 +66,18 @@ func (b *Buffer) MapState() MapState {
 	if b == nil || b.c == nil || b.mapStatus == nil {
 		return MapUnmapped
 	}
-	if *b.mapStatus == 0 {
+	status := C.quiWGPUMapReadStatus(b.mapStatus)
+	if status == 0 {
 		C.wgpuInstanceProcessEvents(b.dev.inst)
+		status = C.quiWGPUMapReadStatus(b.mapStatus)
 	}
-	switch *b.mapStatus {
+	switch status {
 	case 0:
 		return MapPending
 	case 1:
 		return MapMapped
 	}
-	C.free(unsafe.Pointer(b.mapStatus)) // the map failed (or was aborted)
-	b.mapStatus = nil
+	b.releaseMapRead()
 	return MapUnmapped
 }
 
@@ -88,12 +89,18 @@ func (b *Buffer) ReadMapped() ([]byte, error) {
 	}
 	defer func() {
 		C.wgpuBufferUnmap(b.c)
-		C.free(unsafe.Pointer(b.mapStatus))
-		b.mapStatus = nil
+		b.releaseMapRead()
 	}()
 	p := C.wgpuBufferGetConstMappedRange(b.c, C.size_t(b.mapOff), C.size_t(b.mapSize))
 	if p == nil {
 		return nil, errors.New("wgpu: mapped range")
 	}
 	return append([]byte(nil), unsafe.Slice((*byte)(p), b.mapSize)...), nil
+}
+
+func (b *Buffer) releaseMapRead() {
+	if b.mapStatus != nil {
+		C.quiWGPUReleaseMapRead(b.mapStatus)
+		b.mapStatus = nil
+	}
 }

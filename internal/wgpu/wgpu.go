@@ -595,7 +595,7 @@ type Buffer struct {
 	dev  *Device
 	// MapReadAsync state: a C cell the map callback writes (0 pending,
 	// 1 mapped, −1 failed) and the mapped range.
-	mapStatus       *C.int
+	mapStatus       *C.QuiMapReadStatus
 	mapOff, mapSize uint64
 }
 
@@ -630,6 +630,7 @@ func (b *Buffer) Size() uint64 { return b.size }
 func (b *Buffer) Release() {
 	if b != nil && b.c != nil {
 		C.wgpuBufferRelease(b.c)
+		b.releaseMapRead()
 		b.c = nil
 	}
 }
@@ -640,6 +641,7 @@ func (b *Buffer) Destroy() {
 	if b != nil && b.c != nil {
 		C.wgpuBufferDestroy(b.c)
 		C.wgpuBufferRelease(b.c)
+		b.releaseMapRead()
 		b.c = nil
 	}
 }

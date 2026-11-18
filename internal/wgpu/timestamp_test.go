@@ -2,7 +2,10 @@
 
 package wgpu
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestRenderPassTimestamps(t *testing.T) {
 	d := sharedOrSkip(t)
@@ -63,11 +66,39 @@ func TestRenderPassTimestamps(t *testing.T) {
 		if _, err := q.Read(4); err == nil {
 			t.Fatal("reading timestamps before submission succeeded")
 		}
+		if err := q.StartRead(4); err == nil {
+			t.Fatal("mapping timestamps before submission succeeded")
+		}
 		d.Submit(commands)
 		if _, err := q.Read(3); err == nil {
 			t.Fatal("reading a different count from the resolve succeeded")
 		}
-		got, err := q.Read(4)
+		var got []uint64
+		if iteration == 0 {
+			got, err = q.Read(4)
+		} else {
+			if err := q.StartRead(4); err != nil {
+				t.Fatal(err)
+			}
+			if err := q.StartRead(4); err == nil {
+				t.Fatal("second map accepted while the first is active")
+			}
+			if _, err := q.Read(4); err == nil {
+				t.Fatal("blocking read accepted during async map")
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				var ready bool
+				got, ready, err = q.PollRead()
+				if ready || err != nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("async timestamp map timed out")
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
 		if err != nil {
 			t.Fatal(err)
 		}

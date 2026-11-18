@@ -575,6 +575,10 @@ func (_ *TimestampQuery) Resolve(_ *CommandEncoder, _ int) error { return ErrUna
 
 func (_ *TimestampQuery) Read(_ int) ([]uint64, error) { return nil, ErrUnavailable }
 
+func (_ *TimestampQuery) StartRead(_ int) error { return ErrUnavailable }
+
+func (_ *TimestampQuery) PollRead() ([]uint64, bool, error) { return nil, false, ErrUnavailable }
+
 func (_ *TimestampQuery) Release() {}
 
 type MapState int

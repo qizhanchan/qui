@@ -8,6 +8,7 @@ package wgpu
 import "C"
 
 import (
+	"encoding/binary"
 	"errors"
 	"runtime"
 	"unsafe"
@@ -98,8 +99,7 @@ func (q *TimestampQuery) Resolve(encoder *CommandEncoder, count int) error {
 // Read blocks until the submitted resolve completes and copies the first
 // count timestamps in nanoseconds. count must match the preceding Resolve.
 func (q *TimestampQuery) Read(count int) ([]uint64, error) {
-	if q == nil || q.set == nil || !q.device.SupportsTimestampQueries() ||
-		q.pending == nil || q.pending.finished == nil || !q.pending.finished.submitted || count != q.pendingCount {
+	if !q.canRead(count) {
 		return nil, errors.New("wgpu: timestamp read requires a matching submitted resolve")
 	}
 	size := C.size_t(count) * timestampBytes
@@ -115,6 +115,43 @@ func (q *TimestampQuery) Read(count int) ([]uint64, error) {
 	copy(values, unsafe.Slice((*uint64)(p), count))
 	q.pending, q.pendingCount = nil, 0
 	return values, nil
+}
+
+func (q *TimestampQuery) canRead(count int) bool {
+	return q != nil && q.set != nil && q.device.SupportsTimestampQueries() && q.mapped.mapStatus == nil &&
+		q.pending != nil && q.pending.finished != nil && q.pending.finished.submitted && count == q.pendingCount
+}
+
+// StartRead starts reading a submitted timestamp resolve without waiting.
+// PollRead retrieves the timestamps on a later UI iteration.
+func (q *TimestampQuery) StartRead(count int) error {
+	if !q.canRead(count) {
+		return errors.New("wgpu: timestamp map requires a matching submitted resolve")
+	}
+	return q.mapped.MapReadAsync(0, uint64(count)*timestampBytes)
+}
+
+// PollRead reports completion of StartRead. Pending maps return ready=false.
+func (q *TimestampQuery) PollRead() (values []uint64, ready bool, err error) {
+	if q == nil || q.set == nil || q.pending == nil || q.mapped.mapStatus == nil {
+		return nil, false, errors.New("wgpu: no pending timestamp map")
+	}
+	switch q.mapped.MapState() {
+	case MapPending:
+		return nil, false, nil
+	case MapUnmapped:
+		return nil, false, errors.New("wgpu: timestamp readback map failed")
+	}
+	raw, err := q.mapped.ReadMapped()
+	if err != nil {
+		return nil, false, err
+	}
+	values = make([]uint64, q.pendingCount)
+	for i := range values {
+		values[i] = binary.NativeEndian.Uint64(raw[i*timestampBytes:])
+	}
+	q.pending, q.pendingCount = nil, 0
+	return values, true, nil
 }
 
 // Release drops the query and its buffer references.

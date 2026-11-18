@@ -11,6 +11,7 @@
 #include "helpers.h"
 
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -203,14 +204,39 @@ int quiWGPUMapRead(WGPUInstance inst, WGPUBuffer buf, size_t off, size_t size) {
     return quiWait(inst, wgpuBufferMapAsync(buf, WGPUMapMode_Read, off, size, cb)) && st == 1;
 }
 
-// quiWGPUMapReadAsync starts a read map whose callback runs from
-// wgpuInstanceProcessEvents and stores 1 (mapped) or −1 in *status.
-void quiWGPUMapReadAsync(WGPUBuffer buf, size_t off, size_t size, int* status) {
+struct QuiMapReadStatus {
+    atomic_int state;
+    atomic_int refs; // Go buffer plus completion callback
+};
+
+void quiWGPUReleaseMapRead(QuiMapReadStatus* status) {
+    if (atomic_fetch_sub(&status->refs, 1) == 1) free(status);
+}
+
+int quiWGPUMapReadStatus(const QuiMapReadStatus* status) {
+    return atomic_load(&status->state);
+}
+
+static void quiOnMapAsync(WGPUMapAsyncStatus status, WGPUStringView msg, void* userdata, void* u2) {
+    (void)msg; (void)u2;
+    QuiMapReadStatus* map = userdata;
+    atomic_store(&map->state, status == WGPUMapAsyncStatus_Success ? 1 : -1);
+    quiWGPUReleaseMapRead(map);
+}
+
+// The Go owner can release a buffer before the callback arrives. The
+// callback's reference keeps its status cell alive until then.
+QuiMapReadStatus* quiWGPUMapReadAsync(WGPUBuffer buf, size_t off, size_t size) {
+    QuiMapReadStatus* map = malloc(sizeof(*map));
+    if (map == NULL) return NULL;
+    atomic_init(&map->state, 0);
+    atomic_init(&map->refs, 2);
     WGPUBufferMapCallbackInfo cb = {0};
     cb.mode = WGPUCallbackMode_AllowProcessEvents;
-    cb.callback = quiOnMap;
-    cb.userdata1 = status;
+    cb.callback = quiOnMapAsync;
+    cb.userdata1 = map;
     wgpuBufferMapAsync(buf, WGPUMapMode_Read, off, size, cb);
+    return map;
 }
 
 // quiWGPUAdapterName writes "description (backend)" into out.
