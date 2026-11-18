@@ -590,9 +590,10 @@ func (v *TextureView) Release() {
 // ---- buffers ----
 
 type Buffer struct {
-	c    C.WGPUBuffer
-	size uint64
-	dev  *Device
+	c     C.WGPUBuffer
+	size  uint64
+	dev   *Device
+	usage BufferUsage
 	// MapReadAsync state: a C cell the map callback writes (0 pending,
 	// 1 mapped, −1 failed) and the mapped range.
 	mapStatus       *C.QuiMapReadStatus
@@ -610,7 +611,7 @@ func (d *Device) CreateBuffer(label string, usage BufferUsage, size uint64) *Buf
 	if b == nil {
 		return nil
 	}
-	return &Buffer{c: b, size: uint64(bd.size), dev: d}
+	return &Buffer{c: b, size: uint64(bd.size), dev: d, usage: usage}
 }
 
 // CreateBufferInit creates a buffer holding data (CopyDst is added).
@@ -1163,6 +1164,22 @@ func (e *CommandEncoder) Release() {
 		C.wgpuCommandEncoderRelease(e.c)
 		e.c = nil
 	}
+}
+
+// WriteBuffer copies data into the recorded command. Later commands in
+// this encoder see the write in order, including across separate passes.
+// The buffer needs CopyDst usage and the offset and size must be 4-byte aligned.
+func (e *CommandEncoder) WriteBuffer(b *Buffer, offset uint64, data []byte) error {
+	size := uint64(len(data))
+	if e == nil || e.c == nil || b == nil || b.c == nil || b.dev != e.device ||
+		b.usage&BufferCopyDst == 0 || offset%4 != 0 || size%4 != 0 ||
+		offset > b.size || size > b.size-offset {
+		return errors.New("wgpu: invalid encoded buffer write")
+	}
+	if size > 0 {
+		C.wgpuCommandEncoderWriteBuffer(e.c, b.c, C.uint64_t(offset), unsafe.Pointer(&data[0]), C.size_t(size))
+	}
+	return nil
 }
 
 // CopyTexture copies a w×h block from (sx, sy) of src to (dx, dy) of dst.

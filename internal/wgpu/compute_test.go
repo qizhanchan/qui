@@ -65,6 +65,60 @@ func TestComputeDoublesBuffer(t *testing.T) {
 	}
 }
 
+func TestEncodedBufferWritesRespectPassOrder(t *testing.T) {
+	d := sharedOrSkip(t)
+	buffer := d.CreateBuffer("ordered writes", BufferStorage|BufferCopyDst|BufferCopySrc, 12)
+	if buffer == nil {
+		t.Fatal("allocate test buffer")
+	}
+	defer buffer.Release()
+	mod, err := d.CreateShaderModule("mark buffer updates", `
+@group(0) @binding(0) var<storage, read_write> values: array<u32>;
+@compute @workgroup_size(1) fn main() {
+    let input = values[0];
+    values[1u + input / 100u] = input;
+}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mod.Release()
+	pipe, err := d.CreateComputePipeline(ComputePipelineDescriptor{Module: mod, Entry: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pipe.Release()
+	layout := pipe.BindGroupLayout(0)
+	defer layout.Release()
+	group := d.CreateBindGroup(layout, BindGroupEntry{Binding: 0, Buffer: buffer})
+	defer group.Release()
+	enc := d.CreateCommandEncoder()
+	defer enc.Release()
+	if err := enc.WriteBuffer(buffer, 1, []byte{1, 2, 3, 4}); err == nil {
+		t.Fatal("unaligned write accepted")
+	}
+	var data [4]byte
+	for _, input := range []uint32{27, 153} {
+		binary.LittleEndian.PutUint32(data[:], input)
+		if err := enc.WriteBuffer(buffer, 0, data[:]); err != nil {
+			t.Fatal(err)
+		}
+		clear(data[:]) // Lifetime ends when the encoder has copied the data.
+		pass := enc.BeginComputePass("mark")
+		pass.SetPipeline(pipe)
+		pass.SetBindGroup(0, group)
+		pass.Dispatch(1, 1, 1)
+		pass.End()
+	}
+	d.Submit(enc.Finish())
+	got, err := d.ReadBuffer(buffer, 0, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := binary.LittleEndian.Uint32(got[4:]), binary.LittleEndian.Uint32(got[8:]); a != 27 || b != 153 {
+		t.Fatalf("ordered writes produced %d and %d, want 27 and 153", a, b)
+	}
+}
+
 // A timed compute pass writes ordered timestamps; invalid writes are refused.
 func TestComputePassTimestamps(t *testing.T) {
 	d := sharedOrSkip(t)

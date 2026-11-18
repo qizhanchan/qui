@@ -403,6 +403,8 @@ func (_ *CommandEncoder) Finish() *CommandBuffer { return nil }
 
 func (_ *CommandEncoder) Release() {}
 
+func (_ *CommandEncoder) WriteBuffer(_ *Buffer, _ uint64, _ []byte) error { return ErrUnavailable }
+
 func (_ *CommandEncoder) CopyTexture(_ *Texture, _ int, _ int, _ *Texture, _ int, _ int, _ int, _ int) {
 }
 
