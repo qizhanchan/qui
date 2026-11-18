@@ -4,6 +4,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/qizhanchan/qui/media/internal/audioout"
 )
 
 func constant(l, r float32) Source {
@@ -79,4 +81,48 @@ func TestRealtimeMixerAdvances(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("mixer pulled only %d frames (silent=%v)", frames, m.Silent())
+}
+
+func TestAsyncMixerQueuesVoiceWhileOutputIsOpening(t *testing.T) {
+	opening := make(chan struct{})
+	unblock := make(chan struct{})
+	m := newAsyncMixer(Options{}, func(audioout.Format) (audioout.Sink, error) {
+		close(opening)
+		<-unblock
+		return nil, audioout.ErrNotSupported
+	})
+	defer m.Close()
+	released := false
+	defer func() {
+		if !released {
+			close(unblock)
+		}
+	}()
+	<-opening
+	voice := m.Play(NewBuffer([]float32{.25, .25}, false))
+	select {
+	case <-m.Ready():
+		t.Fatal("pending output reported readiness")
+	default:
+	}
+	if !voice.Playing() {
+		t.Fatal("queued voice finished before the output opened")
+	}
+	close(unblock)
+	released = true
+	select {
+	case <-m.Ready():
+	case <-time.After(time.Second):
+		t.Fatal("output attempt did not report completion")
+	}
+	if !m.Silent() {
+		t.Fatal("failed device did not fall back to silent mixing")
+	}
+	deadline := time.Now().Add(time.Second)
+	for voice.Playing() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if voice.Playing() {
+		t.Fatal("queued voice did not advance in silent mode")
+	}
 }

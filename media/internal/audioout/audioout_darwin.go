@@ -46,6 +46,7 @@ static double aqSampleTime(AudioQueueRef q) {
 import "C"
 
 import (
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -145,8 +146,10 @@ func (s *sink) Buffered() time.Duration       { return s.buffered() }
 func (s *sink) Flush() { s.flush() }
 
 func (s *sink) Play() error {
+	if status := C.AudioQueueStart(s.queue, nil); status != 0 {
+		return fmt.Errorf("start Core Audio queue: OSStatus %d", int(status))
+	}
 	s.started.Store(true)
-	C.AudioQueueStart(s.queue, nil)
 	return nil
 }
 

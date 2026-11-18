@@ -54,6 +54,7 @@ type Mixer struct {
 	tmp    []float32 // per-voice scratch
 
 	sink   audioout.Sink
+	ready  chan struct{}
 	done   chan struct{}
 	closed atomic.Bool
 	wg     sync.WaitGroup
@@ -63,7 +64,31 @@ type Mixer struct {
 // silently (Silent reports true) and voices still advance in real time.
 func NewMixer(opts Options) (*Mixer, error) {
 	m := newMixer(opts)
-	sink, err := audioout.Open(audioout.Format{SampleRate: m.rate, Channels: 2, BufferFrames: 512})
+	m.openOutput(audioout.Open)
+	m.wg.Add(1)
+	go m.run()
+	return m, nil
+}
+
+// NewAsyncMixer starts the default output on a worker. Voices may be
+// queued immediately and begin advancing once the output attempt finishes.
+func NewAsyncMixer(opts Options) *Mixer {
+	return newAsyncMixer(opts, audioout.Open)
+}
+
+func newAsyncMixer(opts Options, open func(audioout.Format) (audioout.Sink, error)) *Mixer {
+	m := newMixer(opts)
+	m.wg.Add(1)
+	go func() {
+		m.openOutput(open)
+		m.run()
+	}()
+	return m
+}
+
+func (m *Mixer) openOutput(open func(audioout.Format) (audioout.Sink, error)) {
+	defer close(m.ready)
+	sink, err := open(audioout.Format{SampleRate: m.rate, Channels: 2, BufferFrames: 512})
 	if err == nil {
 		m.sink = sink
 		if err := sink.Play(); err != nil {
@@ -71,16 +96,17 @@ func NewMixer(opts Options) (*Mixer, error) {
 			m.sink = nil
 		}
 	}
-	m.wg.Add(1)
-	go m.run()
-	return m, nil
 }
 
 // NewOfflineMixer is a mixer without an output thread; call Mix to render.
-func NewOfflineMixer(opts Options) *Mixer { return newMixer(opts) }
+func NewOfflineMixer(opts Options) *Mixer {
+	m := newMixer(opts)
+	close(m.ready)
+	return m
+}
 
 func newMixer(opts Options) *Mixer {
-	m := &Mixer{rate: opts.SampleRate, latency: opts.Latency, master: 1, done: make(chan struct{})}
+	m := &Mixer{rate: opts.SampleRate, latency: opts.Latency, master: 1, ready: make(chan struct{}), done: make(chan struct{})}
 	if m.rate <= 0 {
 		m.rate = 48000
 	}
@@ -93,8 +119,19 @@ func newMixer(opts Options) *Mixer {
 // SampleRate is the output rate in Hz.
 func (m *Mixer) SampleRate() int { return m.rate }
 
-// Silent reports whether no output device is attached.
-func (m *Mixer) Silent() bool { return m.sink == nil }
+// Ready closes when the output attempt has finished. Silent then reports
+// whether hardware output is available.
+func (m *Mixer) Ready() <-chan struct{} { return m.ready }
+
+// Silent reports whether hardware output is unavailable or still opening.
+func (m *Mixer) Silent() bool {
+	select {
+	case <-m.ready:
+		return m.sink == nil
+	default:
+		return true
+	}
+}
 
 // SetMasterGain scales the whole mix (linear, clamped to [0, 4]).
 func (m *Mixer) SetMasterGain(g float32) {
