@@ -1,12 +1,14 @@
 package render
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"image"
 	"log"
 	"math"
 	"os"
+	"runtime/trace"
 	"unsafe"
 
 	"github.com/qizhanchan/qui/internal/gfx"
@@ -312,8 +314,10 @@ func (r *WebGPURenderer) Begin(windowSize gfx.Size) gfx.Canvas {
 	r.frameBuffer(w, h)
 	if r.shared != nil && !r.locked {
 		// The GPU may still be sampling the last frame from this memory.
+		wait := trace.StartRegion(context.Background(), "qui wait for queue before UI raster")
 		r.dev.WaitIdle()
 		r.shared.lock()
+		wait.End()
 		r.locked = true
 	}
 	if r.logicalSize.W == 0 || r.logicalSize.H == 0 {
@@ -338,7 +342,9 @@ func (r *WebGPURenderer) End() {
 	if r.backend != nil {
 		r.backend.End()
 	}
+	unlock := trace.StartRegion(context.Background(), "qui unlock UI surface")
 	r.unlock()
+	unlock.End()
 	r.painted = true
 	damage := r.damage
 	rects := r.damageRects
@@ -393,15 +399,21 @@ func (r *WebGPURenderer) present(up []image.Rectangle, damage image.Rectangle, d
 	defer r.retainedComp.EndFrame()
 	defer r.retainedGPU.EndFrame()
 
+	ctx := context.Background()
+	upload := trace.StartRegion(ctx, "qui update UI texture")
 	r.updateFrameTexture(up)
+	upload.End()
 	enc := dev.CreateCommandEncoder()
 
+	acquire := trace.StartRegion(ctx, "qui acquire drawable")
 	target := r.acquire(w, h)
+	acquire.End()
 	if target == nil {
 		dev.Submit(r.finish(enc))
 		r.afterSubmit()
 		return
 	}
+	encode := trace.StartRegion(ctx, "qui encode viewport and compositor")
 	targetView := target.CreateView()
 
 	r.ops = r.ops[:0]
@@ -436,8 +448,16 @@ func (r *WebGPURenderer) present(up []image.Rectangle, damage image.Rectangle, d
 	if r.keepShown || len(capture) > 0 {
 		r.copyShown(enc, target)
 	}
-	dev.Submit(r.finish(enc))
+	encode.End()
+	finish := trace.StartRegion(ctx, "qui finish command buffer")
+	command := r.finish(enc)
+	finish.End()
+	submit := trace.StartRegion(ctx, "qui submit WebGPU commands")
+	dev.Submit(command)
+	submit.End()
+	complete := trace.StartRegion(ctx, "qui finish shared texture access")
 	r.afterSubmit()
+	complete.End()
 	if presentsWithTransaction(r.target) {
 		// Live resize: Dawn presents through the command buffer, which
 		// Core Animation may show after this transaction; finishing the
@@ -445,7 +465,9 @@ func (r *WebGPURenderer) present(up []image.Rectangle, damage image.Rectangle, d
 		// window frame.
 		dev.WaitIdle()
 	}
+	present := trace.StartRegion(ctx, "qui present drawable")
 	r.surface.Present()
+	present.End()
 	if len(capture) > 0 {
 		if img := r.readShown(); img != nil {
 			for _, fn := range capture {
