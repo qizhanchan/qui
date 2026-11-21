@@ -5484,6 +5484,14 @@ func (e *El) Measure(available qui.Size) qui.Size {
 	}
 	e.updateContainerWidth(available.W)
 	e.resolveChildPctMargins(available.W)
+	if h, ok := e.rootPercentHeight(); ok {
+		// The root's percentage height refers to the initial containing
+		// block — the viewport — whatever its host offers.
+		available.H = h
+		m := e.Box.Measure(available)
+		m.H = h
+		return m
+	}
 	if e.web() && e.isImg() && e.iconSrc == nil || e.hasNaturalSize() {
 		if sz, ok := e.replacedSize(available); ok {
 			return sz
@@ -5688,6 +5696,22 @@ func (e *El) naturalImageRatio() (float32, bool) {
 		}
 	}
 	return 0, false
+}
+
+// rootPercentHeight is the document root's percentage height resolved
+// against the viewport height (CSS 2.1 §10.5: the initial containing
+// block), border box.
+func (e *El) rootPercentHeight() (float32, bool) {
+	cs := e.lastCS
+	if !e.web() || cs == nil || e.engine == nil || !e.engine.opts.DocumentRoot || e != e.engine.root ||
+		cs.HeightPct <= 0 || cs.HasHeight || e.engine.viewportH <= 0 {
+		return 0, false
+	}
+	h := cs.HeightPct*e.engine.viewportH + cs.HeightPctOffset
+	if cs.BoxSizing != "border-box" {
+		h += e.Style().ContentInsets().Vertical()
+	}
+	return max(h, 0), true
 }
 
 // pctReference is the width a replaced element's percentages refer to:

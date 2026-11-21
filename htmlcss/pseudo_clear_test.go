@@ -102,3 +102,16 @@ func TestReplacedCalcPercentMaxWidth(t *testing.T) {
 		}
 	}
 }
+
+// The root's percentage height refers to the initial containing block
+// (CSS 2.1 §10.5), so `html, body { height: 100% }` is viewport-tall even
+// when the content is longer.
+func TestRootPercentHeightIsViewport(t *testing.T) {
+	g := wptRender(`<!DOCTYPE html><style>html, body { height: 100%; margin: 0 } #t { height: 3000px }</style><div id=t></div>`, "", false)
+	if h := g.root.Bounds().H; h != wptViewport.H {
+		t.Errorf("html height = %v, want the viewport's %v", h, wptViewport.H)
+	}
+	if g.body == nil || g.body.Bounds().H != wptViewport.H {
+		t.Errorf("body height = %v, want %v", g.body.Bounds().H, wptViewport.H)
+	}
+}
