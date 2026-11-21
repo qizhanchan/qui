@@ -61,6 +61,9 @@ var allowed = map[string][]string{
 	"htmlcss/canvas2d": {"", "htmlcss", "svg"},
 	"agent":            {"", "agent/internal/..."},
 	"agent/...":        {"agent/internal/..."},
+	// htmlcss's engine layers (css-syntax tokenizer/parser, …): pure
+	// leaves under htmlcss, importing nothing from the module.
+	"htmlcss/internal/...": {},
 	// Our maintained copy of github.com/go-text/typesetting (ORIGIN.md):
 	// self-contained, imported only by the text layers above.
 	"third_party/typesetting/...": {"third_party/typesetting/..."},
