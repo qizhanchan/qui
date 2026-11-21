@@ -57,6 +57,7 @@ type inlineSpanRec struct {
 	parent int32
 	shift  float32 // cumulative baseline shift
 	lh     float32 // effective line-height scale (0 = the box's)
+	parts  int     // len(parts) when it opened, start edge included
 }
 
 // OpenSpan starts an inline element; content added until the matching
@@ -76,6 +77,7 @@ func (b *InlineBox) OpenSpan(st InlineSpanStyle) int32 {
 	if w := st.Margin.Left + st.Border.Left + st.Padding.Left; w > 0 {
 		b.parts = append(b.parts, inlinePart{inset: w, span: id})
 	}
+	b.spans[id-1].parts = len(b.parts)
 	b.haveLay, b.haveFit = false, false
 	b.InvalidateLayout()
 	return id
@@ -89,7 +91,14 @@ func (b *InlineBox) CloseSpan() {
 	}
 	id := b.spanStack[n-1]
 	b.spanStack = b.spanStack[:n-1]
-	st := b.spans[id-1].style
+	rec := b.spans[id-1]
+	st := rec.style
+	if len(b.parts) == rec.parts && st.Font.Size > 0 {
+		// An empty inline element still has an inline box: its strut
+		// (font, line-height, baseline shift) takes part in the line's
+		// height (CSS 2.1 §10.8), as a zero-width placeholder.
+		b.parts = append(b.parts, inlinePart{strut: true, span: id, font: st.Font, lh: rec.lh, shift: rec.shift})
+	}
 	if w := st.Margin.Right + st.Border.Right + st.Padding.Right; w > 0 {
 		b.parts = append(b.parts, inlinePart{inset: w, insetEnd: true, span: id})
 	}

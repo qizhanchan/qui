@@ -536,3 +536,16 @@ func TestInlineMaxLinesClampsWithEllipsis(t *testing.T) {
 		t.Errorf("content within the clamp must stay untouched")
 	}
 }
+
+// An empty inline element's strut (a zero-size StrutOnly box) still sets
+// the line's height, raised by its baseline shift (an empty <sup>).
+func TestInlineEmptySpanStrutRaisesLine(t *testing.T) {
+	f := gfx.Font{Size: 16}
+	plain := BuildInlineLayout([]InlineItem{inlineText("word", f)}, InlineLayoutOptions{Wrap: true, BaseFont: f, RoundNormalMetrics: true})
+	sup := BuildInlineLayout([]InlineItem{inlineText("word", f),
+		{Box: true, BoxIndex: -1, Placeholder: true, StrutOnly: true, Font: f, BaselineShift: 6, Span: 1}},
+		InlineLayoutOptions{Wrap: true, BaseFont: f, RoundNormalMetrics: true})
+	if sup.Height <= plain.Height {
+		t.Errorf("height with an empty raised span = %v, want more than %v", sup.Height, plain.Height)
+	}
+}

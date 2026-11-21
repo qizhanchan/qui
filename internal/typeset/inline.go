@@ -87,6 +87,11 @@ type InlineItem struct {
 	// the element's background / border per line and hit-test it.
 	Span int32
 
+	// StrutOnly marks a zero-size Box standing in for an empty inline
+	// element: it draws nothing and only adds the element's strut — Font,
+	// LineHeightScale and BaselineShift — to its line's height.
+	StrutOnly bool
+
 	// Inset — when > 0 on an item with neither Text nor Box, this is an
 	// inline element's start (InsetEnd false) or end edge: its margin +
 	// border + padding, in px. It takes inline space glued to the first /
@@ -366,7 +371,7 @@ func inlineLineVMetrics(toks []inlineTok, idxs []int, scale, spacing, mid, baseA
 		if t.box && t.span > 0 && t.font.Size > 0 && !strutText {
 			// An enclosing non-replaced inline box contributes its line-height
 			// even when its only child is an image or SVG.
-			strut := inlineTok{font: t.font, lh: t.lh}
+			strut := inlineTok{font: t.font, lh: t.lh, shift: t.shift}
 			ab, bb := strut.aboveBelow(scale, spacing, mid, leadBelow, roundNormal)
 			include(ab, bb)
 		}
@@ -1776,6 +1781,9 @@ func tokenizeInline(items []InlineItem, preserve bool) []inlineTok {
 			tok := inlineTok{box: true, boxIndex: it.BoxIndex, valign: it.VAlign, size: it.Size, baseline: it.Baseline,
 				placeholder: it.Placeholder,
 				span:        it.Span, font: it.Font, lh: it.LineHeightScale, srcItem: ii, srcStart: 0, srcEnd: 1}
+			if it.StrutOnly {
+				tok.shift = it.BaselineShift
+			}
 			stampSpace(&tok)
 			ins.lead(&tok)
 			toks = append(toks, tok)

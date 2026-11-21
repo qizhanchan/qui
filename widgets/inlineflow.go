@@ -147,6 +147,7 @@ type inlinePart struct {
 	lh       float32 // its line-height scale (0 = the box's)
 	inset    float32 // > 0: a span's start / end edge (no text, no box)
 	insetEnd bool
+	strut    bool // an empty span's strut placeholder (font, lh, shift)
 
 	shadows []ShadowStyle // CSS text-shadow layers of a text run
 }
@@ -264,6 +265,11 @@ func (b *InlineBox) buildItems(maxW float32) []InlineItem {
 		}
 		if p.inset > 0 {
 			items = append(items, InlineItem{Inset: p.inset, InsetEnd: p.insetEnd, Span: p.span})
+			continue
+		}
+		if p.strut {
+			items = append(items, InlineItem{NoWrapGroup: group, Box: true, BoxIndex: -1, Placeholder: true, StrutOnly: true,
+				Font: p.font, LineHeightScale: p.lh, BaselineShift: p.shift, Span: p.span})
 			continue
 		}
 		if p.isBox {
