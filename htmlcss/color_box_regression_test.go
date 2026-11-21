@@ -6,16 +6,16 @@ import (
 )
 
 func TestColorParsingRegressions(t *testing.T) {
-	if _, ok := parseHexColor("#zzz"); ok {
+	if _, ok := parseColor("#zzz"); ok {
 		t.Error("#zzz must be rejected")
 	}
-	if c, ok := parseHexColor("#fff"); !ok || c.R != 1 {
+	if c, ok := parseColor("#fff"); !ok || c.R != 1 {
 		t.Errorf("#fff = %v, %v", c, ok)
 	}
-	if c, ok := parseRGBColor("rgb(0 0 0 / 50%)"); !ok || c.A < 0.49 || c.A > 0.51 {
+	if c, ok := parseColor("rgb(0 0 0 / 50%)"); !ok || c.A < 0.49 || c.A > 0.51 {
 		t.Errorf("rgb(0 0 0 / 50%%) alpha = %v, want 0.5", c.A)
 	}
-	if c, ok := parseRGBColor("rgba(0,0,0,5)"); !ok || c.A != 1 {
+	if c, ok := parseColor("rgba(0,0,0,5)"); !ok || c.A != 1 {
 		t.Errorf("rgba alpha 5 = %v, want clamped to 1", c.A)
 	}
 }

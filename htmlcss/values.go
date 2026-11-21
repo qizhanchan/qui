@@ -1,357 +1,36 @@
 package htmlcss
 
 import (
+	"github.com/qizhanchan/qui/htmlcss/internal/csscolor"
 	"strconv"
 	"strings"
+
+	"github.com/qizhanchan/qui/htmlcss/internal/cssmath"
 
 	"github.com/qizhanchan/qui"
 )
 
-// namedColorHex is the full CSS named-color set (CSS Color Level 4
-// <named-color>, including the gray/grey aliases), as 0xRRGGBB values.
-var namedColorHex = map[string]uint32{
-	"aliceblue": 0xF0F8FF, "antiquewhite": 0xFAEBD7, "aqua": 0x00FFFF,
-	"aquamarine": 0x7FFFD4, "azure": 0xF0FFFF, "beige": 0xF5F5DC,
-	"bisque": 0xFFE4C4, "black": 0x000000, "blanchedalmond": 0xFFEBCD,
-	"blue": 0x0000FF, "blueviolet": 0x8A2BE2, "brown": 0xA52A2A,
-	"burlywood": 0xDEB887, "cadetblue": 0x5F9EA0, "chartreuse": 0x7FFF00,
-	"chocolate": 0xD2691E, "coral": 0xFF7F50, "cornflowerblue": 0x6495ED,
-	"cornsilk": 0xFFF8DC, "crimson": 0xDC143C, "cyan": 0x00FFFF,
-	"darkblue": 0x00008B, "darkcyan": 0x008B8B, "darkgoldenrod": 0xB8860B,
-	"darkgray": 0xA9A9A9, "darkgreen": 0x006400, "darkgrey": 0xA9A9A9,
-	"darkkhaki": 0xBDB76B, "darkmagenta": 0x8B008B, "darkolivegreen": 0x556B2F,
-	"darkorange": 0xFF8C00, "darkorchid": 0x9932CC, "darkred": 0x8B0000,
-	"darksalmon": 0xE9967A, "darkseagreen": 0x8FBC8F, "darkslateblue": 0x483D8B,
-	"darkslategray": 0x2F4F4F, "darkslategrey": 0x2F4F4F, "darkturquoise": 0x00CED1,
-	"darkviolet": 0x9400D3, "deeppink": 0xFF1493, "deepskyblue": 0x00BFFF,
-	"dimgray": 0x696969, "dimgrey": 0x696969, "dodgerblue": 0x1E90FF,
-	"firebrick": 0xB22222, "floralwhite": 0xFFFAF0, "forestgreen": 0x228B22,
-	"fuchsia": 0xFF00FF, "gainsboro": 0xDCDCDC, "ghostwhite": 0xF8F8FF,
-	"gold": 0xFFD700, "goldenrod": 0xDAA520, "gray": 0x808080,
-	"green": 0x008000, "greenyellow": 0xADFF2F, "grey": 0x808080,
-	"honeydew": 0xF0FFF0, "hotpink": 0xFF69B4, "indianred": 0xCD5C5C,
-	"indigo": 0x4B0082, "ivory": 0xFFFFF0, "khaki": 0xF0E68C,
-	"lavender": 0xE6E6FA, "lavenderblush": 0xFFF0F5, "lawngreen": 0x7CFC00,
-	"lemonchiffon": 0xFFFACD, "lightblue": 0xADD8E6, "lightcoral": 0xF08080,
-	"lightcyan": 0xE0FFFF, "lightgoldenrodyellow": 0xFAFAD2, "lightgray": 0xD3D3D3,
-	"lightgreen": 0x90EE90, "lightgrey": 0xD3D3D3, "lightpink": 0xFFB6C1,
-	"lightsalmon": 0xFFA07A, "lightseagreen": 0x20B2AA, "lightskyblue": 0x87CEFA,
-	"lightslategray": 0x778899, "lightslategrey": 0x778899, "lightsteelblue": 0xB0C4DE,
-	"lightyellow": 0xFFFFE0, "lime": 0x00FF00, "limegreen": 0x32CD32,
-	"linen": 0xFAF0E6, "magenta": 0xFF00FF, "maroon": 0x800000,
-	"mediumaquamarine": 0x66CDAA, "mediumblue": 0x0000CD, "mediumorchid": 0xBA55D3,
-	"mediumpurple": 0x9370DB, "mediumseagreen": 0x3CB371, "mediumslateblue": 0x7B68EE,
-	"mediumspringgreen": 0x00FA9A, "mediumturquoise": 0x48D1CC, "mediumvioletred": 0xC71585,
-	"midnightblue": 0x191970, "mintcream": 0xF5FFFA, "mistyrose": 0xFFE4E1,
-	"moccasin": 0xFFE4B5, "navajowhite": 0xFFDEAD, "navy": 0x000080,
-	"oldlace": 0xFDF5E6, "olive": 0x808000, "olivedrab": 0x6B8E23,
-	"orange": 0xFFA500, "orangered": 0xFF4500, "orchid": 0xDA70D6,
-	"palegoldenrod": 0xEEE8AA, "palegreen": 0x98FB98, "paleturquoise": 0xAFEEEE,
-	"palevioletred": 0xDB7093, "papayawhip": 0xFFEFD5, "peachpuff": 0xFFDAB9,
-	"peru": 0xCD853F, "pink": 0xFFC0CB, "plum": 0xDDA0DD,
-	"powderblue": 0xB0E0E6, "purple": 0x800080, "rebeccapurple": 0x663399,
-	"red": 0xFF0000, "rosybrown": 0xBC8F8F, "royalblue": 0x4169E1,
-	"saddlebrown": 0x8B4513, "salmon": 0xFA8072, "sandybrown": 0xF4A460,
-	"seagreen": 0x2E8B57, "seashell": 0xFFF5EE, "sienna": 0xA0522D,
-	"silver": 0xC0C0C0, "skyblue": 0x87CEEB, "slateblue": 0x6A5ACD,
-	"slategray": 0x708090, "slategrey": 0x708090, "snow": 0xFFFAFA,
-	"springgreen": 0x00FF7F, "steelblue": 0x4682B4, "tan": 0xD2B48C,
-	"teal": 0x008080, "thistle": 0xD8BFD8, "tomato": 0xFF6347,
-	"turquoise": 0x40E0D0, "violet": 0xEE82EE, "wheat": 0xF5DEB3,
-	"white": 0xFFFFFF, "whitesmoke": 0xF5F5F5, "yellow": 0xFFFF00,
-	"yellowgreen": 0x9ACD32,
-}
-
-// namedColors maps every CSS named color (plus `transparent`) to a
-// qui.Color; built once from namedColorHex.
-var namedColors = func() map[string]qui.Color {
-	m := make(map[string]qui.Color, len(namedColorHex)+1)
-	for name, hex := range namedColorHex {
-		m[name] = qui.Color{
-			R: float32((hex>>16)&0xFF) / 255,
-			G: float32((hex>>8)&0xFF) / 255,
-			B: float32(hex&0xFF) / 255,
-			A: 1,
-		}
-	}
-	m["transparent"] = qui.Color{}
-	return m
-}()
-
-// parseColor parses a CSS color into a qui.Color. ok is false when the
-// value is unrecognized (caller keeps the inherited/default color).
+// parseColor parses a CSS <color> (css-color-4/5, internal/csscolor) into
+// a qui.Color in sRGB. ok is false when the value is not a color (the
+// caller keeps the inherited / default color). A color that depends on
+// currentcolor resolves against black here: callers substitute the
+// element's color first (resolveCurrentColor).
 func parseColor(s string) (qui.Color, bool) {
-	s = strings.TrimSpace(strings.ToLower(s))
+	s = strings.TrimSpace(s)
 	if s == "" {
 		return qui.Color{}, false
 	}
-	if c, ok := namedColors[s]; ok {
-		return c, true
-	}
-	if strings.HasPrefix(s, "#") {
-		return parseHexColor(s)
-	}
-	if strings.HasPrefix(s, "rgb") {
-		return parseRGBColor(s)
-	}
-	if strings.HasPrefix(s, "hsl") {
-		return parseHSLColor(s)
-	}
-	return parseColor4(s)
-}
-
-// parseHSLColor parses hsl()/hsla() — `hsl(h, s%, l%)` or the space form
-// `hsl(h s% l% / a)`. Hue is degrees (unitless or with a `deg` suffix),
-// saturation/lightness are percentages, alpha 0–1 or a percentage.
-func parseHSLColor(s string) (qui.Color, bool) {
-	open := strings.IndexByte(s, '(')
-	closeI := strings.LastIndexByte(s, ')')
-	if open < 0 || closeI < 0 || closeI < open {
-		return qui.Color{}, false
-	}
-	fields := strings.FieldsFunc(s[open+1:closeI], func(r rune) bool {
-		return r == ',' || r == ' ' || r == '/'
-	})
-	if len(fields) < 3 {
-		return qui.Color{}, false
-	}
-	h, ok := parseHue(fields[0])
+	v, ok := csscolor.ParseString(s)
 	if !ok {
 		return qui.Color{}, false
 	}
-	sat, ok := parsePercentage(fields[1])
-	if !ok {
-		return qui.Color{}, false
-	}
-	light, ok := parsePercentage(fields[2])
-	if !ok {
-		return qui.Color{}, false
-	}
-	a := float32(1)
-	if len(fields) >= 4 {
-		if av, aok := parseAlpha(fields[3]); aok {
-			a = av
-		}
-	}
-	r, g, b := hslToRGB(h, sat, light)
-	return qui.Color{R: r, G: g, B: b, A: a}, true
+	return sRGBColor(v.Resolve(csscolor.Context{CurrentColor: csscolor.Color{Space: csscolor.SRGB, Alpha: 1}})), true
 }
 
-// parseHue parses an hsl hue: a number optionally suffixed `deg`, normalized
-// into [0,360).
-func parseHue(s string) (float32, bool) {
-	s = strings.TrimSpace(s)
-	s = strings.TrimSuffix(s, "deg")
-	v, err := strconv.ParseFloat(strings.TrimSpace(s), 32)
-	if err != nil {
-		return 0, false
-	}
-	h := float32(v)
-	h = float32(int(h) % 360)
-	if h < 0 {
-		h += 360
-	}
-	return h, true
-}
-
-// parsePercentage parses "50%" into a 0..1 fraction (clamped).
-func parsePercentage(s string) (float32, bool) {
-	s = strings.TrimSpace(s)
-	if !strings.HasSuffix(s, "%") {
-		return 0, false
-	}
-	v, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 32)
-	if err != nil {
-		return 0, false
-	}
-	return clamp01(float32(v) / 100), true
-}
-
-// parseAlpha parses an alpha channel — a 0..1 number or a percentage.
-func parseAlpha(s string) (float32, bool) {
-	s = strings.TrimSpace(s)
-	if strings.HasSuffix(s, "%") {
-		return parsePercentage(s)
-	}
-	v, err := strconv.ParseFloat(s, 32)
-	if err != nil {
-		return 0, false
-	}
-	return clamp01(float32(v)), true
-}
-
-// hslToRGB converts HSL (h in degrees, s/l in 0..1) to RGB in 0..1.
-func hslToRGB(h, s, l float32) (r, g, b float32) {
-	c := (1 - absf(2*l-1)) * s
-	hp := h / 60
-	x := c * (1 - absf(mod2(hp)-1))
-	var r1, g1, b1 float32
-	switch {
-	case hp < 1:
-		r1, g1, b1 = c, x, 0
-	case hp < 2:
-		r1, g1, b1 = x, c, 0
-	case hp < 3:
-		r1, g1, b1 = 0, c, x
-	case hp < 4:
-		r1, g1, b1 = 0, x, c
-	case hp < 5:
-		r1, g1, b1 = x, 0, c
-	default:
-		r1, g1, b1 = c, 0, x
-	}
-	m := l - c/2
-	return r1 + m, g1 + m, b1 + m
-}
-
-// mod2 returns v mod 2 in [0,2) for the hslToRGB chroma helper.
-func mod2(v float32) float32 {
-	r := v - 2*float32(int(v/2))
-	if r < 0 {
-		r += 2
-	}
-	return r
-}
-
-func parseHexColor(s string) (qui.Color, bool) {
-	h := strings.TrimPrefix(s, "#")
-	switch len(h) {
-	case 3: // #rgb
-		r, ok1 := hexByte(h[0:1])
-		g, ok2 := hexByte(h[1:2])
-		b, ok3 := hexByte(h[2:3])
-		if ok1 && ok2 && ok3 {
-			return qui.Color{R: float32(r*17) / 255, G: float32(g*17) / 255, B: float32(b*17) / 255, A: 1}, true
-		}
-	case 4: // #rgba
-		r, ok1 := hexByte(h[0:1])
-		g, ok2 := hexByte(h[1:2])
-		b, ok3 := hexByte(h[2:3])
-		a, ok4 := hexByte(h[3:4])
-		if ok1 && ok2 && ok3 && ok4 {
-			return qui.Color{R: float32(r) / 15, G: float32(g) / 15, B: float32(b) / 15, A: float32(a) / 15}, true
-		}
-	case 6: // #rrggbb
-		r, ok1 := hexByte(h[0:2])
-		g, ok2 := hexByte(h[2:4])
-		b, ok3 := hexByte(h[4:6])
-		if ok1 && ok2 && ok3 {
-			return qui.Color{R: float32(r) / 255, G: float32(g) / 255, B: float32(b) / 255, A: 1}, true
-		}
-	case 8: // #rrggbbaa
-		r, ok1 := hexByte(h[0:2])
-		g, ok2 := hexByte(h[2:4])
-		b, ok3 := hexByte(h[4:6])
-		a, ok4 := hexByte(h[6:8])
-		if ok1 && ok2 && ok3 && ok4 {
-			return qui.Color{R: float32(r) / 255, G: float32(g) / 255, B: float32(b) / 255, A: float32(a) / 255}, true
-		}
-	}
-	return qui.Color{}, false
-}
-
-// parseRGBColor parses rgb() / rgba() strictly (css-color-4 §5.1): the
-// legacy comma form takes three numbers or three percentages plus an
-// optional alpha; the modern space form takes any mix of number /
-// percentage / none, then an optional `/ alpha`. Anything else — a stray
-// token, a missing channel, relative `rgb(from …)` — fails the whole
-// color, so the declaration does not silently become black.
-func parseRGBColor(s string) (qui.Color, bool) {
-	open := strings.IndexByte(s, '(')
-	if open < 0 || !strings.HasSuffix(s, ")") {
-		return qui.Color{}, false
-	}
-	if fn := strings.TrimSpace(s[:open]); fn != "rgb" && fn != "rgba" {
-		return qui.Color{}, false
-	}
-	inner := s[open+1 : len(s)-1]
-	var ch [3]string
-	alpha := ""
-	legacy := strings.Contains(inner, ",")
-	if legacy {
-		parts := strings.Split(inner, ",")
-		if len(parts) != 3 && len(parts) != 4 {
-			return qui.Color{}, false
-		}
-		for i := range parts {
-			parts[i] = strings.TrimSpace(parts[i])
-			if parts[i] == "" || strings.ContainsAny(parts[i], " \t\n/") {
-				return qui.Color{}, false
-			}
-		}
-		copy(ch[:], parts[:3])
-		if len(parts) == 4 {
-			alpha = parts[3]
-		}
-		// All three channels are numbers or all are percentages.
-		pct := strings.HasSuffix(ch[0], "%")
-		for _, c := range ch[1:] {
-			if strings.HasSuffix(c, "%") != pct {
-				return qui.Color{}, false
-			}
-		}
-	} else {
-		main, a, hasSlash := strings.Cut(inner, "/")
-		f := strings.Fields(main)
-		if len(f) != 3 {
-			return qui.Color{}, false
-		}
-		copy(ch[:], f)
-		if hasSlash {
-			af := strings.Fields(a)
-			if len(af) != 1 {
-				return qui.Color{}, false
-			}
-			alpha = af[0]
-		}
-	}
-	var rgb [3]float32
-	for i, c := range ch {
-		v, ok := parseRGBChannel(c, !legacy)
-		if !ok {
-			return qui.Color{}, false
-		}
-		rgb[i] = v
-	}
-	a := float32(1)
-	if alpha != "" {
-		if alpha == "none" && !legacy {
-			a = 0
-		} else if v, ok := parseAlpha(alpha); ok {
-			a = v
-		} else {
-			return qui.Color{}, false
-		}
-	}
-	return qui.Color{R: rgb[0], G: rgb[1], B: rgb[2], A: a}, true
-}
-
-// parseRGBChannel parses one rgb() channel to 0..1: a number (0..255) or
-// a percentage, clamped; `none` (modern syntax only) is 0.
-func parseRGBChannel(s string, allowNone bool) (float32, bool) {
-	if s == "none" {
-		return 0, allowNone
-	}
-	if strings.HasSuffix(s, "%") {
-		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 32)
-		if err != nil {
-			return 0, false
-		}
-		return clamp01(float32(v) / 100), true
-	}
-	v, ok := parseNumber(s)
-	if !ok {
-		return 0, false
-	}
-	return clamp01(v / 255), true
-}
-
-func hexByte(s string) (int, bool) {
-	v, err := strconv.ParseInt(s, 16, 32)
-	if err != nil {
-		return 0, false
-	}
-	return int(v), true
+// sRGBColor converts a resolved color to a qui.Color.
+func sRGBColor(c csscolor.Color) qui.Color {
+	r, g, b, a := c.SRGBA()
+	return qui.Color{R: float32(r), G: float32(g), B: float32(b), A: float32(a)}
 }
 
 func clamp01(v float32) float32 {
@@ -531,11 +210,11 @@ func parseNumber(s string) (float32, bool) {
 	if i := strings.IndexByte(s, '('); i <= 0 || !isMathFunction(s[:i]) {
 		return 0, false
 	}
-	v, ok := evalMathValue(s, calcEnv{em: -1, pctBase: -1})
-	if !ok || !v.isNumber() {
+	v, ok := evalMathValue(s, cssmath.Env{Em: -1, PctBase: -1})
+	if !ok || !v.IsNumber() {
 		return 0, false
 	}
-	return finiteCalc(v.a), true
+	return finiteCalc(v.A), true
 }
 
 // parseCSSURL extracts the target of a CSS `url(...)` value, stripping optional
