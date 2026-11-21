@@ -373,4 +373,35 @@ D2 并入 P4 第 7 项，不再依赖 GridLayout。
 
 ## 9. 实施记录
 
-（待开始）
+### 2026-11-21 第一轮：P0 全部、P1 全部、P2 三个独立包
+
+由 12 个并行 subagent 完成，各自在独立 worktree 中开发，全部合入 qui `dev`（以及 q-browser `main`），均未推送。
+
+| 部分 | 提交 | 结果 |
+|---|---|---|
+| P0-A WPT check-layout 适配器 | 7cb855b | `TestWPTLayoutRegression` 进入常规 `go test`。1127 个文件：通过 103 → P1 合入后 110，失败 790，需要 JS 的 227 |
+| P0-B q-browser testharness 运行器 | q-browser db126c7 | `cmd/qb-wpt`，覆盖 8 个目录的基线（`testdata/wpt/`） |
+| P0-C 增量与全量 restyle 一致性检查 | 70c7df6、6edf7ef | 计数器 `eng.Stats()`；随机变更 fuzz；`restyled/op` 矩阵基线。发现了新问题 H11（hover 依赖延迟）和 F01（inline 折叠后没有重建） |
+| P0-D Chrome fixture 与更多观测项 | 776acfe | style fixture 新增 5 个，layout fixture 新增 2 个；layout golden 增加文本片段、滚动尺寸、基线；允许列表按 gap 编号计入预算（`TestDOMAllowlistGaps`） |
+| P0-E COVERAGE 校正 | 55c16b0 | 约 60 行标注了审计编号 |
+| P1 选择器 | d20d0b1 | 修复 02:H01、H02、M01，以及选择器列表的有效性判断 |
+| P1 层叠、取值、绘制 | 3a19c21、f1d17f6、efa14b1 | 01:H1–H3、M1–M3、M5、M6、L1/L2/L4/L5/L7；05:H01–H03、M01、M02、M07、M10、M12–M14、L01、L03 |
+| P1 布局 | 3b5d9e3…9dfcd60 | 03 第 2、4、14、16、18、19、21（pre-line）、23、30、60、61、71 行；单元格 vertical-align；04:G2、G3、G17、G18；新增 11 个 `p1-*` golden |
+| P1 CSSOM | 4d8dea8 + q-browser 19f845b | 06 第 1、21、22、24、41 行；所选 9 个文件的 WPT 子测试从 45 升到 1398 / 1570 |
+| P2a css-syntax | e49dc00 | `htmlcss/internal/csssyntax`，尚未接入引擎 |
+| P2b 属性表与值语法 | fb23714 | `htmlcss/internal/cssprops`：745 个属性，WPT 解析用例 7432/7536，尚未接入引擎 |
+| P2c 选择器解析器 | a2248c6 | `htmlcss/internal/selector`：selectors/parsing 479/521（失败的都在 tentative 测试里），尚未接入引擎 |
+
+合并时处理的问题：
+
+- `text-indent` 百分比被两边重复实现，保留了 `FirstIndentPercent`。
+- 01:M2 修复（不再把无单位长度当作 px）之后，暴露出一处新的 01:H7 差异（`text-indent: 10`）。因此 H7 的预算 +1，等 P2 的解析期校验来消除。
+- P1 层叠修复顺带消除了 P0-D 录下的 14 条允许项。
+
+遗留，进入后续阶段：
+
+- `@supports` 和 `CSS.supports` 对未知属性返回真。这需要 P2 的校验器，目前造成 L4/L5 两组 WPT 下降。
+- 可见性对后代的恢复需要绘制分组（P7）。
+- `:focus-visible` 和 H11 需要 P5。
+- q-browser 的 `closest()` 尚未改用 `MatchesInScope`。
+
