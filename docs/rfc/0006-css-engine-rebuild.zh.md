@@ -453,7 +453,16 @@ P3 剩余并入后续阶段：
 | 尺寸关键字、浮动的 max-content、min 优先于 max | 8c217d8 | `width` / `min-width` / `max-width` 的 `min-content` / `max-content` / `fit-content`（css-sizing-3）；FlowLayout 的 max-content 让浮动并排累加（Chrome block ComputeMinMaxSizes）；min-width 在 flow、ownWidthAvail、MaxContentWidth 中都优先于 max-width。flex 列方向换行的固有宽度按行求和 |
 | baseline 自对齐与容器基线 | 6c75e2c | flex 行内 first / last baseline 共享组，行交叉尺寸取最大 ascent + descent；grid 按起始行 / 结束行分组；无基线时按 border box 下边合成，滚动容器的基线夹在 border box 内；flex / grid 容器记录基线来源项（css-flexbox §8.5 按书写方向取，css-grid §11.8） |
 
-WPT check-layout 总数 110 → 263/900。语料库 MEAN pos 61.8、size 87.5，各站点无回退（bbc-news 曾因 `min-width: fit-content` 回退，改为 min-width 上的 fit-content 以 min-content 为下界后恢复）。
+| abs 定位方程（P4 第 3 项） | 4396c80 | 两端 inset 都给出时按 inset-modified containing block 求解：显式尺寸优先，auto 尺寸在 normal/stretch 下拉伸、否则 fit-content，auto margin 吸收剩余空间，justify-self / align-self（含 safe / unsafe / 默认溢出）定位；fixed 共用。此前 `inset:0; margin:auto; width:X` 会被拉满 |
+| 块级对齐（P4 第 8 项） | d67e554 | 块级盒的 justify-self（fit-content + start/center/end，rtl 下 normal 靠右）；块容器的 align-content，非 normal 时建立独立格式化上下文 |
+| 百分比 margin / padding 布局期解析（P4 第 1 项） | 950faa2、2c145c3 | 父元素在 Measure / Layout 时按自身内容宽度解析子元素的百分比 margin、padding（含 calc 混合）；此前一律按 0 解析 |
+| 块流修正 | 51e403d、bef5663、6e45573 | 行内内容之后的右浮动放进其最后一行（CSS 2.1 §9.5.1）；首个空块的上下 margin 都并入父元素顶边（§8.3.1）；全块级子元素时保留 ::before / ::after 盒（clearfix） |
+| HTML 呈现提示与表单 | 594cbcf、0e0ee09 | img/object/embed/iframe/input[type=image] 的 align（浮动 / 垂直对齐）、hspace/vspace、border、frameborder；`-webkit-baseline-middle`；`input[type=image]` 作为替换元素 |
+| 字体与行高 | 0e0ee09、2394047 | `line-height: normal` 计入回退字体的 ascent/descent/行距（Blink AccumulateUsedFonts）；按 lang 的文字体系解析通用字体族（Chrome mac 的 per-script 字体设置，q-browser 注册）；`-webkit-line-clamp` |
+
+WPT check-layout 总数 110 → 283/900。语料库 MEAN pos 61.8 → 78.5、size 87.5 → 92.1（paulgraham、python-docs、npr-text、cloudflare-blog 到 99–100%，sqlite 94.7%，ruanyifeng 0 → 62.3%）。
+
+（以下为本轮前半的数字）WPT check-layout 总数 110 → 263/900。语料库 MEAN pos 61.8、size 87.5，各站点无回退（bbc-news 曾因 `min-width: fit-content` 回退，改为 min-width 上的 fit-content 以 min-content 为下界后恢复）。
 
 未覆盖、留给后续步骤：
 - writing-mode（vertical-*）整体未实现，flexbox/alignment 余下的基线用例大多依赖它；
