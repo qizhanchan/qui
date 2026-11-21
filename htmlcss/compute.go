@@ -857,50 +857,11 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 		declBufPool.Put(bufp)
 	}()
 
-	// Tier 0: user-agent defaults for this tag. Push-button input types
-	// (submit/reset/button) borrow the <button> default chrome.
-	uaTag := uaTagFor(n)
+	// Tier 0: the user-agent stylesheet (ua_sheet.go).
 	if n.Tag == "#shadow-root" || n.Tag == "slot" {
 		decls = append(decls, matchedDecl{decl: Declaration{Property: "display", Value: "contents"}, tier: 0})
 	}
-	// The global `hidden` attribute is a UA rule (`[hidden] { display: none }`),
-	// not an intrinsic property — so author CSS can override it, exactly as in
-	// a browser. Emitting it at tier 0 gets that for free.
-	// So is `input[type=hidden i] { display: none !important }`.
-	if t, ok := n.Attr("type"); ok && n.Tag == "input" && strings.EqualFold(strings.TrimSpace(t), "hidden") {
-		decls = append(decls, matchedDecl{
-			decl: Declaration{Property: "display", Value: "none", Important: true}, tier: 0,
-		})
-	}
-	// `audio:not([controls]) { display: none !important }` (HTML § 15.4.1).
-	if n.Tag == "audio" {
-		if _, c := n.Attr("controls"); !c {
-			decls = append(decls, matchedDecl{
-				decl: Declaration{Property: "display", Value: "none", Important: true}, tier: 0,
-			})
-		}
-	}
-	if _, hidden := n.Attr("hidden"); hidden {
-		decls = append(decls, matchedDecl{
-			decl: Declaration{Property: "display", Value: "none"}, tier: 0,
-		})
-	}
-	for _, d := range uaDeclarations(uaTag, nodeWeb(n)) {
-		// The UA sheet keys off the tag alone, but a bare <a> with no href is
-		// not a link: the link color, underline and `cursor: pointer` are
-		// `:link` rules (HTML §15.3.4), so an anchor placeholder drops them.
-		if n.Tag == "a" && (d.Property == "cursor" || d.Property == "color" || d.Property == "text-decoration") {
-			if _, ok := n.Attr("href"); !ok {
-				continue
-			}
-		}
-		decls = append(decls, matchedDecl{decl: d, tier: 0})
-	}
-	if n.Tag == "dialog" {
-		if _, open := n.Attr("open"); !open {
-			decls = append(decls, matchedDecl{decl: Declaration{Property: "display", Value: "none"}, tier: 0})
-		}
-	}
+	decls = append(decls, uaDecls(n, nodeWeb(n))...)
 	// Still tier 0: framework component defaults (RegisterFrameworkCSS).
 	decls = append(decls, frameworkDecls(n, st)...)
 	// A closed <details> shows only its summary (HTML § 15.5.4).
