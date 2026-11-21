@@ -192,6 +192,10 @@ type InlineLayoutOptions struct {
 	TabStops    []TabStop
 	TabInterval float32
 	TabOrigin   float32
+	// TabMinGap is the least distance a grid (TabInterval) tab advances: a
+	// stop nearer than it is skipped for the next one. CSS sets it to 0.5ch
+	// (css-text-3 §tab-size-property); 0 accepts any stop past the pen.
+	TabMinGap float32
 
 	// Exclusions are rectangles the text must flow AROUND — a floating image
 	// with text wrapping beside it, CSS floats, a drop cap. Coordinates are
@@ -288,7 +292,7 @@ func tabStopAfter(x float32, opts *InlineLayoutOptions) (TabStop, bool) {
 		base = opts.TabStops[n-1].Pos
 	}
 	k := 1
-	for base+float32(k)*opts.TabInterval <= x+0.01 {
+	for base+float32(k)*opts.TabInterval <= x+max(opts.TabMinGap, 0.01) {
 		k++
 	}
 	return TabStop{Pos: base + float32(k)*opts.TabInterval}, true

@@ -44,9 +44,31 @@ func gridLayout(cs *ComputedStyle, itemCount int) qui.Layout {
 		AutoRepeat:         autoRepeat,
 		SizedItemsKeepSize: true,
 		AlignContent:       cs.AlignContent,
+		JustifyContent:     gridJustifyContent(cs),
 		AlignItems:         cs.AlignItems,
 		JustifyItems:       cs.JustifyItems,
 	}
+}
+
+// gridJustifyContent maps justify-content for a grid container's columns
+// (css-align-3 §align-justify-content): `normal` (the initial value)
+// behaves as stretch, start-like values pack at the start.
+func gridJustifyContent(cs *ComputedStyle) qui.AlignContent {
+	switch strings.ToLower(strings.TrimSpace(cs.raw["justify-content"])) {
+	case "", "normal", "stretch":
+		return qui.AlignContentStretch
+	case "center":
+		return qui.AlignContentCenter
+	case "end", "flex-end", "right":
+		return qui.AlignContentEnd
+	case "space-between":
+		return qui.AlignContentSpaceBetween
+	case "space-around":
+		return qui.AlignContentSpaceAround
+	case "space-evenly":
+		return qui.AlignContentSpaceEvenly
+	}
+	return qui.AlignContentStart
 }
 
 // gridAreaDims returns the row and column counts implied by a
@@ -353,8 +375,14 @@ func parseRepeat(inner string, fs float32) (unit []qui.GridTrack, n int, fit, ok
 func parseGridTrack(tok string, fs float32) (qui.GridTrack, bool) {
 	low := strings.ToLower(strings.TrimSpace(tok))
 	switch {
-	case low == "auto" || low == "min-content" || low == "max-content":
+	case low == "auto":
 		return qui.GridAutoTrack(), true
+	case low == "min-content" || low == "max-content":
+		// Sized like auto here, but never stretched (css-grid-2
+		// §algo-stretch: only an `auto` maximum stretches).
+		t := qui.GridAutoTrack()
+		t.NoStretch = true
+		return t, true
 	case strings.HasPrefix(low, "minmax(") && strings.HasSuffix(low, ")"):
 		args := splitTopLevel(low[len("minmax("):len(low)-1], ',')
 		if len(args) != 2 {
@@ -379,6 +407,7 @@ func parseGridTrack(tok string, fs float32) (qui.GridTrack, bool) {
 		return maxT, true
 	case strings.HasPrefix(low, "fit-content(") && strings.HasSuffix(low, ")"):
 		t := qui.GridAutoTrack()
+		t.NoStretch = true
 		if px, ok := parseLength(strings.TrimSpace(low[len("fit-content("):len(low)-1]), fs, 0); ok {
 			t.Max = px
 		}

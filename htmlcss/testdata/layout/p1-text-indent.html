@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: GoRegular; src: url("../../../widgets/scripts/web/go-regular.ttf"); }
+/* css-text-3 §text-indent-property (03 row 4): text-indent indents the
+   first formatted line of a block, a percentage is of the containing
+   block's width (not the font size), on the plain-text (Label) path and on
+   mixed inline content (InlineBox) alike. */
+body { margin: 0; padding: 0; font: 16px/20px GoRegular; }
+.case { height: 90px; border-top: 1px solid #ccc; }
+.w { width: 200px; }
+.ib { display: inline-block; width: 10px; height: 10px; background: #888; }
+#l1 { text-indent: 50%; }
+#l2 { text-indent: 0; }
+#l3 { text-indent: 25%; font-size: 32px; line-height: 40px; width: 400px; }
+#m1 { text-indent: 50%; }
+#m2 { text-indent: 30px; }
+#m3 { text-indent: 40px; }
+#m4 { text-indent: -20px; padding-left: 30px; }
+</style></head><body>
+<div class="case"><div id="l1" class="w">Lorem ipsum dolor</div></div>
+<div class="case"><div id="l2" class="w">Lorem ipsum dolor</div></div>
+<div class="case"><div id="l3">Lorem ipsum dolor sit</div></div>
+<div class="case"><div id="m1" class="w">x <span id="a" class="ib"></span></div></div>
+<div class="case"><div id="m2" class="w">x <span id="b" class="ib"></span> <em>y</em></div></div>
+<div class="case"><div id="m3" class="w"><div id="blk">block</div>x <span id="c" class="ib"></span></div></div>
+<div class="case"><div id="m4" class="w">x <span id="d" class="ib"></span> <em>y</em></div></div>
+</body></html>

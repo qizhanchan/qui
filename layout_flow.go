@@ -37,6 +37,14 @@ type FlowLayout struct {
 	// children are placed and flowed around (layout_float.go). Nil: no
 	// child floats, and none from outside reach this flow.
 	Floats *FloatState
+	// ContentAlign places the content block-wise inside a box taller than
+	// it: 0 at the top, 0.5 centered, 1 at the bottom — a table cell's
+	// vertical-align: middle / bottom (css-tables-3 §row-layout).
+	// ContentShift moves it down by a fixed amount instead (a baseline-
+	// aligned cell's offset to its row's baseline). Neither changes the
+	// measured size.
+	ContentAlign float32
+	ContentShift float32
 }
 
 // FlowLevel selects how a child participates in a FlowLayout.
@@ -139,7 +147,9 @@ func resolveFlowBlockSize(child Widget, cb Size, availW float32) (layoutW, heigh
 	pref := flowPreferredSize(child, cb)
 
 	layoutW = availW
-	explicitW := pref.W > 0
+	// width: 0 is an explicit size like any other (css-sizing-3
+	// §preferred-size-properties), not auto: the block does not fill.
+	explicitW := pref.W > 0 || explicitZeroWidth(child)
 	switch {
 	case explicitW:
 		layoutW = pref.W
@@ -157,7 +167,13 @@ func resolveFlowBlockSize(child Widget, cb Size, availW float32) (layoutW, heigh
 		layoutW = max.W
 	}
 
-	sz := MeasureChild(child, Size{W: layoutW, H: availH})
+	measureW := layoutW
+	if measureW <= 0 && explicitW {
+		// An available width of 0 reads as "unconstrained" to Measure; a
+		// zero-width block's content wraps at every opportunity instead.
+		measureW = zeroWidthProbe
+	}
+	sz := MeasureChild(child, Size{W: measureW, H: availH})
 	height = sz.H
 	if pref.H > 0 {
 		height = pref.H
@@ -568,5 +584,21 @@ func (f FlowLayout) Measure(children []Widget, avail Size) Size {
 }
 
 func (f FlowLayout) Apply(children []Widget, bounds Rect) {
+	if f.ContentAlign != 0 || f.ContentShift != 0 {
+		off := f.ContentShift
+		if f.ContentAlign != 0 {
+			h, _ := f.run(children, bounds, false)
+			off += (bounds.H - h) * f.ContentAlign
+		}
+		if off > 0 {
+			bounds.Y += off
+			bounds.H -= off
+		}
+	}
 	f.run(children, bounds, true)
 }
+
+// zeroWidthProbe is the width a zero-width box's content is measured at:
+// one 1/64 px layout unit, the smallest non-zero width, since 0 means
+// "unconstrained" to Measure.
+const zeroWidthProbe = 1.0 / 64

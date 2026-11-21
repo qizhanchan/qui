@@ -275,14 +275,23 @@ func uaDeclarations(tag string) []Declaration {
 	case "table":
 		// A table's width is its border box, as in Chrome's UA sheet.
 		return decls("border-spacing", "2px", "box-sizing", "border-box")
+	// HTML §15.3.9 (tables), as Chrome's html.css: row groups are
+	// vertical-align: middle, rows and cells inherit it, so a cell's
+	// content is centered in its row unless the author says otherwise.
+	// (Chrome's `table > tr { middle }` needs no rule: the HTML parser
+	// always wraps such a row in a <tbody>.)
+	case "thead", "tbody", "tfoot":
+		return decls("vertical-align", "middle")
+	case "tr":
+		return decls("vertical-align", "inherit")
 	case "td":
-		return decls("padding", "1px")
+		return decls("padding", "1px", "vertical-align", "inherit")
 	case "th":
 		// Header cells: bold + centered by default (browser UA).
-		return decls("font-weight", "bold", "text-align", "center", "padding", "1px")
+		return decls("font-weight", "bold", "text-align", "center", "padding", "1px", "vertical-align", "inherit")
 	case "caption":
-		// Table caption: centered with a little breathing room (browser UA).
-		return decls("text-align", "center", "padding", "6px 0")
+		// Table caption: centered (Chrome's html.css has no padding).
+		return decls("text-align", "center")
 	case "em", "i", "cite", "dfn", "var", "address":
 		return decls("font-style", "italic")
 	case "kbd", "samp", "tt":

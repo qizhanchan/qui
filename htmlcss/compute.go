@@ -71,6 +71,11 @@ type ComputedStyle struct {
 	LineHeightOwn bool
 	Direction     string // inherited CSS inline direction (ltr or rtl)
 	TextAlign     qui.TextAlign
+	// TextAlignSide is a physical text-align (css-text-3 §text-align-property):
+	// "left" or "right" ("" for the logical and centered values). Logical
+	// start/end resolve against each box's own direction; left/right do not,
+	// so they are kept apart and resolved by resolvedTextAlign.
+	TextAlignSide string
 	// Float / Clear are CSS float and clear ("" = none). A float's display
 	// is blockified.
 	Float string
@@ -84,7 +89,17 @@ type ComputedStyle struct {
 	LetterSpacing float32
 	WordSpacing   float32
 	// TextIndent (px) indents the first line of a block's text (inherited).
-	TextIndent float32
+	// TextIndentPct is its percentage part, a fraction of the containing
+	// block's width (css-text-3 §text-indent-property), resolved at layout.
+	TextIndent    float32
+	TextIndentPct float32
+	// TabSize is css-text-3 tab-size (inherited): a count of space advances,
+	// or px when TabSizePx is set. Initial: 8 spaces.
+	TabSize   float32
+	TabSizePx bool
+	// CaptionBottom is caption-side: bottom (inherited; css-tables-3
+	// §caption-side-property). Initial: top.
+	CaptionBottom bool
 	// LigatureFeatures (font-variant-ligatures) and FeatureSettings
 	// (font-feature-settings) are OpenType feature switches in qui.Font
 	// form ("-calt", "ss01=2"), both inherited; the shaper applies them in
@@ -1028,6 +1043,10 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		cs.LineHeight = parent.LineHeight
 		cs.LineHeightPx = parent.LineHeightPx
 		cs.TextAlign = parent.TextAlign
+		cs.TextAlignSide = parent.TextAlignSide
+		cs.TabSize, cs.TabSizePx = parent.TabSize, parent.TabSizePx
+		cs.CaptionBottom = parent.CaptionBottom
+		cs.TextIndentPct = parent.TextIndentPct
 		cs.TextTransform = parent.TextTransform
 		cs.CenterBlocks = parent.CenterBlocks
 		cs.LetterSpacing = parent.LetterSpacing
@@ -1074,6 +1093,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		cs.FontWeight = qui.FontWeightNormal
 		cs.LineHeight = 0 // CSS initial `normal`: the face's own line height, as in a browser
 		cs.TextAlign = qui.TextAlignStart
+		cs.TabSize = 8
 	}
 
 	if v, ok := n.Attrs["lang"]; ok {
@@ -1289,8 +1309,11 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 			cs.LineHeightOwn = true
 		}
 	}
-	if v, ok := m["text-align"]; ok {
+	// match-parent is behind Chrome's experimental CSSTextAlignMatchParent
+	// flag, so Chrome drops the declaration and the value inherits.
+	if v, ok := m["text-align"]; ok && !strings.EqualFold(strings.TrimSpace(v), "match-parent") {
 		cs.TextAlign = parseTextAlign(v)
+		cs.TextAlignSide = textAlignSide(v)
 		switch strings.ToLower(strings.TrimSpace(v)) {
 		case "-webkit-center", "-moz-center", "-khtml-center":
 			cs.CenterBlocks = true
@@ -1324,8 +1347,32 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		}
 	}
 	if v, ok := m["text-indent"]; ok {
-		if px, ok := parseLength(v, fs, fs); ok {
-			cs.TextIndent = px
+		// A percentage is of the containing block's width, resolved at
+		// layout (css-text-3 §text-indent-property), not of the font size.
+		if pct, ok := parsePercentFraction(v); ok {
+			cs.TextIndent, cs.TextIndentPct = 0, pct
+		} else if px, ok := parseLength(v, fs, 0); ok {
+			cs.TextIndent, cs.TextIndentPct = px, 0
+		}
+	}
+	if v, ok := m["caption-side"]; ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "bottom":
+			cs.CaptionBottom = true
+		case "top":
+			cs.CaptionBottom = false
+		}
+	}
+	if v, ok := m["tab-size"]; ok {
+		// css-text-3 §tab-size-property: a non-negative <number> of spaces
+		// or a non-negative <length>.
+		v = strings.TrimSpace(v)
+		if f, err := strconv.ParseFloat(v, 32); err == nil {
+			if f >= 0 {
+				cs.TabSize, cs.TabSizePx = float32(f), false
+			}
+		} else if px, ok := parseLength(v, fs, 0); ok && px >= 0 {
+			cs.TabSize, cs.TabSizePx = px, true
 		}
 	}
 	if v, ok := decorationValue(m); ok {
@@ -1547,11 +1594,13 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		}
 	}
 	parseOverflow(m, cs)
-	// CSS blockifies out-of-flow (absolute/fixed) elements — an inline <span>
-	// with position:absolute lays out as a block. This also keeps it out of
-	// inline runs (buildFlow), so it stays a standalone positioned widget.
+	// CSS blockifies out-of-flow (absolute/fixed) elements (css-display-3
+	// §transformations): an inline <span> with position:absolute lays out as
+	// a block, an inline-flex / inline-grid / inline-table keeps its inner
+	// display (flex / grid / table). This also keeps it out of inline runs
+	// (buildFlow), so it stays a standalone positioned widget.
 	if (cs.Position == "absolute" || cs.Position == "fixed") && strings.HasPrefix(cs.Display, "inline") {
-		cs.Display = "block"
+		cs.Display = blockify(cs.Display)
 		cs.InlineStatic = true
 	}
 
@@ -1573,6 +1622,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		if _, own := m["text-align"]; !own {
 			cs.CenterBlocks = false
 			cs.TextAlign = qui.TextAlignStart
+			cs.TextAlignSide = ""
 		}
 	}
 	// -webkit-center on the parent centers a block child whose side
@@ -2696,6 +2746,65 @@ func parseTextAlign(v string) qui.TextAlign {
 	default:
 		return qui.TextAlignStart
 	}
+}
+
+// textAlignSide is the physical side of a text-align value: "left" or
+// "right", "" for the logical (start/end) and the centered/justified values
+// (css-text-3 §text-align-property).
+func textAlignSide(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "left", "-webkit-left", "-moz-left":
+		return "left"
+	case "right", "-webkit-right", "-moz-right":
+		return "right"
+	}
+	return ""
+}
+
+// resolvedTextAlign is text-align for a paragraph laid out in this box's
+// own direction: a physical left/right maps onto start/end of that
+// direction, the logical values pass through.
+func (cs *ComputedStyle) resolvedTextAlign() qui.TextAlign {
+	rtl := cs.Direction == "rtl"
+	switch cs.TextAlignSide {
+	case "left":
+		if rtl {
+			return qui.TextAlignEnd
+		}
+		return qui.TextAlignStart
+	case "right":
+		if rtl {
+			return qui.TextAlignStart
+		}
+		return qui.TextAlignEnd
+	}
+	return cs.TextAlign
+}
+
+// physicalTextAlign is text-align for an engine that places inline boxes
+// left to right with no notion of direction (qui.FlowLayout): Start is the
+// left edge, End the right one.
+func (cs *ComputedStyle) physicalTextAlign() qui.TextAlign {
+	a := cs.resolvedTextAlign()
+	if cs.Direction == "rtl" {
+		switch a {
+		case qui.TextAlignStart:
+			return qui.TextAlignEnd
+		case qui.TextAlignEnd:
+			return qui.TextAlignStart
+		}
+	}
+	return a
+}
+
+// paragraphDirection is the base direction a paragraph of this box's text
+// is laid out in: the CSS direction property (css-writing-modes-4
+// §direction), not a guess from its first strong character.
+func (cs *ComputedStyle) paragraphDirection() qui.TextDirection {
+	if cs.Direction == "rtl" {
+		return qui.TextDirectionRTL
+	}
+	return qui.TextDirectionLTR
 }
 
 func parseJustify(v string) qui.Justify {

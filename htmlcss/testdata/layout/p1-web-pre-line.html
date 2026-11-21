@@ -1,0 +1,24 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: GoRegular; src: url("../../../widgets/scripts/web/go-regular.ttf"); }
+/* css-text-3 §white-space-property (03 row 21, pre-line part): pre-line
+   collapses spaces but keeps newlines as forced breaks — in plain text (the
+   Label path) and in mixed inline content (the InlineBox path), where the
+   newlines used to collapse to spaces. */
+body { margin: 0; padding: 0; font: 16px/20px GoRegular; }
+.case { height: 90px; border-top: 1px solid #ccc; }
+.pl { white-space: pre-line; width: 300px; }
+.ib { display: inline-block; width: 10px; height: 10px; background: #888; }
+</style></head><body>
+<div class="case"><div id="l1" class="pl">one   two
+three
+  four</div></div>
+<div class="case"><div id="m1" class="pl">one   <b>two</b>
+three <span id="a" class="ib"></span>
+  four <span id="b" class="ib"></span></div></div>
+<div class="case"><div id="m2" class="pl"><b>one</b>
+y <span id="c" class="ib"></span>
+<i>two</i>   <span id="d" class="ib"></span></div></div>
+<div class="case"><div id="m3" class="pl">x <span id="e" class="ib"></span><span>a
+b <span id="f" class="ib"></span></span></div></div>
+</body></html>

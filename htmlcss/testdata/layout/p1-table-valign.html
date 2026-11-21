@@ -1,0 +1,37 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: GoRegular; src: url("../../../widgets/scripts/web/go-regular.ttf"); }
+/* css-tables-3 / CSS 2.1 §17.5.3: a cell's vertical-align places its
+   content in the row — top, middle (the HTML UA default: rows are middle,
+   cells inherit), bottom, or onto the row's first baseline. */
+body { margin: 0; padding: 0; font: 16px/20px GoRegular; }
+.case { height: 100px; border-top: 1px solid #ccc; }
+table { border-spacing: 0; }
+td { padding: 2px; width: 60px; background: #eee; }
+.tall { height: 60px; }
+.b { width: 20px; height: 10px; background: #888; }
+.ib { display: inline-block; width: 10px; height: 10px; background: #888; }
+.big { font-size: 32px; line-height: 40px; }
+</style></head><body>
+<div class="case"><table><tr>
+  <td class="tall" id="c0"></td>
+  <td id="c1"><div id="b1" class="b"></div></td>
+  <td id="c2" style="vertical-align: top"><div id="b2" class="b"></div></td>
+  <td id="c3" style="vertical-align: bottom"><div id="b3" class="b"></div></td>
+  <td id="c4" style="vertical-align: middle">x <span id="i4" class="ib"></span></td>
+</tr></table></div>
+<div class="case"><table><tbody style="vertical-align: bottom"><tr>
+  <td class="tall"></td>
+  <td id="c5">x <span id="i5" class="ib"></span></td>
+</tr><tr style="vertical-align: top">
+  <td class="tall"></td>
+  <td id="c6"><div id="b6" class="b"></div></td>
+</tr></tbody></table></div>
+<div class="case" style="height: 140px"><table><tr style="vertical-align: baseline">
+  <td class="tall big" style="vertical-align: top">X <span id="i7" class="ib"></span></td>
+  <td id="c8" class="big">X <span id="i8" class="ib"></span></td>
+  <td id="c9">x <span id="i9" class="ib"></span></td>
+  <td id="c10" style="padding-top: 10px">x <span id="i10" class="ib"></span></td>
+  <td id="c11"><div id="b11" class="b"></div>x <span id="i11" class="ib"></span></td>
+</tr></table></div>
+</body></html>

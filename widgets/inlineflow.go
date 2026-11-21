@@ -54,6 +54,21 @@ type InlineBox struct {
 	// overflows. See qui.InlineLayoutOptions.BreakLongWords.
 	BreakLongWords bool
 
+	// FirstIndent (px) plus FirstIndentPercent (a fraction of the width the
+	// run is laid out in) indent its first line: CSS text-indent. The
+	// percentage counts only against a definite width — intrinsic
+	// (min/max-content) sizing resolves it to 0.
+	FirstIndent        float32
+	FirstIndentPercent float32
+	// Direction is the paragraph's base direction (CSS direction); Auto
+	// guesses it from the first strong character.
+	Direction TextDirection
+	// TabInterval (px) is the distance between tab stops for preserved
+	// tabs (CSS tab-size); 0 measures a tab as its glyph. TabMinGap is the
+	// least advance of a tab (InlineLayoutOptions.TabMinGap).
+	TabInterval float32
+	TabMinGap   float32
+
 	// floatEx are the floats this run flows around (SetFloatExclusions),
 	// in its own coordinates; floatGen changes whenever they do.
 	floatEx  []FloatExclusion
@@ -310,6 +325,13 @@ func (b *InlineBox) options(maxW float32) InlineLayoutOptions {
 		Strut:                 b.Strut,
 		StrutNeedsText:        b.StrutNeedsText,
 		TrimTrailingEmptyLine: b.TrimTrailingEmptyLine,
+		Direction:             b.Direction,
+		FirstIndent:           b.FirstIndent,
+		TabInterval:           b.TabInterval,
+		TabMinGap:             b.TabMinGap,
+	}
+	if b.FirstIndentPercent != 0 && maxW > 0 && maxW < indefiniteInlineWidth {
+		o.FirstIndent += b.FirstIndentPercent * maxW
 	}
 	if maxW > 0 && len(b.floatEx) > 0 {
 		in := b.Style().ContentInsets()
@@ -1176,3 +1198,7 @@ func (b *InlineBox) PaintBounds() Rect {
 	}
 	return r
 }
+
+// indefiniteInlineWidth is the layout width at and above which a width is a
+// max-content probe rather than a containing block (typeset.IndefiniteWidth).
+const indefiniteInlineWidth = 1 << 19

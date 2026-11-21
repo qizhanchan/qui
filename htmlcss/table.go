@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/qizhanchan/qui"
+	"github.com/qizhanchan/qui/widgets"
 )
 
 // Table layout. A <table> flattens into ONE qui.GridLayout: every
@@ -39,7 +40,7 @@ import (
 // table's own computed style (its border/background paint normally).
 func (e *El) buildTable(cs *ComputedStyle) {
 	rows := gatherTableRows(e, cs)
-	caption, capBottom := gatherCaption(e)
+	caption, capBottom := gatherCaption(e, cs)
 
 	// A caption occupies its own full-width grid row (top or bottom); data
 	// rows shift down by one when the caption sits on top.
@@ -69,9 +70,18 @@ func (e *El) buildTable(cs *ComputedStyle) {
 				col++
 			}
 			cspan := min(spanAttr(ke, "colspan"), maxColSpan)
-			// A rowspan never reaches past the table's last row; clamping
-			// here also keeps a hostile value from filling `occupied`.
-			rspan := min(spanAttr(ke, "rowspan"), len(rows)-r)
+			// A rowspan never reaches past the end of its row group
+			// (thead / tbody / tfoot), and rowspan=0 spans to that end
+			// (HTML §4.9.12.1, the table processing model); clamping here
+			// also keeps a hostile value from filling `occupied`.
+			groupEnd := r + 1
+			for groupEnd < len(rows) && rows[groupEnd].elParent == tr.elParent {
+				groupEnd++
+			}
+			rspan := rowSpanAttr(ke)
+			if rspan == 0 || rspan > groupEnd-r {
+				rspan = groupEnd - r
+			}
 			places = append(places, placed{ke, col, r, cspan, rspan})
 			for rr := r; rr < r+rspan; rr++ {
 				for cc := col; cc < col+cspan; cc++ {
@@ -127,12 +137,12 @@ func (e *El) buildTable(cs *ComputedStyle) {
 	e.borderCollapse = strings.EqualFold(strings.TrimSpace(cs.raw["border-collapse"]), "collapse")
 	e.tableCols = nCols
 	e.tableDataRows = nDataRows
-	gap := tableSpacing(cs)
+	gapH, gapV := tableSpacing(cs)
 	if e.borderCollapse {
-		gap = 0
+		gapH, gapV = 0, 0
 	}
 	tl.collapse = e.borderCollapse
-	tl.grid = qui.GridLayout{Columns: make([]qui.GridTrack, nCols), Rows: rowTracks, ColGap: gap, RowGap: gap}
+	tl.grid = qui.GridLayout{Columns: make([]qui.GridTrack, nCols), Rows: rowTracks, ColGap: gapH, RowGap: gapV}
 	e.LayoutEngine = tl
 
 	// Assign explicit grid placement to each cell and collect them as this
@@ -150,6 +160,7 @@ func (e *El) buildTable(cs *ComputedStyle) {
 		tl.caption = caption
 	}
 	for _, p := range places {
+		tl.cells = append(tl.cells, tableCellPos{cell: p.cell, row: p.row, rspan: p.rspan})
 		p.cell.SetGridItem(qui.GridItem{
 			Col: p.col, Row: p.row + dataOffset, ColSpan: p.cspan, RowSpan: p.rspan, Explicit: true,
 		})
@@ -170,17 +181,131 @@ func (e *El) buildTable(cs *ComputedStyle) {
 		st.BorderSize /= 2
 		st.BorderWidths = qui.Insets{Top: st.BorderWidths.Top / 2, Right: st.BorderWidths.Right / 2, Bottom: st.BorderWidths.Bottom / 2, Left: st.BorderWidths.Left / 2}
 	}
-	if gap > 0 {
+	if gapH > 0 || gapV > 0 {
 		// border-spacing also separates the outer cells from the table's
 		// edge (the separated borders model): inset the grid by it.
 		qui.UpdateStyle(&e.Box, func(st *qui.Style) {
-			st.Padding.Top += gap
-			st.Padding.Right += gap
-			st.Padding.Bottom += gap
-			st.Padding.Left += gap
+			st.Padding.Top += gapV
+			st.Padding.Right += gapH
+			st.Padding.Bottom += gapV
+			st.Padding.Left += gapH
 		})
 	}
 	e.setContainerChildren(cells)
+}
+
+// applyCellVAlign places a table cell's content block-wise in its row
+// (css-tables-3 §row-layout, CSS 2.1 §17.5.3): top, middle or bottom of
+// the cell box; baseline and the inline-only values (which act as baseline
+// in a cell) are shifted onto the row's baseline by the table. The UA
+// sheet makes cells inherit vertical-align: middle from their row.
+func (e *El) applyCellVAlign(cs *ComputedStyle) {
+	e.cellBaseline = false
+	fl, ok := e.LayoutEngine.(qui.FlowLayout)
+	if !ok {
+		return
+	}
+	fl.ContentAlign, fl.ContentShift = 0, 0
+	if cs.Display == "table-cell" {
+		switch strings.ToLower(strings.TrimSpace(cs.raw["vertical-align"])) {
+		case "top":
+		case "middle":
+			fl.ContentAlign = 0.5
+		case "bottom":
+			fl.ContentAlign = 1
+		default:
+			e.cellBaseline = true
+		}
+	}
+	e.LayoutEngine = fl
+}
+
+// laidOutFirstBaseline is the baseline of w's first in-flow line box after
+// layout, in the coordinate space of w's bounds; ok is false when w has no
+// line box (CSS 2.1 §17.5.3 takes a cell's baseline from its first one).
+func laidOutFirstBaseline(w qui.Widget, depth int) (float32, bool) {
+	switch v := w.(type) {
+	case *widgets.InlineBox:
+		if lines := v.LaidOut().Lines; len(lines) > 0 {
+			return v.Bounds().Y + lines[0].Baseline, true
+		}
+	case *El:
+		cs := v.lastCS
+		if cs == nil || v.displayNone || depth > 32 {
+			return 0, false
+		}
+		if v.textLabel != nil && v.flowKids == nil && v.text != "" {
+			// A text leaf: its label sits at the top of the content box.
+			return v.Bounds().Y + v.textTopBaseline(cs), true
+		}
+		if depth > 0 && v.Box.Display == qui.FlowInline {
+			// An atomic inline on a line of its own: its baseline, or its
+			// bottom edge when it has none.
+			if b := v.InlineBaseline(); b > 0 {
+				return v.Bounds().Y + b, true
+			}
+			return v.Bounds().Y + v.Bounds().H, true
+		}
+		if cs.OverflowClip || v.overflowScroll || v.backing != nil {
+			return 0, false
+		}
+		for _, k := range v.ChildList() {
+			if ke, ok := k.(*El); ok && (ke.displayNone || ke.lastCS == nil || ke.lastCS.Position == "absolute" ||
+				ke.lastCS.Position == "fixed" || ke.Style().Float != qui.FloatNone) {
+				continue
+			}
+			if b, ok := laidOutFirstBaseline(k, depth+1); ok {
+				return b, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// alignCellBaselines moves each baseline-aligned single-row cell's content
+// down so its first baseline sits on its row's: the lowest first baseline
+// among the row's baseline-aligned cells that have one. It runs after the
+// cells are laid out and re-lays out only a cell whose shift changed.
+// (A row does not yet grow to fit the shifted content.)
+func (t *tableLayout) alignCellBaselines() {
+	type cellBase struct {
+		rel float32 // the unshifted baseline, from the cell's top
+		ok  bool
+	}
+	rowBase := map[int]float32{}
+	bases := make([]cellBase, len(t.cells))
+	for i, c := range t.cells {
+		if c.rspan != 1 || !c.cell.cellBaseline {
+			continue
+		}
+		fl, ok := c.cell.LayoutEngine.(qui.FlowLayout)
+		if !ok {
+			continue
+		}
+		b, ok := laidOutFirstBaseline(c.cell, 0)
+		if !ok {
+			continue
+		}
+		rel := b - c.cell.Bounds().Y - fl.ContentShift
+		bases[i] = cellBase{rel, true}
+		rowBase[c.row] = max(rowBase[c.row], rel)
+	}
+	for i, c := range t.cells {
+		fl, ok := c.cell.LayoutEngine.(qui.FlowLayout)
+		if !ok {
+			continue
+		}
+		shift := float32(0)
+		if bases[i].ok {
+			shift = rowBase[c.row] - bases[i].rel
+		}
+		if d := shift - fl.ContentShift; d > 0.01 || d < -0.01 {
+			fl.ContentShift = shift
+			c.cell.LayoutEngine = fl
+			c.cell.InvalidateLayout()
+			c.cell.Layout(c.cell.Bounds())
+		}
+	}
 }
 
 // rowMinHeight is a <tr>'s specified height in px (0 when auto or a
@@ -227,6 +352,13 @@ type tableLayout struct {
 	// measured width is one border wider than its column's share.
 	collapse bool
 	caption  qui.Widget // spans all columns; plays no part in column widths
+	cells    []tableCellPos
+}
+
+// tableCellPos is a cell and the data rows it occupies.
+type tableCellPos struct {
+	cell       *El
+	row, rspan int
 }
 
 // MaxContentWidth implements qui.MaxContentLayout: the columns at their
@@ -289,6 +421,7 @@ func (t *tableLayout) Apply(children []qui.Widget, bounds qui.Rect) {
 			}
 		}
 	})
+	t.alignCellBaselines()
 }
 
 // TablePartBounds returns a structural row/group's border box in window
@@ -595,15 +728,16 @@ func cellBorderSource(cs *ComputedStyle) (float32, qui.Color, bool) {
 }
 
 // gatherCaption returns the table's first <caption> child (or nil) and
-// whether caption-side:bottom was requested (default top).
-func gatherCaption(table *El) (*El, bool) {
+// whether it sits below the table: its computed caption-side, which the
+// cascade gives it from any rule or from an ancestor (the property is
+// inherited; css-tables-3 §caption-side-property).
+func gatherCaption(table *El, tableCS *ComputedStyle) (*El, bool) {
 	for _, k := range table.elementKids {
 		if ke, ok := k.(*El); ok && ke.tag == "caption" {
-			side := ""
-			if v, has := ke.attrs["style"]; has {
-				side = inlineDeclValue(v, "caption-side")
+			if ccs := table.childStyle(ke, tableCS); ccs != nil {
+				return ke, ccs.CaptionBottom
 			}
-			return ke, strings.EqualFold(strings.TrimSpace(side), "bottom")
+			return ke, false
 		}
 	}
 	return nil, false
@@ -803,13 +937,41 @@ func spanAttr(e *El, name string) int {
 	return 1
 }
 
-// tableSpacing maps CSS border-spacing (single length) to the grid gap used
-// between cells. Defaults to 0 (author borders provide separation).
-func tableSpacing(cs *ComputedStyle) float32 {
-	if v, ok := cs.raw["border-spacing"]; ok {
-		if px, ok := parseLength(firstField(v), cs.FontSize, 0); ok {
-			return px
+// rowSpanAttr reads rowspan: 0 means "to the end of the row group", a
+// missing or invalid value 1, and HTML caps it at 65534.
+func rowSpanAttr(e *El) int {
+	v, err := strconv.Atoi(strings.TrimSpace(e.attrs["rowspan"]))
+	switch {
+	case err != nil || v < 0:
+		return 1
+	case v > 65534:
+		return 65534
+	}
+	return v
+}
+
+// tableSpacing maps CSS border-spacing to the gaps between cells: the
+// horizontal (column) and vertical (row) spacing. One length sets both,
+// two set them in that order (css-tables-3 §border-spacing-property).
+// Defaults to 0 (author borders provide separation).
+func tableSpacing(cs *ComputedStyle) (h, v float32) {
+	val, ok := cs.raw["border-spacing"]
+	if !ok {
+		return 0, 0
+	}
+	f := strings.Fields(val)
+	if len(f) == 0 || len(f) > 2 {
+		return 0, 0
+	}
+	h, ok = parseLength(f[0], cs.FontSize, 0)
+	if !ok || h < 0 {
+		return 0, 0
+	}
+	v = h
+	if len(f) == 2 {
+		if v, ok = parseLength(f[1], cs.FontSize, 0); !ok || v < 0 {
+			return 0, 0
 		}
 	}
-	return 0
+	return h, v
 }
