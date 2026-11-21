@@ -238,6 +238,10 @@ type valueNormalizer struct {
 	em, rem  float32
 	color    qui.Color
 	colorish bool
+	// specified serializes a specified value: units, named colors and
+	// math functions stay as written (normalized), legacy rgb()/hsl()/hex
+	// colors become rgb().
+	specified bool
 }
 
 // csscolorOf is a qui color as a css-color sRGB value.
@@ -313,6 +317,10 @@ func (n *valueNormalizer) list(vs []csssyntax.ComponentValue, b *strings.Builder
 func (n *valueNormalizer) item(c *csssyntax.ComponentValue, b *strings.Builder) {
 	switch c.Type {
 	case csssyntax.Dimension:
+		if n.specified {
+			b.WriteString(fmtNum(c.Num) + strings.ToLower(c.Unit()))
+			return
+		}
 		if f, ok := n.unitPx(c.Unit()); ok {
 			b.WriteString(fmtNum(c.Num*f) + "px")
 			return
@@ -326,7 +334,7 @@ func (n *valueNormalizer) item(c *csssyntax.ComponentValue, b *strings.Builder) 
 		b.WriteString(fmtNum(c.Num) + "%")
 		return
 	case csssyntax.Ident, csssyntax.Hash:
-		if n.colorish {
+		if n.colorish && !(n.specified && c.Type == csssyntax.Ident) {
 			if s, ok := n.colorText(c); ok {
 				b.WriteString(s)
 				return
@@ -334,13 +342,21 @@ func (n *valueNormalizer) item(c *csssyntax.ComponentValue, b *strings.Builder) 
 		}
 	case csssyntax.Function:
 		name := strings.ToLower(c.Value)
-		if cssmath.IsMathFunction(name) {
+		if n.gradient(c, b) {
+			return
+		}
+		if name == "attr" {
+			// attr() serializes as written (Chrome keeps it unparsed).
+			b.WriteString(csssyntax.SerializeComponentValues([]csssyntax.ComponentValue{*c}))
+			return
+		}
+		if cssmath.IsMathFunction(name) && !n.specified {
 			if s, ok := n.math(c); ok {
 				b.WriteString(s)
 				return
 			}
 		}
-		if n.colorish {
+		if n.colorish && (!n.specified || legacyColor(c)) {
 			if s, ok := n.colorText(c); ok {
 				b.WriteString(s)
 				return
