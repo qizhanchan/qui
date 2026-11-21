@@ -478,9 +478,10 @@ WPT check-layout 总数 110 → 283/900。语料库 MEAN pos 61.8 → 83.5、siz
 | 步骤 | 提交 | 结果 |
 |---|---|---|
 | 表单状态伪类（02-M03、M08 读侧、M09、M12） | qui 9efcf4b，q-browser 88dfce1 | `formstate.go` 按 HTML 定义实现 actually disabled（optgroup、fieldset 与首个 legend）、option 选中性（单选 select 的默认首项、实时选择）、`:default`、`:indeterminate`、约束校验候选与 valueMissing / typeMismatch（email、url）/ number 的上下溢与 step、form / fieldset 的有效性、`:in-range`、`:dir()`（dir=auto 取首个强字符；bdi、文本类 input 的值、textarea；type=tel 为 ltr）。值从实时控件读，`:placeholder-shown` 跟随输入。样式表记录 `HasFormState`，值、勾选或表单属性变化时重算 form owner、fieldset / select 祖先、同组 radio 和 dir=auto 祖先。`CompileSelectors` 改用 selectors-4 解析器判断有效性。默认值模式的 input 设 `.value` 写属性；type 切出 value 模式时保留值。表单控件的 backing 在每次重算前恢复原生装饰（此前 radio 离开 `:checked` 后边框残留） |
+| 状态位：checkedness 与 `:focus`（02-M08 写侧、M05，P5 第 1 项） | qui 813eda3，q-browser 389f360 | 交互和脚本的 `.checked` 只改 checkedness，不再反写 `checked` 属性（HTML dirty checkedness；属性在未变脏前驱动默认值，reset 时恢复；`.checked` 读 checkedness，`defaultChecked` 反映属性）。`selectorState` 拆开 focus / focusWithin、focusedNodes / focusNodes：非主体 compound 上的 `:focus` 要求那个元素本身获得焦点，只有 `:focus-within` 随主体焦点传给祖先；触发器掩码每个触发器加第 4 位（自身获得焦点），缓存的祖先状态变体能区分“触发器本身聚焦”和“焦点在它里面”，maxStateTriggers 10 → 8 |
 
-q-browser WPT：selectors/invalidation 2763 → 2830/2991；css/selectors 顶层新基线 580/961（`:dir` 相关 24 → 49/51）。语料库、WPT 布局不变（83.5 / 94.2，283/900）。
+q-browser WPT：selectors/invalidation 2763 → 2831/2991；css/selectors 顶层新基线 580 → 592/961（`:dir` 相关 24 → 49/51）。语料库、WPT 布局不变（83.5 / 94.2，283/900）。
 
-不做的部分：`pattern`（要编译页面提供的正则）、tooLong / tooShort（只在用户编辑后生效）、badInput、setCustomValidity；`:user-valid` / `:user-invalid` 在没有用户交互模型之前一律不匹配。M08 的写侧（交互时不再反写 `checked` 属性）留在 P5 第 1 项。
+不做的部分：`pattern`（要编译页面提供的正则）、tooLong / tooShort（只在用户编辑后生效）、badInput、setCustomValidity；`:user-valid` / `:user-invalid` 在没有用户交互模型之前一律不匹配。option 的 `selected` 仍由 q-browser 写属性（选中性的写侧同理待改）。
 
 已知、早于本轮的 q-browser 基线回退（HEAD 同样复现，非本轮引入）：css-cascade `layer-cssom-order-reverse` 的 @font-face 失效 2 项、container-queries `percentage-padding-orthogonal` 1 项、cssom-view `scrollWidthHeight-flex-column-padding-001` 2 项；css-values 的 `url-request-modifiers-serialize` 子测试名带随机端口，每次都显示为回退。
