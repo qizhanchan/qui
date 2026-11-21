@@ -382,14 +382,24 @@ func relatedTo(cur, anchor *Node, comb combinator) bool {
 	}
 }
 
-// isRootElement reports whether n is the document root element (matches
-// the CSS `:root` pseudo-class — normally <html>). True when the node has
-// no element parent (its parent is nil or the synthetic #document node).
+// isRootElement reports whether n is the document element, which `:root`
+// matches (selectors-4 §the-root-pseudo: "the root of the document"). In a
+// parsed document that is the child of the synthetic #document node; in a
+// live tree it is the engine's main root (StyleEngine.SetRoot). Detached
+// subtrees, fragment children, shadow-tree children and the qui
+// portal/dialog roots are not the document element. A bare Node tree with
+// no #document and no live element is its own document.
 func isRootElement(n *Node) bool {
-	if n == nil || n.Type != ElementNode {
+	if n == nil || n.Type != ElementNode || n.Tag == "#document" || n.Tag == "#shadow-root" {
 		return false
 	}
-	return n.Parent == nil || n.Parent.Type != ElementNode || n.Parent.Tag == "#document"
+	if p := n.Parent; p != nil {
+		return p.Tag == "#document" && !n.StyleOnlyParent
+	}
+	if e := n.live; e != nil {
+		return e.engine != nil && e.engine.root == e
+	}
+	return true
 }
 
 // isLastElementChild reports whether n is the final element child of its
