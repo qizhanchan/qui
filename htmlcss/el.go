@@ -4572,21 +4572,9 @@ func (e *El) appendInlineChild(ib *widgets.InlineBox, ke *El, kcs, parent *Compu
 		return
 	}
 
-	// Text decorations propagate through inline descendants, including ones
-	// with text-decoration:none; they are painted by the decorating ancestor.
-	if e.web() && kcs != nil && parent != nil && kcs != parent && foldableInline(ke, kcs) {
-		propagated := *kcs
-		propagated.Underline = kcs.Underline || parent.Underline
-		propagated.LineThrough = kcs.LineThrough || parent.LineThrough
-		propagated.Overline = kcs.Overline || parent.Overline
-		if kcs.decoration() == 0 && parent.decoration() != 0 {
-			propagated.DecorationColor = parent.DecorationColor
-			propagated.HasDecorationColor = parent.HasDecorationColor
-			propagated.DecorationStyle = parent.DecorationStyle
-			propagated.DecorationThickness = parent.DecorationThickness
-		}
-		kcs = &propagated
-	}
+	// Text decorations reach inline descendants through their computed
+	// applied decorations (appliedDecorations), each line in its
+	// decorating box's own paint.
 	if ke.tag == "br" {
 		n0 := ib.PartCount()
 		ib.AddBreak()

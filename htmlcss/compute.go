@@ -184,7 +184,10 @@ type ComputedStyle struct {
 	borderRadii    *borderRadiiSpec
 	// bgLayers are the background image layers (fill_layers.go); nil
 	// for none with a border-box color.
-	bgLayers              *fillLayers
+	bgLayers *fillLayers
+	// appliedDeco are the text decorations applied to the element's text
+	// (appliedDecorations); nil for none.
+	appliedDeco           *qui.AppliedDecorations
 	widthExpr, heightExpr string // nonlinear percentage math, resolved by the containing block
 	// Corners holds per-corner radii (border-*-radius or a multi-value
 	// border-radius). Zero means "uniform Radius applies to all corners".
@@ -1926,10 +1929,56 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		}
 	}
 
+	cs.appliedDeco = appliedDecorations(cs, parent)
 	if web {
 		resolveHeightDefiniteness(n, cs, parent)
 	}
 	return cs
+}
+
+// appliedDecorations is the element's applied text decorations
+// (css-text-decor-3 §2.1, Blink's AppliedTextDecorations): the parent's,
+// unless this box is an atomic inline or out of flow (decorations do not
+// propagate into those), plus its own lines painted in its own
+// text-decoration-color or current color, style and thickness. nil when
+// none apply.
+func appliedDecorations(cs, parent *ComputedStyle) *qui.AppliedDecorations {
+	var inherited *qui.AppliedDecorations
+	if parent != nil && parent.appliedDeco != nil && !blocksDecorationPropagation(cs) {
+		inherited = parent.appliedDeco
+	}
+	own := cs.ownDecoration()
+	if own == 0 {
+		return inherited
+	}
+	var out qui.AppliedDecorations
+	if inherited != nil {
+		out = append(out, (*inherited)...)
+	}
+	color := cs.Color
+	if cs.HasDecorationColor {
+		color = cs.DecorationColor
+	}
+	out = append(out, qui.AppliedDecoration{Lines: own, Paint: qui.DecorationPaint{
+		Color: color, HasColor: true, Style: cs.DecorationStyle, Thickness: cs.DecorationThickness,
+		UnderlineOffset: cs.UnderlineOffset, HasUnderlineOffset: cs.HasUnderlineOffset,
+	}})
+	return &out
+}
+
+// blocksDecorationPropagation reports a box ancestors' decorations do not
+// reach: an atomic inline (inline-block, inline-flex, inline-grid,
+// inline-table) or an out-of-flow box.
+func blocksDecorationPropagation(cs *ComputedStyle) bool {
+	switch cs.Display {
+	case "inline-block", "inline-flex", "inline-grid", "inline-table":
+		return true
+	}
+	switch cs.Position {
+	case "absolute", "fixed":
+		return true
+	}
+	return cs.Float == "left" || cs.Float == "right"
 }
 
 // resolveHeightDefiniteness decides whether cs's height is definite and
@@ -2095,18 +2144,34 @@ func parseDecorationExtras(cs *ComputedStyle, v string, fs float32) {
 // decorationPaint bundles the computed text-decoration color/style/thickness
 // for the renderer (zero value = text color, solid, auto thickness).
 func (cs *ComputedStyle) decorationPaint() qui.DecorationPaint {
-	return qui.DecorationPaint{
+	p := qui.DecorationPaint{
 		Color:           cs.DecorationColor,
 		HasColor:        cs.HasDecorationColor,
 		Style:           cs.DecorationStyle,
 		Thickness:       cs.DecorationThickness,
 		UnderlineOffset: cs.UnderlineOffset, HasUnderlineOffset: cs.HasUnderlineOffset,
 	}
+	// A decorating ancestor's lines keep their own paint: hand the
+	// renderer the whole applied list (only the element's own lines are
+	// what the fields above describe).
+	if a := cs.appliedDeco; a != nil && !(len(*a) == 1 && cs.ownDecoration() != 0) {
+		p.Applied = a
+	}
+	return p
 }
 
-// decoration folds the computed underline / line-through flags into a
-// qui.TextDecoration bitmask for the text renderer.
+// decoration is the union of the lines applied to the element's text
+// (its own and its decorating ancestors').
 func (cs *ComputedStyle) decoration() qui.TextDecoration {
+	if cs.appliedDeco != nil {
+		return cs.appliedDeco.Lines()
+	}
+	return cs.ownDecoration()
+}
+
+// ownDecoration folds the element's own text-decoration-line into a
+// qui.TextDecoration bitmask.
+func (cs *ComputedStyle) ownDecoration() qui.TextDecoration {
 	var d qui.TextDecoration
 	if cs.Underline {
 		d |= qui.DecorationUnderline

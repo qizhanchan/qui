@@ -20,6 +20,10 @@ type (
 	// the text color, as a solid line, at the auto (font-derived) thickness — so
 	// callers that don't set it keep the historical behavior.
 	DecorationPaint = typeset.DecorationPaint
+	// AppliedDecoration is one decorating box's lines and paint.
+	AppliedDecoration = typeset.AppliedDecoration
+	// AppliedDecorations are the decorations applied to text, outermost first.
+	AppliedDecorations = typeset.AppliedDecorations
 
 	// EmojiProvider returns a rasterized RGBA bitmap for the given emoji
 	// sequence at approximately the given font size. The sequence is a

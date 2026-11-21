@@ -109,6 +109,33 @@ type DecorationPaint struct {
 	Thickness          float32             // px; <= 0 = auto (font-derived)
 	UnderlineOffset    float32             // distance from baseline; used when HasUnderlineOffset
 	HasUnderlineOffset bool
+	// Applied, when non-nil, lists every decoration in effect on the
+	// text — the decorating ancestors' and its own (CSS text-decoration
+	// propagation, css-text-decor-3 §2.1) — each with its own lines and
+	// paint; the run's own deco / paint fields are then ignored.
+	Applied *AppliedDecorations
+}
+
+// AppliedDecoration is one decorating box's lines and paint (Blink's
+// AppliedTextDecoration).
+type AppliedDecoration struct {
+	Lines TextDecoration
+	Paint DecorationPaint // Applied unused
+}
+
+// AppliedDecorations are the decorations applied to a piece of text,
+// outermost decorating box first.
+type AppliedDecorations []AppliedDecoration
+
+// Lines is the union of the decorations' lines.
+func (a *AppliedDecorations) Lines() TextDecoration {
+	var d TextDecoration
+	if a != nil {
+		for _, x := range *a {
+			d |= x.Lines
+		}
+	}
+	return d
 }
 
 // ParagraphStyle describes high-level paragraph layout behavior.
@@ -639,6 +666,14 @@ func plainTextBaseline(fontSpec gfx.Font, lineHeight float32) float32 {
 // text regardless of extra line-height.
 func drawDecorationRun(canvas gfx.Canvas, deco TextDecoration, x, w, top, lineHeight float32, color gfx.Color, fontSpec gfx.Font, paint DecorationPaint) {
 	if deco == 0 || w <= 0 {
+		return
+	}
+	if paint.Applied != nil {
+		for _, a := range *paint.Applied {
+			p := a.Paint
+			p.Applied = nil
+			drawDecorationRun(canvas, a.Lines, x, w, top, lineHeight, color, fontSpec, p)
+		}
 		return
 	}
 	m := FontMetricsFor(fontSpec)
