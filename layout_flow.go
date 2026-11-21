@@ -80,6 +80,16 @@ type ShrinkToFitWidth interface {
 	ShrinkToFitWidth() bool
 }
 
+// InlineLastLiner is implemented by inline runs laid out as one block in a
+// flow (widgets.InlineBox): at width w, the top of the run's last line and
+// the right edge of its content, relative to the run. A right float that
+// follows the run goes onto that line when it fits beside the content
+// (CSS 2.1 §9.5.1 rules 5-8: as high as possible, not above the line
+// holding earlier content).
+type InlineLastLiner interface {
+	LastLineEnd(w float32) (top, right float32, ok bool)
+}
+
 // FlowJustifier is implemented by block-level boxes with a justify-self
 // (css-align-3 §6.1, block containers): a value other than normal /
 // stretch makes an auto-width block fit-content and places it in its
@@ -422,9 +432,18 @@ func (f FlowLayout) run(children []Widget, bounds Rect, apply bool) (contentH, m
 	}
 
 	seenFlow := false // a non-float child has been placed
+	// lastLine is the last line of the inline run placed just before, in
+	// flow coordinates, while nothing else has followed it.
+	var lastLine struct {
+		ok         bool
+		top, right float32
+	}
 	for _, child := range children {
 		m := child.Style().Margin
 		fside, clear, newFC := floatStyle(child)
+		if fside == FloatNone {
+			lastLine.ok = false
+		}
 		if band != nil && fside != FloatNone {
 			// A float: out of flow, against the edge at the current position.
 			flushLine()
@@ -444,7 +463,15 @@ func (f FlowLayout) run(children []Widget, bounds Rect, apply bool) (contentH, m
 			if clear != ClearNone {
 				y = max(y, band.clearY(clear))
 			}
-			r := band.place(fside, m.Left+w+m.Right, m.Top+h+m.Bottom, y+pending.value())
+			top := y + pending.value()
+			fw, fh := m.Left+w+m.Right, m.Top+h+m.Bottom
+			if lastLine.ok && fside == FloatRight && clear == ClearNone && lastLine.top < top {
+				// Beside the preceding run's last line, if it fits there.
+				if l, r := band.edges(lastLine.top, lastLine.top+fh); r-fw >= lastLine.right && r-l >= fw {
+					top = lastLine.top
+				}
+			}
+			r := band.place(fside, fw, fh, top)
 			if apply {
 				child.Layout(Rect{X: r.X + m.Left, Y: r.Y + m.Top, W: w, H: h})
 			}
@@ -589,6 +616,11 @@ func (f FlowLayout) run(children []Widget, bounds Rect, apply bool) (contentH, m
 			}
 			if apply {
 				child.Layout(Rect{X: cx, Y: y + pending.value(), W: bw, H: h})
+			}
+			if ll, ok := child.(InlineLastLiner); ok && band != nil {
+				if t, rt, ok := ll.LastLineEnd(bw); ok {
+					lastLine.ok, lastLine.top, lastLine.right = true, y+pending.value()+t, cx+rt
+				}
 			}
 			if band != nil && !newFC {
 				if src, ok := child.(FloatExclusionSource); ok {

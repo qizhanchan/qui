@@ -602,6 +602,25 @@ func (b *InlineBox) InlineEnd() (Point, bool) {
 	return Point{X: origin.X + x, Y: origin.Y + ln.Y}, true
 }
 
+// LastLineEnd implements qui.InlineLastLiner: laid out at width w, the
+// top of the run's last line and the right edge of its content, relative
+// to the box (a float that follows the run may fit beside that line).
+func (b *InlineBox) LastLineEnd(w float32) (top, right float32, ok bool) {
+	if b.laidOut {
+		layout, width, key, have := b.layout, b.layoutW, b.layoutKey, b.haveLay
+		defer func() { b.layout, b.layoutW, b.layoutKey, b.haveLay = layout, width, key, have }()
+	}
+	b.buildLayout(w)
+	if len(b.layout.Lines) == 0 {
+		return 0, 0, false
+	}
+	ln := b.layout.Lines[len(b.layout.Lines)-1]
+	for _, f := range ln.Frags {
+		right = max(right, f.Rect.X+f.Rect.W)
+	}
+	return ln.Y, right, true
+}
+
 func (b *InlineBox) Draw(canvas Canvas) {
 	origin := b.Bounds()
 	if b.Style().Background.A > 0 {

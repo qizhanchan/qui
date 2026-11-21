@@ -153,3 +153,28 @@ func TestFlowBlockMinWidthWinsOverMaxWidth(t *testing.T) {
 		t.Errorf("width = %v, want 120 (min-width beats max-width)", c.Bounds().W)
 	}
 }
+
+// lastLineRun is an inline run whose last line ends at x = end.
+type lastLineRun struct {
+	flowChild
+	end float32
+}
+
+func (r *lastLineRun) LastLineEnd(w float32) (top, right float32, ok bool) { return 0, r.end, true }
+
+func TestFlowRightFloatJoinsPrecedingLine(t *testing.T) {
+	run := &lastLineRun{end: 120}
+	run.flowChild = *newFlowChild(0, 20, FlowBlock)
+	run.SetSelf(run)
+	fl := newFlowChild(60, 20, FlowBlock)
+	fl.Style().Width, fl.Style().Float = 60, FloatRight
+	wide := newFlowChild(0, 20, FlowBlock)
+	wide.Style().Width, wide.Style().Float = 150, FloatRight
+	FlowLayout{Floats: &FloatState{}}.Apply([]Widget{run, fl, wide}, Rect{W: 300, H: 100})
+	if fl.Bounds().Y != 0 || fl.Bounds().X != 240 {
+		t.Errorf("fitting float at %v, want on the run's line at x=240", fl.Bounds())
+	}
+	if wide.Bounds().Y != 20 {
+		t.Errorf("float too wide for the line's rest at y=%v, want below (20)", wide.Bounds().Y)
+	}
+}
