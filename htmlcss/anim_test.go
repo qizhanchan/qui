@@ -169,3 +169,86 @@ func TestAnimationPlayStateToggle(t *testing.T) {
 		t.Fatalf("paused again but opacity moved %v -> %v", held, o)
 	}
 }
+
+// TestTransitionsOnComputedValues (audit 05 H13): an inherited change
+// starts a transition, a respelled value does not, and reversing a
+// running transition shortens it (css-transitions-1 §3).
+func TestTransitionsOnComputedValues(t *testing.T) {
+	_, res := renderWeb(t, `<!doctype html><html><head><style>
+#p { color: red; --o: 1 }
+#p.blue { color: blue; --o: 0.5 }
+#c { transition: color 100ms, opacity 1s linear; opacity: var(--o); width: 10px; height: 10px }
+#c.same { opacity: 1.0 }
+</style></head><body><div id=p><div id=c></div></div></body></html>`)
+	p, c := res.ByID["p"].(*El), res.ByID["c"].(*El)
+	var events []string
+	res.Engine.SetAnimationEventHandler(func(el *El, typ, name string, elapsed float64) {
+		if el == c {
+			events = append(events, typ+":"+name)
+		}
+	})
+	c.SetClass("same") // opacity: var(--o) = 1 → 1.0: no transition
+	res.Engine.FlushPendingStyles()
+	if c.anim != nil && c.anim.trans["opacity"] != nil {
+		t.Fatal("a respelled equal value started a transition")
+	}
+	c.SetClass("")
+	res.Engine.FlushPendingStyles()
+	p.SetClass("blue") // inherited color and the var() behind opacity change
+	res.Engine.FlushPendingStyles()
+	got := strings.Join(events, " ")
+	for _, want := range []string{"transitionrun:color", "transitionrun:opacity"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("events %q lack %q", got, want)
+		}
+	}
+	// Reverse a quarter of the way through: the way back takes a quarter.
+	tr := c.anim.trans["opacity"]
+	tr.start = time.Now().Add(-250 * time.Millisecond)
+	p.SetClass("")
+	res.Engine.FlushPendingStyles()
+	back := c.anim.trans["opacity"]
+	if back == tr {
+		t.Fatal("no reversed transition")
+	}
+	if d := back.spec.dur; d < 230*time.Millisecond || d > 280*time.Millisecond {
+		t.Errorf("reversed duration = %v, want ≈250ms", d)
+	}
+}
+
+// TestFilterInterpolation: filter lists interpolate function by function,
+// none as identity, mismatched lists discretely.
+func TestFilterInterpolation(t *testing.T) {
+	cases := []struct {
+		a, b string
+		t    float64
+		want string
+	}{
+		{"blur(0px)", "blur(10px)", 0.5, "blur(5px)"},
+		{"", "grayscale(100%) blur(4px)", 0.25, "grayscale(0.25) blur(1px)"},
+		{"brightness(2)", "", 0.5, "brightness(1.5)"},
+		{"hue-rotate(0deg)", "hue-rotate(1turn)", 0.5, "hue-rotate(180deg)"},
+		{"blur(2px)", "sepia(1)", 0.4, "blur(2px)"},
+		{"blur(2px)", "sepia(1)", 0.6, "sepia(1)"},
+	}
+	for _, c := range cases {
+		if got := lerpFilter(c.a, c.b, c.t); got != c.want {
+			t.Errorf("lerpFilter(%q, %q, %v) = %q, want %q", c.a, c.b, c.t, got, c.want)
+		}
+	}
+	_, res := renderWeb(t, `<!doctype html><html><head><style>
+#f { transition: filter 100ms linear; width: 10px; height: 10px }
+#f.on { filter: blur(10px) }
+</style></head><body><div id=f></div></body></html>`)
+	f := res.ByID["f"].(*El)
+	f.SetClass("on")
+	res.Engine.FlushPendingStyles()
+	tr := f.anim.trans["filter"]
+	if tr == nil {
+		t.Fatal("no filter transition")
+	}
+	f.tickAnimations(tr.start.Add(50 * time.Millisecond))
+	if b, ok := f.Box.Filter.(qui.BlurImageFilter); !ok || math.Abs(float64(b.Radius)-5) > 0.2 {
+		t.Errorf("filter halfway = %#v, want blur(5px)", f.Box.Filter)
+	}
+}

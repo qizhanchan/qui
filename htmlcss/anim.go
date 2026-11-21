@@ -1,7 +1,9 @@
 package htmlcss
 
 import (
+	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -315,7 +317,7 @@ func (cs *ComputedStyle) animations() []animSpec {
 // --- animated values ---
 
 // animatedProps are the properties animations drive frame by frame.
-var animatedProps = []string{"opacity", "transform", "background-color", "border-color", "box-shadow"}
+var animatedProps = []string{"opacity", "transform", "background-color", "border-color", "box-shadow", "filter"}
 
 // transitionProps are the properties whose change is detected to start a
 // transition (and, for the non-animated ones, to report transitionend).
@@ -339,6 +341,8 @@ type animVal struct {
 	c   qui.Color
 	ops []transformOp     // nil = none (identity)
 	sh  []qui.ShadowStyle // box-shadow layers; nil = none
+	// filter is a filter value as text ("" = none), parsed when applied.
+	filter string
 }
 
 // lerpColorPremul interpolates in premultiplied sRGB (css-color-4
@@ -392,8 +396,124 @@ func lerpVal(prop string, a, b animVal, t float64) animVal {
 		return animVal{sh: lerpShadows(a.sh, b.sh, t)}
 	case "transform":
 		return animVal{ops: interpTransformOps(a.ops, b.ops, t)}
+	case "filter":
+		return animVal{filter: lerpFilter(a.filter, b.filter, t)}
 	}
 	return b
+}
+
+// filterFn is one single-argument filter function: its value in the
+// function's canonical unit (px for blur, deg for hue-rotate, else a
+// number).
+type filterFn struct {
+	name string
+	v    float64
+}
+
+// filterIdentity is each function's identity value (filter-effects-1
+// §interpolation-of-filters, the initial values for interpolation).
+var filterIdentity = map[string]float64{"blur": 0, "brightness": 1, "contrast": 1, "grayscale": 0,
+	"hue-rotate": 0, "invert": 0, "opacity": 1, "saturate": 1, "sepia": 0}
+
+// parseFilterFns reads a filter list of single-argument functions; false
+// for url(), drop-shadow() or anything unparsable (interpolated
+// discretely).
+func parseFilterFns(v string) ([]filterFn, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" || strings.EqualFold(v, "none") {
+		return nil, true
+	}
+	var out []filterFn
+	for _, fn := range splitFunctions(v) {
+		def, ok := filterIdentity[fn.name]
+		if !ok || len(fn.args) > 1 {
+			return nil, false
+		}
+		f := filterFn{name: fn.name, v: def}
+		if fn.name == "grayscale" || fn.name == "invert" || fn.name == "sepia" || fn.name == "opacity" ||
+			fn.name == "brightness" || fn.name == "contrast" || fn.name == "saturate" {
+			f.v = 1 // an omitted amount is 1 (100%)
+		}
+		if len(fn.args) == 1 {
+			a := strings.ToLower(strings.TrimSpace(fn.args[0]))
+			switch {
+			case fn.name == "blur":
+				px, ok := parseLength(a, 16, 0)
+				if !ok {
+					return nil, false
+				}
+				f.v = float64(px)
+			case fn.name == "hue-rotate":
+				f.v = float64(parseAngle(a)) * 180 / math.Pi
+			case strings.HasSuffix(a, "%"):
+				n, ok := parseFloat(strings.TrimSuffix(a, "%"))
+				if !ok {
+					return nil, false
+				}
+				f.v = float64(n) / 100
+			default:
+				n, ok := parseFloat(a)
+				if !ok {
+					return nil, false
+				}
+				f.v = float64(n)
+			}
+		}
+		out = append(out, f)
+	}
+	return out, true
+}
+
+// lerpFilter interpolates two filter values: lists of the same functions
+// argument by argument, `none` as the other list's identity functions,
+// anything else discretely (flipping at the midpoint).
+func lerpFilter(a, b string, t float64) string {
+	fa, okA := parseFilterFns(a)
+	fb, okB := parseFilterFns(b)
+	discrete := func() string {
+		if t < 0.5 {
+			return a
+		}
+		return b
+	}
+	if !okA || !okB {
+		return discrete()
+	}
+	identity := func(l []filterFn) []filterFn {
+		out := make([]filterFn, len(l))
+		for i, f := range l {
+			out[i] = filterFn{name: f.name, v: filterIdentity[f.name]}
+		}
+		return out
+	}
+	switch {
+	case len(fa) == 0 && len(fb) == 0:
+		return ""
+	case len(fa) == 0:
+		fa = identity(fb)
+	case len(fb) == 0:
+		fb = identity(fa)
+	}
+	if len(fa) != len(fb) {
+		return discrete()
+	}
+	var parts []string
+	for i := range fa {
+		if fa[i].name != fb[i].name {
+			return discrete()
+		}
+		v := fa[i].v + (fb[i].v-fa[i].v)*t
+		v, _ = strconv.ParseFloat(strconv.FormatFloat(v, 'g', 6, 64), 64) // drop float noise
+		switch fa[i].name {
+		case "blur":
+			parts = append(parts, fmt.Sprintf("blur(%gpx)", math.Max(0, v)))
+		case "hue-rotate":
+			parts = append(parts, fmt.Sprintf("hue-rotate(%gdeg)", v))
+		default:
+			parts = append(parts, fmt.Sprintf("%s(%g)", fa[i].name, math.Max(0, v)))
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 // interpTransformOps interpolates two transform lists (css-transforms-1
@@ -466,6 +586,10 @@ func valueOf(prop string, cs *ComputedStyle) animVal {
 		if cs.Transform != nil {
 			return animVal{ops: cs.Transform.ops}
 		}
+	case "filter":
+		if cs.Filter != nil {
+			return animVal{filter: absolutizeLengths(strings.TrimSpace(cs.raw["filter"]), unitsEm, &unitContext{em: cs.FontSize})}
+		}
 	}
 	return animVal{}
 }
@@ -497,8 +621,36 @@ func valueFromDecl(prop string, decls map[string]string, fs float32) (animVal, b
 			return animVal{ops: t.ops}, true
 		}
 		return animVal{}, true // none
+	case "filter":
+		if strings.EqualFold(strings.TrimSpace(v), "none") {
+			return animVal{}, true
+		}
+		if _, ok := parseFilter(v, fs); ok {
+			return animVal{filter: absolutizeLengths(strings.TrimSpace(v), unitsEm, &unitContext{em: fs})}, true
+		}
 	}
 	return animVal{}, false
+}
+
+// transitionKey is prop's computed value as a comparison key: typed for
+// the animated properties and the inherited ones (whose serialization
+// would read the current parent), else the serialized computed value.
+func (e *El) transitionKey(cs *ComputedStyle, prop string) string {
+	if cs == nil {
+		return ""
+	}
+	switch {
+	case isAnimated(prop):
+		return fmt.Sprintf("%v", valueOf(prop, cs))
+	case prop == "color":
+		return fmt.Sprintf("%v", cs.Color)
+	case prop == "visibility":
+		return fmt.Sprint(cs.Hidden)
+	}
+	if _, own := cs.raw[prop]; !own {
+		return ""
+	}
+	return e.ComputedValue(cs, prop)
 }
 
 // rawValue is a property's specified value for change detection.
@@ -517,6 +669,26 @@ type runTransition struct {
 	start       time.Time
 	spec        transitionSpec
 	startedSent bool
+	// reversingStart is the start value as seen by reversing (the
+	// original start of a chain of reversed transitions) and shorten the
+	// reversing shortening factor (css-transitions-1 §3, step 4).
+	reversingStart animVal
+	shorten        float64
+	// key is the end value's comparison key.
+	key string
+}
+
+// progress is the transition's output progress (eased) at now.
+func (tr *runTransition) progress(now time.Time) float64 {
+	el := now.Sub(tr.start) - tr.spec.delay
+	if el <= 0 {
+		return 0
+	}
+	t := 1.0
+	if tr.spec.dur > 0 {
+		t = math.Min(1, float64(el)/float64(tr.spec.dur))
+	}
+	return tr.spec.ease(t)
 }
 
 type runAnimation struct {
@@ -636,7 +808,18 @@ func (e *El) updateAnimations(prev, cs *ComputedStyle) {
 		specs := cs.transitions()
 		if len(specs) > 0 {
 			for _, prop := range transitionProps {
-				if rawValue(prev, prop) == rawValue(cs, prop) {
+				// Compare computed values (css-transitions-1 §3): an
+				// inherited or var() change starts a transition, a
+				// respelling of the same value does not.
+				before, after := e.transitionKey(prev, prop), e.transitionKey(cs, prop)
+				var old *runTransition
+				if st != nil {
+					old = st.trans[prop]
+				}
+				if old != nil && old.key == after {
+					continue // already heading there
+				}
+				if old == nil && before == after {
 					continue
 				}
 				spec, ok := transitionFor(specs, prop)
@@ -651,10 +834,23 @@ func (e *El) updateAnimations(prev, cs *ComputedStyle) {
 				if c, ok := st.cur[prop]; ok {
 					from = c
 				}
-				if old := st.trans[prop]; old != nil {
+				to := valueOf(prop, cs)
+				tr := &runTransition{prop: prop, from: from, to: to, start: now, spec: spec, reversingStart: from, shorten: 1, key: after}
+				if old != nil {
 					e.animEvent("transitioncancel", prop, 0)
+					// Reversing back toward where the running transition
+					// started: shorten it by how far that one got.
+					if isAnimated(prop) && reflect.DeepEqual(to, old.reversingStart) {
+						f := old.progress(now)*old.shorten + (1 - old.shorten)
+						f = math.Max(0, math.Min(1, f))
+						tr.reversingStart, tr.shorten = old.to, f
+						tr.spec.dur = time.Duration(float64(spec.dur) * f)
+						if spec.delay < 0 {
+							tr.spec.delay = time.Duration(float64(spec.delay) * f)
+						}
+					}
 				}
-				st.trans[prop] = &runTransition{prop: prop, from: from, to: valueOf(prop, cs), start: now, spec: spec}
+				st.trans[prop] = tr
 				e.animEvent("transitionrun", prop, 0)
 			}
 		}
@@ -1108,6 +1304,12 @@ func (e *El) applyAnimated(over map[string]animVal) {
 			st.Shadow, st.ExtraShadows = qui.ShadowStyle{}, nil
 			if len(v.sh) > 0 {
 				st.Shadow, st.ExtraShadows = v.sh[0], v.sh[1:]
+			}
+		case "filter":
+			if v.filter == "" {
+				e.Box.Filter = nil
+			} else if f, ok := parseFilter(v.filter, cs.FontSize); ok {
+				e.Box.Filter = f
 			}
 		case "transform":
 			if len(v.ops) == 0 {
