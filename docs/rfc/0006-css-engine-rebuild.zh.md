@@ -503,3 +503,8 @@ q-browser WPT：cascade 82 → 165/865，cssom 1837 → 2721/3923，cssom-view 5
 读取屏障让一批此前因样式未生效而“碰巧通过”的用例真实失败：vertical 书写模式的容器查询（writing-mode 未实现）、容器查询触发的 transition（P7）、quirks 模式下 body 的滚动（未检测 quirks 模式）、构造样式表的 baseURL、省略 initial-value 的后到 @property。
 
 已知：never-match-container 的 svg 用例此前靠原样返回 `red` 碰巧通过，实际上 svg 元素上的 size 容器查询错误地匹配了；variable-presentation-attribute 的 stroke、color-interpolation-filters 在 Chrome 中同样失败。
+
+| 计算样式枚举 | qui d2aa9d6，q-browser 4bf81d8 | getComputedStyle 的 length / item() / 迭代覆盖全部受支持 longhand（`ComputedPropertyNames`，Chrome 顺序），对象继承 CSSStyleDeclaration.prototype 的 `[Symbol.iterator]`。cascade 165 → 393（all-prop-revert[-layer]-noop 全过） |
+| 指定值序列化与规范渐变（06-5、05 S6） | qui d247283，q-browser d4a5ae8 | `SerializeSpecified`：空白与数字规范化，旧式 hex/rgb()/hsl() 转 rgb()（命名颜色、相对颜色、含 none 的保持原样），var()/attr() 原样；渐变（指定值和计算值）规范形式：说明符在前、非默认 `in <space>` 在后（全旧式色标默认 sRGB，否则 Oklab；xyz 写作 xyz-d65；shorter hue 省略），省略 to bottom / 180deg / from 0deg / at center / farthest-corner / 有显式尺寸的 ellipse。css-images/parsing 1304 → 2760/2836，css-color/parsing 5390 → 5570，cssom 2721 → 2896 |
+
+新增 P7 相关基线：css-backgrounds/parsing 590/933、css-transforms/parsing 205/389、css-text/parsing 534/879、css-animations/parsing 397/574、css-transitions/parsing 186/252。
