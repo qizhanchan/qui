@@ -349,11 +349,59 @@ func lerpVal(prop string, a, b animVal, t float64) animVal {
 	case "background-color":
 		return animVal{c: qui.Color{R: lerp32(a.c.R, b.c.R, t), G: lerp32(a.c.G, b.c.G, t), B: lerp32(a.c.B, b.c.B, t), A: lerp32(a.c.A, b.c.A, t)}}
 	case "transform":
-		// Matrix interpolation per box size: lerp the resolved matrices.
-		ao, bo := a.ops, b.ops
-		return animVal{ops: []transformOp{{kind: 'L', lerpA: ao, lerpB: bo, lerpT: float32(t)}}}
+		return animVal{ops: interpTransformOps(a.ops, b.ops, t)}
 	}
 	return b
+}
+
+// interpTransformOps interpolates two transform lists (css-transforms-1
+// §interpolation-of-transforms): `none` stands for the identity functions
+// of the other list; lists whose functions pair up by type interpolate
+// argument by argument (rotate(0) → rotate(360deg) passes 90deg at 25%);
+// anything else interpolates the decomposed matrices, resolved per box
+// size (the 'L' op).
+func interpTransformOps(a, b []transformOp, t float64) []transformOp {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	if len(a) == 0 {
+		a = identityOps(b)
+	}
+	if len(b) == 0 {
+		b = identityOps(a)
+	}
+	if len(a) == len(b) {
+		out := make([]transformOp, len(a))
+		for i := range a {
+			x, y := a[i], b[i]
+			if x.kind != y.kind || x.kind == 'm' || x.kind == 'L' {
+				out = nil
+				break
+			}
+			out[i] = transformOp{kind: x.kind, a: lerp32(x.a, y.a, t), b: lerp32(x.b, y.b, t),
+				aPct: lerp32(x.aPct, y.aPct, t), bPct: lerp32(x.bPct, y.bPct, t)}
+		}
+		if out != nil {
+			return out
+		}
+	}
+	return []transformOp{{kind: 'L', lerpA: a, lerpB: b, lerpT: float32(t)}}
+}
+
+// identityOps is the identity transform with the shape of ops.
+func identityOps(ops []transformOp) []transformOp {
+	out := make([]transformOp, len(ops))
+	for i, op := range ops {
+		switch op.kind {
+		case 's':
+			out[i] = transformOp{kind: 's', a: 1, b: 1}
+		case 'm', 'L':
+			out[i] = transformOp{kind: 'm', m: qui.IdentityMatrix()}
+		default:
+			out[i] = transformOp{kind: op.kind}
+		}
+	}
+	return out
 }
 
 // valueOf reads prop from a computed style.

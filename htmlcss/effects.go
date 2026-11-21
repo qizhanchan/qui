@@ -58,9 +58,7 @@ func resolveTransformOps(ops []transformOp, w, h float32) qui.Matrix {
 			n = op.m
 		case 'L':
 			a, b := resolveTransformOps(op.lerpA, w, h), resolveTransformOps(op.lerpB, w, h)
-			t := op.lerpT
-			l := func(x, y float32) float32 { return x + (y-x)*t }
-			n = qui.Matrix{A: l(a.A, b.A), B: l(a.B, b.B), C: l(a.C, b.C), D: l(a.D, b.D), TX: l(a.TX, b.TX), TY: l(a.TY, b.TY)}
+			n = interpolateMatrix2D(a, b, float64(op.lerpT))
 		default:
 			continue
 		}
@@ -900,4 +898,91 @@ func gradientStopsAt(tokens []string, ref float32) []qui.GradientStop {
 		prev = i
 	}
 	return stops
+}
+
+// decomposed2D is a 2D matrix decomposed per css-transforms-1 §2D matrix
+// decomposition (unmatrix): translate, scale, rotation angle (degrees) and
+// the remaining 2×2 matrix.
+type decomposed2D struct {
+	tx, ty, sx, sy, angle float64
+	m11, m12, m21, m22    float64
+}
+
+func decompose2D(m qui.Matrix) decomposed2D {
+	// qui matrices are row-major (x' = A·x + B·y + TX): the CSS matrix(a,
+	// b, c, d) the algorithm reads is a = A, b = C, c = B, d = D.
+	r0 := [2]float64{float64(m.A), float64(m.C)}
+	r1 := [2]float64{float64(m.B), float64(m.D)}
+	d := decomposed2D{tx: float64(m.TX), ty: float64(m.TY)}
+	d.sx = math.Hypot(r0[0], r0[1])
+	d.sy = math.Hypot(r1[0], r1[1])
+	if r0[0]*r1[1]-r0[1]*r1[0] < 0 {
+		if r0[0] < r1[1] {
+			d.sx = -d.sx
+		} else {
+			d.sy = -d.sy
+		}
+	}
+	if d.sx != 0 {
+		r0[0], r0[1] = r0[0]/d.sx, r0[1]/d.sx
+	}
+	if d.sy != 0 {
+		r1[0], r1[1] = r1[0]/d.sy, r1[1]/d.sy
+	}
+	angle := math.Atan2(r0[1], r0[0])
+	if angle != 0 {
+		sn, cs := -r0[1], r0[0]
+		m11, m12, m21, m22 := r0[0], r0[1], r1[0], r1[1]
+		r0[0] = cs*m11 + sn*m21
+		r0[1] = cs*m12 + sn*m22
+		r1[0] = -sn*m11 + cs*m21
+		r1[1] = -sn*m12 + cs*m22
+	}
+	d.m11, d.m12, d.m21, d.m22 = r0[0], r0[1], r1[0], r1[1]
+	d.angle = angle * 180 / math.Pi
+	return d
+}
+
+// interpolateMatrix2D interpolates two matrices through their
+// decompositions (css-transforms-1 §interpolation of decomposed 2D
+// matrix values).
+func interpolateMatrix2D(a, b qui.Matrix, t float64) qui.Matrix {
+	da, db := decompose2D(a), decompose2D(b)
+	if da.sx < 0 && db.sy < 0 || da.sy < 0 && db.sx < 0 {
+		da.sx, da.sy = -da.sx, -da.sy
+		if da.angle < 0 {
+			da.angle += 180
+		} else {
+			da.angle -= 180
+		}
+	}
+	if da.angle == 0 {
+		da.angle = 360
+	}
+	if db.angle == 0 {
+		db.angle = 360
+	}
+	if math.Abs(da.angle-db.angle) > 180 {
+		if da.angle > db.angle {
+			da.angle -= 360
+		} else {
+			db.angle -= 360
+		}
+	}
+	l := func(x, y float64) float64 { return x + (y-x)*t }
+	r := decomposed2D{tx: l(da.tx, db.tx), ty: l(da.ty, db.ty), sx: l(da.sx, db.sx), sy: l(da.sy, db.sy),
+		angle: l(da.angle, db.angle), m11: l(da.m11, db.m11), m12: l(da.m12, db.m12), m21: l(da.m21, db.m21), m22: l(da.m22, db.m22)}
+	// Recompose: translate · rotate · m · scale.
+	rad := r.angle * math.Pi / 180
+	cs, sn := math.Cos(rad), math.Sin(rad)
+	m11 := cs*r.m11 + sn*r.m21
+	m12 := cs*r.m12 + sn*r.m22
+	m21 := -sn*r.m11 + cs*r.m21
+	m22 := -sn*r.m12 + cs*r.m22
+	// Back from CSS (a, b, c, d) to qui's row-major layout.
+	return qui.Matrix{
+		A: float32(m11 * r.sx), C: float32(m12 * r.sx),
+		B: float32(m21 * r.sy), D: float32(m22 * r.sy),
+		TX: float32(r.tx), TY: float32(r.ty),
+	}
 }
