@@ -3600,21 +3600,25 @@ func (e *El) hoistControlLayout(cs *ComputedStyle) {
 	})
 }
 
-// buildPseudoLeaf assembles a leaf element's ::before / text / ::after into a
-// single inline run (one InlineBox), reusing the inline pool for restyle
-// stability. Used when the element has generated content but no element children.
-func (e *El) buildPseudoLeaf(cs *ComputedStyle) []qui.Widget {
-	var ib *widgets.InlineBox
-	if len(e.inlinePool) > 0 {
-		ib = e.inlinePool[0]
-		ib.Clear()
-	} else {
-		ib = widgets.NewInlineBox()
-		e.inlinePool = append(e.inlinePool, ib)
+// textMatters reports whether a text run puts something on a line: any
+// text at all where white space is preserved (a lone tab advances to its
+// stop), else only text that survives white-space collapsing.
+func textMatters(s string, cs *ComputedStyle) bool {
+	if cs != nil && cs.PreserveWS {
+		return s != ""
 	}
+	return collapseText(s) != ""
+}
+
+// configureInlineBox sets an inline run's paragraph-level typography from
+// its block container's computed style. first reports that the run starts
+// the block, so its first line is the block's first formatted line and
+// takes text-indent (css-text-3 §text-indent-property).
+func configureInlineBox(ib *widgets.InlineBox, cs *ComputedStyle, first bool) {
 	ib.Wrap = !cs.NoWrap
 	ib.Balance = cs.TextBalance
-	ib.Align = cs.TextAlign
+	ib.Align = cs.resolvedTextAlign()
+	ib.Direction = cs.paragraphDirection()
 	ib.PreserveWhitespace = cs.PreserveWS
 	ib.TrimTrailingEmptyLine = webCompat
 	ib.BreakLongWords = cs.BreakWord
@@ -3628,6 +3632,46 @@ func (e *El) buildPseudoLeaf(cs *ComputedStyle) []qui.Widget {
 			ib.LineHeightScale = -2
 		}
 	}
+	ib.FirstIndent, ib.FirstIndentPercent = 0, 0
+	if first {
+		ib.FirstIndent, ib.FirstIndentPercent = cs.TextIndent, cs.TextIndentPct
+	}
+	ib.TabInterval, ib.TabMinGap = 0, 0
+	if cs.PreserveWS {
+		ib.TabInterval = tabInterval(cs)
+		// A tab stop nearer than 0.5ch is skipped for the next one.
+		zero, _ := qui.TextMetrics("0", fontFrom(cs))
+		ib.TabMinGap = zero / 2
+	}
+}
+
+// tabInterval is the distance between tab stops in px: css-text-3
+// §tab-size-property counts in advances of the space character, letter-
+// and word-spacing included.
+func tabInterval(cs *ComputedStyle) float32 {
+	if cs.TabSizePx {
+		return cs.TabSize
+	}
+	if cs.TabSize <= 0 {
+		return 0
+	}
+	space, _ := qui.TextMetrics(" ", fontFrom(cs))
+	return cs.TabSize * (space + cs.WordSpacing)
+}
+
+// buildPseudoLeaf assembles a leaf element's ::before / text / ::after into a
+// single inline run (one InlineBox), reusing the inline pool for restyle
+// stability. Used when the element has generated content but no element children.
+func (e *El) buildPseudoLeaf(cs *ComputedStyle) []qui.Widget {
+	var ib *widgets.InlineBox
+	if len(e.inlinePool) > 0 {
+		ib = e.inlinePool[0]
+		ib.Clear()
+	} else {
+		ib = widgets.NewInlineBox()
+		e.inlinePool = append(e.inlinePool, ib)
+	}
+	configureInlineBox(ib, cs, true)
 	st := ib.Style()
 	st.Font = fontFrom(cs)
 	st.Margin = qui.Insets{}
@@ -3789,7 +3833,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 		switch {
 		case ke.isTextSeg():
 			kinds[i] = kindFold
-			if collapseText(ke.text) != "" {
+			if textMatters(ke.text, kcs) {
 				anyFold = true
 			}
 		case webCompat && kcs != nil && (kcs.Display == "none" || kcs.Position == "absolute" || kcs.Position == "fixed"):
@@ -3838,7 +3882,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 	pendingLead := e.text != "" // element's own text precedes all children
 	flushRun := func() {
 		leading := pendingLead
-		if len(run) == 0 && (!leading || collapseText(e.text) == "") {
+		if len(run) == 0 && (!leading || !textMatters(e.text, cs)) {
 			return
 		}
 		pendingLead = false
@@ -3847,7 +3891,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 		// only inter-block whitespace produces nothing; a run whose only
 		// content is one atomic box is that box directly (no wrapper).
 		// Foldable ELEMENTS always count (their text may be nested).
-		meaningfulText := leading && collapseText(e.text) != ""
+		meaningfulText := leading && textMatters(e.text, cs)
 		var atomics []int
 		for _, i := range run {
 			ke, _ := elementKids[i].(*El)
@@ -3858,7 +3902,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 				atomics = append(atomics, i)
 				continue
 			}
-			if ke != nil && (!ke.isTextSeg() || collapseText(ke.text) != "") {
+			if ke != nil && (!ke.isTextSeg() || textMatters(ke.text, styles[i])) {
 				if webCompat && !ke.isTextSeg() && !inlineHasContent(ke, styles[i]) {
 					continue // an empty inline (`<a id=top></a>`) makes no line
 				}
@@ -3881,22 +3925,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 			e.inlinePool = append(e.inlinePool, ib)
 		}
 		poolUsed++
-		ib.Wrap = !cs.NoWrap
-		ib.Balance = cs.TextBalance
-		ib.Align = cs.TextAlign
-		ib.PreserveWhitespace = cs.PreserveWS
-		ib.TrimTrailingEmptyLine = webCompat
-		ib.BreakLongWords = cs.BreakWord
-		ib.Hyphenate = cs.HyphensAuto
-		ib.Language = cs.Language
-		ib.RoundNormalMetrics = webCompat
-		ib.LineHeightScale = 0
-		if cs.LineHeight != 0 {
-			ib.LineHeightScale = cs.LineHeight
-			if cs.LineHeight < 0 {
-				ib.LineHeightScale = -2
-			}
-		}
+		configureInlineBox(ib, cs, len(out) == 0)
 		ib.Strut = webCompat
 		ib.StrutNeedsText = e.engine != nil && e.engine.opts.Quirks != NoQuirksMode
 		// Box model stays on the element's Box (applyBox already ran);

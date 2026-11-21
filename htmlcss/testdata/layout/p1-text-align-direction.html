@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: GoRegular; src: url("../../../widgets/scripts/web/go-regular.ttf"); }
+/* css-text-3 §text-align-property (03 row 18): left/right are physical,
+   start/end follow the box's direction (Chrome does not ship match-parent:
+   the declaration drops and `end` inherits); css-writing-modes-4 §direction (03 row 19): a paragraph's base
+   direction is the direction property, not its first strong character. */
+body { margin: 0; padding: 0; font: 16px/20px GoRegular; }
+.case { height: 30px; border-top: 1px solid #ccc; }
+.w { width: 300px; }
+.ib { display: inline-block; width: 10px; height: 10px; background: #888; }
+.top { vertical-align: top; }
+</style></head><body>
+<div class="case"><div class="w" dir="rtl">abc <span id="a" class="ib"></span></div></div>
+<div class="case"><div class="w" dir="rtl" style="text-align: left">abc <span id="b" class="ib"></span></div></div>
+<div class="case"><div class="w" dir="rtl" style="text-align: right">abc <span id="c" class="ib"></span></div></div>
+<div class="case"><div class="w" style="text-align: end">abc <span id="d" class="ib"></span></div></div>
+<div class="case"><div class="w" dir="rtl" style="text-align: start">abc <span id="e" class="ib"></span></div></div>
+<div class="case"><div class="w" style="text-align: left"><div dir="rtl">abc <span id="f" class="ib"></span></div></div></div>
+<div class="case"><div class="w" style="text-align: start"><div dir="rtl">abc <span id="g" class="ib"></span></div></div></div>
+<div class="case"><div class="w" dir="rtl" style="text-align: end"><div dir="ltr" style="text-align: match-parent">abc <span id="h" class="ib"></span></div></div></div>
+<div class="case"><div class="w" dir="rtl" style="text-align: left"><span id="i" class="ib top"></span></div></div>
+<div class="case"><div class="w" dir="rtl" style="text-align: right"><span id="j" class="ib top"></span></div></div>
+<div class="case"><div class="w" style="direction: rtl"><span id="k" class="ib top"></span></div></div>
+<div class="case"><div class="w" style="text-align: right"><div dir="rtl"><span id="l" class="ib top"></span></div></div></div>
+<div class="case"><div class="w" dir="rtl"><span id="m" class="ib"></span> abc</div></div>
+</body></html>

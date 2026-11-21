@@ -214,7 +214,7 @@ func chooseLayout(cs *ComputedStyle) qui.Layout {
 		}
 		return qui.ColumnsLayout{Count: n, Width: w, Gap: gap}
 	}
-	return qui.FlowLayout{Align: cs.TextAlign}
+	return qui.FlowLayout{Align: cs.physicalTextAlign()}
 }
 
 // --- style application ---
@@ -944,7 +944,8 @@ func applyTextStyle(lbl *widgets.Label, text string, cs *ComputedStyle, o textLa
 	// overflows. The native Label default is the opposite (always break), so
 	// this must be set on every restyle, not only when BreakWord is on.
 	p.BreakLongWords = cs.BreakWord
-	p.Align = cs.TextAlign
+	p.Align = cs.resolvedTextAlign()
+	p.Direction = cs.paragraphDirection()
 	p.Decoration = cs.decoration()
 	p.DecorationPaint = cs.decorationPaint()
 	if cs.Ellipsis {
@@ -956,7 +957,7 @@ func applyTextStyle(lbl *widgets.Label, text string, cs *ComputedStyle, o textLa
 	if cs.LineHeight > 0 {
 		p.LineHeightScale = cs.LineHeight
 	}
-	p.FirstIndent = cs.TextIndent
+	p.FirstIndent, p.FirstIndentPercent = cs.TextIndent, cs.TextIndentPct
 	if p == lbl.Paragraph {
 		return
 	}
@@ -964,7 +965,8 @@ func applyTextStyle(lbl *widgets.Label, text string, cs *ComputedStyle, o textLa
 	layoutChanged := p.Wrap != lbl.Paragraph.Wrap || p.BreakLongWords != lbl.Paragraph.BreakLongWords ||
 		p.Align != lbl.Paragraph.Align || p.Ellipsis != lbl.Paragraph.Ellipsis ||
 		p.MaxLines != lbl.Paragraph.MaxLines || p.LineHeightScale != lbl.Paragraph.LineHeightScale ||
-		p.FirstIndent != lbl.Paragraph.FirstIndent || p.Direction != lbl.Paragraph.Direction ||
+		p.FirstIndent != lbl.Paragraph.FirstIndent || p.FirstIndentPercent != lbl.Paragraph.FirstIndentPercent ||
+		p.Direction != lbl.Paragraph.Direction ||
 		p.CSSBaseline != lbl.Paragraph.CSSBaseline
 	lbl.Paragraph = p
 	if layoutChanged {

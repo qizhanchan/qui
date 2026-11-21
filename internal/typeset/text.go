@@ -123,7 +123,11 @@ type ParagraphStyle struct {
 	// CSS inline box does, instead of vertically centering capital letters.
 	CSSBaseline bool
 	// FirstIndent (px) indents the first line of the paragraph (CSS text-indent).
-	FirstIndent float32
+	// FirstIndentPercent adds a fraction of the layout's MaxWidth (a
+	// percentage text-indent, of the containing block); it counts only for a
+	// definite MaxWidth, so intrinsic sizing resolves it to 0.
+	FirstIndent        float32
+	FirstIndentPercent float32
 	// Decoration draws underline / line-through across the text lines
 	// (CSS text-decoration). Applies to plain-text labels; rich spans
 	// carry their own per-span decoration.
@@ -155,8 +159,16 @@ func DefaultParagraphStyle() ParagraphStyle {
 	}
 }
 
+// IndefiniteWidth is the width at and above which a layout width stands for
+// "unbounded" (a max-content probe) rather than a real containing block.
+const IndefiniteWidth = 1 << 19
+
 // LayoutOptions converts paragraph style to concrete text layout options.
 func (p ParagraphStyle) LayoutOptions(maxWidth float32) TextLayoutOptions {
+	indent := p.FirstIndent
+	if p.FirstIndentPercent != 0 && maxWidth > 0 && maxWidth < IndefiniteWidth {
+		indent += p.FirstIndentPercent * maxWidth
+	}
 	return TextLayoutOptions{
 		MaxWidth:        maxWidth,
 		Wrap:            p.Wrap,
@@ -166,7 +178,7 @@ func (p ParagraphStyle) LayoutOptions(maxWidth float32) TextLayoutOptions {
 		Direction:       p.Direction,
 		LineHeightScale: p.LineHeightScale,
 		CSSBaseline:     p.CSSBaseline,
-		FirstIndent:     p.FirstIndent,
+		FirstIndent:     indent,
 		BreakLongWords:  p.BreakLongWords,
 	}
 }
