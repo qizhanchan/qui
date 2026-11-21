@@ -176,7 +176,7 @@ func (e *El) buildTable(cs *ComputedStyle) {
 		st.MinHeight = max(st.MinHeight, st.Height)
 		st.Height, st.HeightSet = 0, false
 	})
-	if webCompat && e.borderCollapse {
+	if e.web() && e.borderCollapse {
 		st := e.Style()
 		st.BorderSize /= 2
 		st.BorderWidths = qui.Insets{Top: st.BorderWidths.Top / 2, Right: st.BorderWidths.Right / 2, Bottom: st.BorderWidths.Bottom / 2, Left: st.BorderWidths.Left / 2}
@@ -484,7 +484,7 @@ func (t *tableLayout) resolved(children []qui.Widget, availW float32) qui.GridLa
 		// max-width constrains the cell's intrinsic column contribution,
 		// rather than shrinking its used border box inside an assigned track.
 		var maxCellW float32
-		if cell, ok := ch.(*El); ok && webCompat && cell.lastCS != nil && cell.lastCS.MaxWidth > 0 {
+		if cell, ok := ch.(*El); ok && t.owner.web() && cell.lastCS != nil && cell.lastCS.MaxWidth > 0 {
 			extra, _ := cell.lastCS.boxSizingExtra()
 			maxCellW = max(cell.lastCS.MaxWidth+extra, ch.Style().MinWidth)
 			if w > maxCellW {
@@ -502,7 +502,7 @@ func (t *tableLayout) resolved(children []qui.Widget, availW float32) qui.GridLa
 			mx = qui.MaxContentWidth(ch)
 			mn = qui.MinContentWidth(ch)
 			mx = max(mx, mn)
-			if t.collapse && !webCompat {
+			if t.collapse && !t.owner.web() {
 				r := ch.Style().BorderWidths.Right
 				mx, mn = mx-r, mn-r
 			}
@@ -686,7 +686,7 @@ func (e *El) applyTableCollapse(cs *ComputedStyle) {
 	st.BorderSize = 0
 	st.Border = qui.Color{}
 	st.BorderWidths = qui.Insets{Top: w, Left: w, Right: right, Bottom: bottom}
-	if webCompat {
+	if e.web() {
 		st.BorderWidths = qui.Insets{Top: w / 2, Right: w / 2, Bottom: w / 2, Left: w / 2}
 	}
 	st.BorderColors = qui.SideColors{Top: col, Right: col, Bottom: col, Left: col}
@@ -883,7 +883,7 @@ func tableRole(parent, ke *El, parentCS *ComputedStyle) string {
 	case "caption":
 		return "table-caption"
 	}
-	if !webCompat {
+	if !parent.web() {
 		return ""
 	}
 	kcs := parent.childStyle(ke, parentCS)

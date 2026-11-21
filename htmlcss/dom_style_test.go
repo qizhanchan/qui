@@ -64,26 +64,13 @@ var domStyleAllowlist = []domStyleAllow{
 	{"controls", "hr", "*", "qui:native-controls", "<hr> is drawn as a rule widget, not a CSS inset border"},
 	{"controls", "button", "border-*", "qui:native-controls", "the push-button border is styled as Chrome paints it (1px #767676, rounded), not the 2px outset it reports"},
 	{"controls", "submit", "border-*", "qui:native-controls", "the push-button border is styled as Chrome paints it (1px #767676, rounded), not the 2px outset it reports"},
-	{"controls", "button", "padding-*", "qui:native-controls", "1px of the 2px border Chrome reports is padding here, beside the 1px painted hairline (same outer size)"},
-	{"controls", "submit", "padding-*", "qui:native-controls", "1px of the 2px border Chrome reports is padding here, beside the 1px painted hairline (same outer size)"},
 	{"controls", "submit", "white-space", "qui:native-controls", "an input button's value renders as a label: white-space isn't modeled"},
 	{"controls", "fieldset", "border-top-color", "05:L16", "the fieldset's 2px groove border is painted solid (no groove style) in its dark tone"},
 
 	// RFC 0006 P0 baseline: invalid declarations (invalid.html). Until parse-time validation lands (01 step 4), an invalid value still wins the cascade.
 
 	// CSS-wide keywords and all (keywords.html).
-	{"invalid", "border", "border-top-color", "qui:native-border", "native (non-web) mode gives an undeclared border color transparent instead of currentcolor; goes with webCompat per document (RFC 0006 P3)"},
-	{"keywords", "all-initial", "color,border-top-color,display,font-size,font-weight,letter-spacing,line-height,text-align,text-transform,white-space", "01:H4", "the all shorthand is not implemented (all: initial)"},
-	{"keywords", "all-then-color", "display,font-size,font-weight,letter-spacing,line-height,text-align,text-transform,white-space", "01:H4", "the all shorthand is not implemented (all: initial before color)"},
-	{"keywords", "all-inherit", "background-color,border-top-color,border-top-width,margin-left,opacity,padding-left", "01:H4", "the all shorthand is not implemented (all: inherit)"},
-	{"keywords", "all-unset", "display", "01:H4", "the all shorthand is not implemented (all: unset)"},
-	{"keywords", "color-then-all", "color,border-top-color,display", "01:H4", "the all shorthand is not implemented (all: unset after color)"},
-	{"keywords", "d-revert", "display", "01:H5", "revert acts as unset: display falls to inline instead of the UA block"},
-	{"keywords", "m-revert", "margin-top,margin-bottom", "01:H5", "revert does not roll back to the UA margins"},
-	{"keywords", "fw-revert", "font-weight", "01:H5", "revert does not roll back to the UA bold of <strong>"},
-	{"keywords", "c-revert", "color,border-top-color", "01:H5", "revert does not roll back to the UA link color"},
 	{"keywords", "pl-inherit", "padding-left", "01:M11", "inherit re-resolves the parent's specified 2em against the child's font size"},
-	{"keywords", "rl", "color,border-top-color,padding-top", "01:H9", "revert-layer is not a CSS-wide keyword"},
 
 	// Cascade layers (layers.html).
 
@@ -151,7 +138,7 @@ func runDOMStyleFixture(t *testing.T, dir, name string, used []bool) {
 	// Styled as a document, as Chrome loads the page: :root and rem then
 	// mean the <html> element, and vh the 480px viewport (VIEWPORT in
 	// dom-style.mjs).
-	res := RenderDoc(string(html), "", Options{ViewportWidth: 640, ViewportHeight: 480, DocumentRoot: true})
+	res := RenderDoc(string(html), "", Options{ViewportWidth: 640, ViewportHeight: 480, DocumentRoot: true, Web: true})
 
 	ids := make([]string, 0, len(golden.Styles))
 	for id := range golden.Styles {

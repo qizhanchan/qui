@@ -31,6 +31,9 @@ const (
 
 // Options tune box construction.
 type Options struct {
+	// Web styles the document in web-compatibility mode (Chrome's CSS
+	// semantics) even when SetWebCompat's process default is off.
+	Web bool
 	// BaseDir resolves relative <img src> paths. Empty = current dir.
 	BaseDir string
 	// Window, when set, lets <select> build a real Select widget (which
@@ -198,7 +201,7 @@ func chooseLayout(cs *ComputedStyle) qui.Layout {
 			wrap = false
 		}
 		return qui.FlexLayout{
-			CSSSizing: webCompat, Direction: cs.FlexDirection,
+			CSSSizing: cs.web, Direction: cs.FlexDirection,
 			Justify:      cs.Justify,
 			AlignItems:   cs.AlignItems,
 			Gap:          gap,
@@ -591,7 +594,7 @@ func applyCommonStyle(st *qui.Style, cs *ComputedStyle) {
 	// Web-compat: a flex item's min-width/min-height of `auto` is its
 	// content size (scroll containers' is 0).
 	st.FlexAutoMinWidth, st.FlexAutoMinHeight = false, false
-	if webCompat && !cs.OverflowScroll && !cs.OverflowClip {
+	if cs.web && !cs.OverflowScroll && !cs.OverflowClip {
 		st.FlexAutoMinWidth = minIsAuto(cs.raw["min-width"])
 		st.FlexAutoMinHeight = minIsAuto(cs.raw["min-height"])
 	}
@@ -616,7 +619,7 @@ func applyCommonStyle(st *qui.Style, cs *ComputedStyle) {
 	// Chrome's table algorithm determines a cell's used width; max-width
 	// must not shrink that cell inside the column after tracks are solved.
 	// Doing so also wraps its text at the smaller cap and inflates rows.
-	if webCompat && cs.Display == "table-cell" {
+	if cs.web && cs.Display == "table-cell" {
 		st.MaxWidth, st.MaxWidthPct = 0, 0
 	}
 	// Flex sizing is reset every restyle — El instances are reused across
@@ -938,7 +941,7 @@ func applyTextStyle(lbl *widgets.Label, text string, cs *ComputedStyle, o textLa
 		}
 	})
 	p := lbl.Paragraph
-	p.CSSBaseline = webCompat
+	p.CSSBaseline = cs.web
 	p.Wrap = !cs.NoWrap && !o.noWrap
 	// CSS default is overflow-wrap:normal — a word with no break opportunity
 	// overflows. The native Label default is the opposite (always break), so

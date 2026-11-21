@@ -36,10 +36,26 @@ func gridLayout(cs *ComputedStyle, itemCount int) qui.Layout {
 		}
 	}
 	rowGap, colGap := cs.RowGap, cs.ColumnGap
+	autoCols := parseGridTracks(cs.raw["grid-auto-columns"], cs.FontSize)
+	autoRows := parseGridTracks(cs.raw["grid-auto-rows"], cs.FontSize)
+	if !cs.web {
+		// qui's native grids size an fr track from zero, not from its
+		// automatic minimum.
+		for _, ts := range [][]qui.GridTrack{cols, rows, autoCols, autoRows} {
+			for i := range ts {
+				ts[i].AutoMin = false
+			}
+		}
+		if autoRepeat != nil {
+			for i := range autoRepeat.Tracks {
+				autoRepeat.Tracks[i].AutoMin = false
+			}
+		}
+	}
 	return qui.GridLayout{
 		Columns: cols, Rows: rows,
-		AutoColumns: parseGridTracks(cs.raw["grid-auto-columns"], cs.FontSize),
-		AutoRows:    parseGridTracks(cs.raw["grid-auto-rows"], cs.FontSize),
+		AutoColumns: autoCols,
+		AutoRows:    autoRows,
 		ColGap:      colGap, RowGap: rowGap,
 		AutoRepeat:         autoRepeat,
 		SizedItemsKeepSize: true,
@@ -415,7 +431,7 @@ func parseGridTrack(tok string, fs float32) (qui.GridTrack, bool) {
 	case strings.HasSuffix(low, "fr"):
 		if w, ok := parseFloat(strings.TrimSuffix(low, "fr")); ok {
 			t := qui.GridFractionTrack(w)
-			t.AutoMin = webCompat
+			t.AutoMin = true // css-grid-1 §7.2.4: <flex> is minmax(auto, <flex>)
 			return t, true
 		}
 	default:

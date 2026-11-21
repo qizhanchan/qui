@@ -40,6 +40,11 @@ import (
 //   - a stylesheet containing :has() promotes a dirty element to its
 //     top-level root, because a descendant mutation can change any ancestor.
 type StyleEngine struct {
+	// web is this document's web-compatibility mode (Chrome semantics:
+	// CSS initial values, web metrics, blockified unknown tags…), fixed
+	// when the engine is created from SetWebCompat's default (RFC 0006
+	// §4 rule 6: per document, not per process).
+	web bool
 	containerRestyling bool
 	customEqual        map[customPropPair]bool
 	lazyImages         map[*El]bool          // script-enabled loading=lazy images awaiting a nearby viewport
@@ -180,7 +185,8 @@ func (eng *StyleEngine) radioGroup(name string, member *El) *widgets.RadioGroup 
 
 // NewStyleEngine parses css once into a reusable engine (default viewport).
 func NewStyleEngine(css string) *StyleEngine {
-	return &StyleEngine{sheet: ParseCSS(css), viewportH: defaultViewport()[1], cssSrc: css, roots: map[*El]bool{}}
+	eng := &StyleEngine{web: webCompat, sheet: ParseCSS(css), viewportH: defaultViewport()[1], cssSrc: css, roots: map[*El]bool{}}
+	return eng
 }
 
 // NewStyleEngineViewport parses css evaluating @media against viewportW.
@@ -192,7 +198,7 @@ func newStyleEngineSize(css string, vp viewportSize) *StyleEngine {
 	if vp[1] <= 0 {
 		vp[1] = defaultViewport()[1]
 	}
-	return &StyleEngine{sheet: parseCSSIn(css, vp), viewportW: vp[0], viewportH: vp[1], cssSrc: css, roots: map[*El]bool{}}
+	return &StyleEngine{web: webCompat, sheet: parseCSSIn(css, vp), viewportW: vp[0], viewportH: vp[1], cssSrc: css, roots: map[*El]bool{}}
 }
 
 // viewport is the size this document's vw / vh units and @media resolve
@@ -1333,4 +1339,30 @@ func layoutView(cs *ComputedStyle) *ComputedStyle {
 	v.Hover, v.Focus, v.Active, v.FocusVisible = layoutView(cs.Hover), layoutView(cs.Focus), layoutView(cs.Active), layoutView(cs.FocusVisible)
 	v.AncestorHover, v.AncestorFocus, v.AncestorActive = layoutView(cs.AncestorHover), layoutView(cs.AncestorFocus), layoutView(cs.AncestorActive)
 	return &v
+}
+
+// Web reports the engine's web-compatibility mode.
+func (eng *StyleEngine) Web() bool { return eng.web }
+
+// SetWeb switches the engine's web-compatibility mode; call it before
+// the first styling (it does not restyle).
+func (eng *StyleEngine) SetWeb(on bool) { eng.web = on }
+
+// web reports the web-compatibility mode of the element's document.
+func (e *El) web() bool {
+	if e != nil && e.engine != nil {
+		return e.engine.web
+	}
+	return webCompat
+}
+
+// nodeWeb reports the web-compatibility mode of n's document: its live
+// element's engine, else (a one-shot render) the process default.
+func nodeWeb(n *Node) bool {
+	for p := n; p != nil; p = p.Parent {
+		if p.live != nil && p.live.engine != nil {
+			return p.live.engine.web
+		}
+	}
+	return webCompat
 }

@@ -168,15 +168,15 @@ func SetWebCompat(on bool) { webCompat = on; qui.SetWebFontMetrics(on) }
 // foldableTag reports whether an inline element of this tag may fold into
 // its parent's text run like a <span>: the phrasing tags, plus unknown /
 // custom elements once those are inline.
-func foldableTag(tag string) bool {
+func foldableTag(tag string, web bool) bool {
 	if textLikeInline[tag] {
 		return true
 	}
-	return webCompat && !blockTags[tag] && !inlineTags[tag] && !nonRenderedTags[tag]
+	return web && !blockTags[tag] && !inlineTags[tag] && !nonRenderedTags[tag]
 }
 
 // defaultDisplay returns the initial CSS display for a tag.
-func defaultDisplay(tag string) string {
+func defaultDisplay(tag string, web bool) string {
 	switch tag {
 	case "none", "head", "title", "meta", "link", "script", "style", "noscript", "#comment":
 		return "none"
@@ -204,7 +204,7 @@ func defaultDisplay(tag string) string {
 		}
 		return "inline"
 	}
-	if webCompat && !blockTags[tag] {
+	if web && !blockTags[tag] {
 		return "inline"
 	}
 	return "block"
@@ -214,14 +214,15 @@ func defaultDisplay(tag string) string {
 // input types borrow <button>'s chrome and checkbox / radio inputs get
 // their own rule.
 func uaTagFor(n *Node) string {
-	if webCompat && (n.Tag == "ul" || n.Tag == "ol" || n.Tag == "menu") {
+	web := nodeWeb(n)
+	if web && (n.Tag == "ul" || n.Tag == "ol" || n.Tag == "menu") {
 		for p := n.Parent; p != nil; p = p.Parent {
 			if p.Tag == "ul" || p.Tag == "ol" || p.Tag == "menu" {
 				return "nested-list"
 			}
 		}
 	}
-	if webCompat && n.Tag == "abbr" {
+	if web && n.Tag == "abbr" {
 		if _, ok := n.Attr("title"); ok {
 			return "abbr-titled"
 		}
@@ -239,8 +240,8 @@ func uaTagFor(n *Node) string {
 }
 
 // uaDeclarations returns the default declarations for a tag.
-func uaDeclarations(tag string) []Declaration {
-	if webCompat {
+func uaDeclarations(tag string, web bool) []Declaration {
+	if web {
 		switch tag {
 		case "abbr-titled":
 			return decls("text-decoration", "underline dotted")

@@ -647,7 +647,7 @@ func matchedRulesFor(n *Node, sheet *Stylesheet, winning map[string]string) []Ma
 	out = append(out, author...)
 
 	uaTag := uaTagFor(n)
-	if ua := uaDeclarations(uaTag); len(ua) > 0 {
+	if ua := uaDeclarations(uaTag, nodeWeb(n)); len(ua) > 0 {
 		out = append(out, MatchedRule{
 			Selector:     n.Tag,
 			Origin:       "user-agent",

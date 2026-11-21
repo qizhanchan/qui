@@ -503,10 +503,10 @@ func (e *El) Tag() string { return e.tag }
 // content (CSS table shrink-to-fit) rather than filling its flow band like a
 // normal block. A table with a declared width fills/uses that width instead.
 func (e *El) ShrinkToFitWidth() bool {
-	if cs := e.lastCS; webCompat && cs != nil && !cs.HasWidth && cs.WidthPct == 0 && (cs.Position == "absolute" || cs.Position == "fixed") {
+	if cs := e.lastCS; e.web() && cs != nil && !cs.HasWidth && cs.WidthPct == 0 && (cs.Position == "absolute" || cs.Position == "fixed") {
 		return true
 	}
-	if e.lastCS != nil && webCompat && e.isImg() && e.iconSrc == nil {
+	if e.lastCS != nil && e.web() && e.isImg() && e.iconSrc == nil {
 		return true // a replaced element is its own size, never the line's
 	}
 	return e.lastCS != nil && e.lastCS.Display == "table" && !e.lastCS.HasWidth
@@ -1871,7 +1871,7 @@ func (e *El) ensureBacking() {
 			return // created on the next restyle once attached
 		}
 		sel := widgets.NewSelect(win, e.selectItems, e.onSelect)
-		sel.WebMetrics = webCompat
+		sel.WebMetrics = e.web()
 		e.syncSelectBacking(sel)
 		sel.SelectedIdx = e.selectedIdx
 		// Chrome on macOS opens a <select> as a native pop-up menu: the
@@ -1943,7 +1943,7 @@ func (e *El) ensureBacking() {
 				placeholder = typeFormatHint(e.attrs["type"])
 			}
 			in := widgets.NewInput(placeholder)
-			in.WebMetrics = webCompat
+			in.WebMetrics = e.web()
 			in.Chars = intAttr(e.attrs["size"], 20)
 			// Enter fires the input's own onSubmit, then submits the enclosing
 			// <form> (if any) so form-level handlers see the field values.
@@ -2787,7 +2787,7 @@ func (e *El) ResolveRelativeSize(cb qui.Size) (size qui.Size, width, height bool
 	// their intrinsic ratio. Measuring again at the resolved used width
 	// would apply that percentage twice when determining the auto height.
 	if cs := e.lastCS; cs != nil && cs.widthExpr == "" && cs.heightExpr == "" &&
-		(webCompat && e.isImg() && e.iconSrc == nil || e.hasNaturalSize()) {
+		(e.web() && e.isImg() && e.iconSrc == nil || e.hasNaturalSize()) {
 		if sz, ok := e.replacedSize(cb); ok {
 			return sz, true, true
 		}
@@ -3099,7 +3099,7 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	// Table box types. A <table> builds a grid of its cells (table.go);
 	// structural row / row-group elements render no box (their cells are
 	// hoisted onto the table's grid).
-	if cs.Display == "table" && (!webCompat || hasTableStructure(e, cs)) {
+	if cs.Display == "table" && (!e.web() || hasTableStructure(e, cs)) {
 		e.buildTable(cs)
 		return
 	}
@@ -3290,7 +3290,7 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		// The scrolled content box lays out the same inline runs a plain
 		// block would (a <pre style="overflow:auto"> keeps its lines).
 		e.flowKids = e.buildFlow(cs)
-		if e.flowKids == nil && webCompat && e.text != "" && len(e.renderKids()) == 0 &&
+		if e.flowKids == nil && e.web() && e.text != "" && len(e.renderKids()) == 0 &&
 			e.iconSrc == nil && !e.isImg() && !e.isControl() && e.backing == nil {
 			e.flowKids = e.buildPseudoLeaf(cs)
 		}
@@ -3345,7 +3345,7 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		// Web-compat: a text-only block flows as an inline run (not a
 		// Label), so its lines can wrap around floats.
 		textOnly := false
-		if webCompat && !e.pseudoKids && e.flowKids == nil && e.text != "" && len(e.renderKids()) == 0 &&
+		if e.web() && !e.pseudoKids && e.flowKids == nil && e.text != "" && len(e.renderKids()) == 0 &&
 			e.iconSrc == nil && !e.isImg() && !e.isControl() && e.backing == nil &&
 			!strings.HasPrefix(cs.Display, "table") && !(cs.Ellipsis && cs.NoWrap) {
 			e.flowKids = e.buildPseudoLeaf(cs)
@@ -3364,7 +3364,7 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 			e.ensureImg(cs)
 			if e.imgWidget != nil {
 				applyCommon(e.imgWidget, cs)
-				if webCompat {
+				if e.web() {
 					// The picture fills the element's content box, which
 					// replaced-element sizing (replacedSize) decides.
 					e.LayoutEngine = fillLayout{}
@@ -3473,7 +3473,7 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 				} else {
 					e.markerShape.set(shape, fontFrom(mcs), mcs.Color)
 				}
-				e.markerShape.web = webCompat
+				e.markerShape.web = e.web()
 				e.markerShape.lineHeight = mcs.LineHeight * mcs.FontSize
 			} else {
 				if e.markerLabel == nil {
@@ -3485,7 +3485,7 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 				// regenerates its own markers on paste.
 				e.markerLabel.Selectable = false
 			}
-			if !webCompat {
+			if !e.web() {
 				if e.liContent == nil {
 					e.liContent = widgets.NewBox(qui.FlowLayout{})
 				}
@@ -3507,7 +3507,7 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 				mst.Padding, mst.Margin, mst.Background = qui.Insets{}, qui.Insets{}, qui.Color{}
 				mst.Shrink = 0 // (zero wide anyway)
 			}
-			if webCompat {
+			if e.web() {
 				e.liMarker.SetOutOfFlow(true)
 			} else {
 				e.liMarker.SetOutOfFlow(false)
@@ -3633,11 +3633,11 @@ func configureInlineBox(ib *widgets.InlineBox, cs *ComputedStyle, first bool) {
 	ib.Align = cs.resolvedTextAlign()
 	ib.Direction = cs.paragraphDirection()
 	ib.PreserveWhitespace = cs.PreserveWS
-	ib.TrimTrailingEmptyLine = webCompat
+	ib.TrimTrailingEmptyLine = cs.web
 	ib.BreakLongWords = cs.BreakWord
 	ib.Hyphenate = cs.HyphensAuto
 	ib.Language = cs.Language
-	ib.RoundNormalMetrics = webCompat
+	ib.RoundNormalMetrics = cs.web
 	ib.LineHeightScale = 0
 	if cs.LineHeight != 0 {
 		ib.LineHeightScale = cs.LineHeight
@@ -3691,7 +3691,7 @@ func (e *El) buildPseudoLeaf(cs *ComputedStyle) []qui.Widget {
 	st.Padding = qui.Insets{}
 	st.Background = qui.Color{}
 	if e.pbText != "" {
-		if webCompat {
+		if e.web() {
 			e.appendInlinePseudo(ib, e, cs, "before", "", nil)
 		} else {
 			ib.AddTextPaint(transformText(e.pbText, e.pbCS.TextTransform), fontFrom(e.pbCS), e.pbCS.Color, e.pbCS.decoration(), e.pbCS.decorationPaint(), "")
@@ -3701,7 +3701,7 @@ func (e *El) buildPseudoLeaf(cs *ComputedStyle) []qui.Widget {
 	if collapseText(e.text) != "" {
 		n0 := ib.PartCount()
 		text := e.text
-		if webCompat && (e.pbCS != nil || e.paCS != nil) {
+		if e.web() && (e.pbCS != nil || e.paCS != nil) {
 			// With generated siblings, leading/trailing DOM whitespace is
 			// between inline components rather than at the paragraph edge.
 			text = collapseInlineFor(e.TextContent(), cs)
@@ -3718,7 +3718,7 @@ func (e *El) buildPseudoLeaf(cs *ComputedStyle) []qui.Widget {
 		ib.ShadowLastText(cs.TextShadows)
 	}
 	if e.paText != "" {
-		if webCompat {
+		if e.web() {
 			e.appendInlinePseudo(ib, e, cs, "after", "", nil)
 		} else {
 			ib.AddTextPaint(transformText(e.paText, e.paCS.TextTransform), fontFrom(e.paCS), e.paCS.Color, e.paCS.decoration(), e.paCS.decorationPaint(), "")
@@ -3782,7 +3782,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 	elementKids, kidParents := e.flatKids(cs)
 	// Generated children also participate in a mixed inline/block formatting
 	// context. Previously they were only assembled for leaf or flex boxes.
-	if webCompat && (e.pbCS != nil || e.paCS != nil) {
+	if e.web() && (e.pbCS != nil || e.paCS != nil) {
 		e.buildPseudoBoxes()
 		kids := make([]qui.Widget, 0, len(elementKids)+2)
 		parents := make([]*ComputedStyle, 0, len(elementKids)+2)
@@ -3795,16 +3795,16 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 		}
 		elementKids, kidParents = kids, parents
 	}
-	hasFoldCandidate := e.text != "" || webCompat
+	hasFoldCandidate := e.text != "" || e.web()
 	for _, k := range elementKids {
 		if ke, ok := k.(*El); ok {
-			if ke.isTextSeg() || foldableTag(ke.tag) {
+			if ke.isTextSeg() || foldableTag(ke.tag, e.web()) {
 				hasFoldCandidate = true
 				break
 			}
 			// CSS can turn a block tag (e.g. a list wrapper) into an
 			// ordinary inline box. Its children share the enclosing IFC.
-			if webCompat {
+			if e.web() {
 				if kcs := e.childStyle(ke, cs); kcs != nil && kcs.Display == "inline" && !ke.isImg() && !ke.hasNaturalSize() {
 					hasFoldCandidate = true
 					break
@@ -3846,7 +3846,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 			if textMatters(ke.text, kcs) {
 				anyFold = true
 			}
-		case webCompat && kcs != nil && (kcs.Display == "none" || kcs.Position == "absolute" || kcs.Position == "fixed"):
+		case e.web() && kcs != nil && (kcs.Display == "none" || kcs.Position == "absolute" || kcs.Position == "fixed"):
 			kinds[i] = kindAside
 		case kcs != nil && kcs.Display == "inline" && ke.hasBlockLevelChild(kcs):
 			ke.blockInInline = true
@@ -3858,7 +3858,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 				anyFold = true
 			} else {
 				kinds[i] = kindAtomic
-				anyFold = anyFold || webCompat
+				anyFold = anyFold || e.web()
 			}
 		default:
 			kinds[i] = kindBlock
@@ -3913,7 +3913,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 				continue
 			}
 			if ke != nil && (!ke.isTextSeg() || textMatters(ke.text, styles[i])) {
-				if webCompat && !ke.isTextSeg() && !inlineHasContent(ke, styles[i]) {
+				if e.web() && !ke.isTextSeg() && !inlineHasContent(ke, styles[i]) {
 					continue // an empty inline (`<a id=top></a>`) makes no line
 				}
 				meaningfulText = true
@@ -3922,7 +3922,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 		if !meaningfulText && len(atomics) == 0 {
 			return
 		}
-		if !webCompat && !meaningfulText && len(atomics) == 1 {
+		if !e.web() && !meaningfulText && len(atomics) == 1 {
 			out = append(out, elementKids[atomics[0]])
 			return
 		}
@@ -3936,7 +3936,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 		}
 		poolUsed++
 		configureInlineBox(ib, cs, len(out) == 0)
-		ib.Strut = webCompat
+		ib.Strut = e.web()
 		ib.StrutNeedsText = e.engine != nil && e.engine.opts.Quirks != NoQuirksMode
 		// Box model stays on the element's Box (applyBox already ran);
 		// the InlineBox carries only typography.
@@ -4131,7 +4131,7 @@ func foldableInline(c *El, cs *ComputedStyle) bool {
 	if c.isTextSeg() {
 		return true // anonymous text always folds
 	}
-	if (!foldableTag(c.tag) && !(webCompat && cs != nil && cs.Display == "inline" && !c.isImg() && !c.hasNaturalSize())) || c.isControl() || c.isButtonInput() || c.isFileInput() || c.iconSrc != nil {
+	if (!foldableTag(c.tag, c.web()) && !(c.web() && cs != nil && cs.Display == "inline" && !c.isImg() && !c.hasNaturalSize())) || c.isControl() || c.isButtonInput() || c.isFileInput() || c.iconSrc != nil {
 		return false
 	}
 	// A <label for=…> stays a real widget so its click can focus/toggle the
@@ -4152,7 +4152,7 @@ func foldableInline(c *El, cs *ComputedStyle) bool {
 	if c.onPinch != nil {
 		return false
 	}
-	if webCompat {
+	if c.web() {
 		// A web page's inline elements are CSS inline boxes: they fold
 		// into the run as spans (InlineBox.OpenSpan) that carry their
 		// own box decoration and :hover text style, so links and code
@@ -4244,7 +4244,7 @@ func (e *El) appendInlineChild(ib *widgets.InlineBox, ke *El, kcs, parent *Compu
 
 	// Text decorations propagate through inline descendants, including ones
 	// with text-decoration:none; they are painted by the decorating ancestor.
-	if webCompat && kcs != nil && parent != nil && kcs != parent && foldableInline(ke, kcs) {
+	if e.web() && kcs != nil && parent != nil && kcs != parent && foldableInline(ke, kcs) {
 		propagated := *kcs
 		propagated.Underline = kcs.Underline || parent.Underline
 		propagated.LineThrough = kcs.LineThrough || parent.LineThrough
@@ -4299,13 +4299,13 @@ func (e *El) appendInlineChild(ib *widgets.InlineBox, ke *El, kcs, parent *Compu
 	if kcs == nil {
 		kcs = parent
 	}
-	if webCompat {
+	if e.web() {
 		ib.OpenSpan(inlineSpanStyle(ke, kcs, parent))
 		defer ib.CloseSpan()
 	}
 	e.appendInlinePseudo(ib, ke, kcs, "before", href, link)
 	text := ke.text
-	if webCompat {
+	if e.web() {
 		text = collapseInlineFor(ke.TextContent(), kcs)
 	}
 	if text != "" {
@@ -4317,7 +4317,7 @@ func (e *El) appendInlineChild(ib *widgets.InlineBox, ke *El, kcs, parent *Compu
 	for _, k := range ke.renderKids() {
 		if kke, ok := k.(*El); ok {
 			kkcs := e.childStyle(kke, kcs)
-			if webCompat && kkcs != nil && (kkcs.Display == "none" || kkcs.Position == "absolute" || kkcs.Position == "fixed") {
+			if e.web() && kkcs != nil && (kkcs.Display == "none" || kkcs.Position == "absolute" || kkcs.Position == "fixed") {
 				continue // out of the run (an absolute one is not drawn yet)
 			}
 			e.appendInlineChild(ib, kke, kkcs, kcs, href, link)
@@ -4331,7 +4331,7 @@ func (e *El) appendInlineChild(ib *widgets.InlineBox, ke *El, kcs, parent *Compu
 // Generated content belongs inside the inline box even when that element
 // was folded into an ancestor's text run rather than materialized as a widget.
 func (e *El) appendInlinePseudo(ib *widgets.InlineBox, owner *El, parent *ComputedStyle, which, href string, link *El) {
-	if !webCompat || e.engine == nil || e.engine.sheet == nil {
+	if !e.web() || e.engine == nil || e.engine.sheet == nil {
 		return
 	}
 	cs, content, has := pseudoStyleContent(owner.node, e.engine.sheet, which, parent)
@@ -4424,7 +4424,7 @@ func inlineHasContent(e *El, styles ...*ComputedStyle) bool {
 			}
 			continue
 		}
-		if !foldableTag(ke.tag) || inlineHasContent(ke, kcs) {
+		if !foldableTag(ke.tag, e.web()) || inlineHasContent(ke, kcs) {
 			return true
 		}
 	}
@@ -4509,7 +4509,7 @@ func inlineSpanStyle(e *El, cs, parent *ComputedStyle) widgets.InlineSpanStyle {
 	case "sub": // Blink: the parent's font size / 5 + 1
 		st.BaselineShift = -(pfs/5 + 1)
 	case "middle":
-		if webCompat && parent != nil {
+		if e.web() && parent != nil {
 			scale := cs.LineHeight
 			if scale < 0 {
 				scale = -2
@@ -5060,7 +5060,7 @@ func (e *El) syncChildren() {
 	// Hang the marker outside the content; legacy layouts use a row host.
 	if mw := e.markerWidget(); mw != nil && e.liMarker != nil {
 		e.attachInto(e.liMarker, []qui.Widget{mw})
-		if webCompat {
+		if e.web() {
 			kids = append([]qui.Widget{e.liMarker}, kids...)
 		} else if e.liContent != nil {
 			e.attachInto(e.liContent, kids)
@@ -5212,18 +5212,18 @@ func (e *El) Measure(available qui.Size) qui.Size {
 		return qui.Size{}
 	}
 	e.updateContainerWidth(available.W)
-	if webCompat && e.isImg() && e.iconSrc == nil || e.hasNaturalSize() {
+	if e.web() && e.isImg() && e.iconSrc == nil || e.hasNaturalSize() {
 		if sz, ok := e.replacedSize(available); ok {
 			return sz
 		}
 	}
-	if webCompat && e.lastCS != nil && (!e.lastCS.HeightDefinite || e.lastCS.HeightIntrinsicAuto) {
+	if e.web() && e.lastCS != nil && (!e.lastCS.HeightDefinite || e.lastCS.HeightIntrinsicAuto) {
 		// An offer from an ancestor is not a CSS auto height. Measure the
 		// content without shrinking its flex columns to that ancestor's slot.
 		available.H = 0
 	}
 	m := e.Box.Measure(available)
-	if webCompat && e.markerWidget() != nil && m.H == 0 && e.lastCS != nil && !e.lastCS.HasHeight {
+	if e.web() && e.markerWidget() != nil && m.H == 0 && e.lastCS != nil && !e.lastCS.HasHeight {
 		a, d := qui.CSSInlineMetrics(fontFrom(e.lastCS), e.lastCS.LineHeight)
 		m.H = a + d + e.Style().ContentInsets().Vertical()
 	}
@@ -5260,7 +5260,7 @@ func (e *El) Measure(available qui.Size) qui.Size {
 // zero for auto, so retain CSS's distinction at the element boundary.
 func (e *El) zeroHeight() (float32, bool) {
 	cs := e.lastCS
-	if !webCompat || cs == nil || !e.Style().HeightSet || cs.Height != 0 {
+	if !e.web() || cs == nil || !e.Style().HeightSet || cs.Height != 0 {
 		return 0, false
 	}
 	_, extra := cs.boxSizingExtra()
@@ -5336,19 +5336,19 @@ func (e *El) compressibleReplaced() bool {
 // fills whatever width it is given, so it asks for none — Chrome lays a
 // row of such logos into narrow cells without widening them.
 func (e *El) MinContentOverride() (float32, bool) {
-	if webCompat && e.overflowScroll && e.scrollInner != nil {
+	if e.web() && e.overflowScroll && e.scrollInner != nil {
 		return qui.MinContentWidth(e.scrollInner) + e.Style().ContentInsets().Horizontal(), true
 	}
 	cs := e.lastCS
 	if e.node.queryContainer {
 		return e.Style().ContentInsets().Horizontal(), true
 	}
-	if webCompat && cs != nil && e.tag == "img" && e.attrs["data-svg-inline"] == "" && e.iconSrc == nil && cs.MaxWidthPct > 0 && !cs.HasHeight {
+	if e.web() && cs != nil && e.tag == "img" && e.attrs["data-svg-inline"] == "" && e.iconSrc == nil && cs.MaxWidthPct > 0 && !cs.HasHeight {
 		// A cyclic percentage maximum is zero for the min-content
 		// contribution of a replaced element (CSS Sizing 3 §5.2.1).
 		return e.Style().ContentInsets().Horizontal(), true
 	}
-	if webCompat && cs != nil && e.iconSrc == nil && cs.WidthPct > 0 && e.compressibleReplaced() {
+	if e.web() && cs != nil && e.iconSrc == nil && cs.WidthPct > 0 && e.compressibleReplaced() {
 		// A replaced element's cyclic percentage width contributes zero to
 		// its ancestor's min-content size (CSS Sizing 3 §5.2.2): a
 		// `video { width: 100% }` card shrinks in a flex row like its
@@ -5358,7 +5358,7 @@ func (e *El) MinContentOverride() (float32, bool) {
 	if w, ok := e.replacedIntrinsicWidth(); ok {
 		return w, true
 	}
-	if !webCompat || cs == nil || !e.isImg() || e.iconSrc != nil || cs.HasWidth || cs.WidthPct > 0 {
+	if !e.web() || cs == nil || !e.isImg() || e.iconSrc != nil || cs.HasWidth || cs.WidthPct > 0 {
 		return 0, false
 	}
 	if _, ok := e.naturalImageSize(); ok {
@@ -5376,7 +5376,7 @@ func (e *El) MaxContentOverride() (float32, bool) {
 	if e.node.queryContainer {
 		return e.Style().ContentInsets().Horizontal(), true
 	}
-	if webCompat && e.overflowScroll && e.scrollInner != nil {
+	if e.web() && e.overflowScroll && e.scrollInner != nil {
 		return qui.MaxContentWidth(e.scrollInner) + e.Style().ContentInsets().Horizontal(), true
 	}
 	return e.replacedIntrinsicWidth()
@@ -5384,7 +5384,7 @@ func (e *El) MaxContentOverride() (float32, bool) {
 
 func (e *El) replacedIntrinsicWidth() (float32, bool) {
 	cs := e.lastCS
-	if !webCompat || cs == nil || !e.isImg() || e.iconSrc != nil || cs.WidthPct > 0 {
+	if !e.web() || cs == nil || !e.isImg() || e.iconSrc != nil || cs.WidthPct > 0 {
 		return 0, false
 	}
 	if _, ok := e.naturalImageSize(); ok {
@@ -6010,7 +6010,7 @@ func (e *El) Layout(rect qui.Rect) {
 		e.updateScrollContentAt(rect.W-ins.Horizontal(), rect.H-ins.Vertical())
 	}
 	e.Box.Layout(rect)
-	if webCompat && e.markerWidget() != nil && e.liMarker != nil {
+	if e.web() && e.markerWidget() != nil && e.liMarker != nil {
 		ins := e.Style().ContentInsets()
 		sz := qui.MeasureChild(e.liMarker, qui.Size{W: rect.W - ins.Horizontal()})
 		e.liMarker.Layout(qui.Rect{X: rect.X + ins.Left, Y: rect.Y + ins.Top, H: sz.H})
@@ -6720,7 +6720,7 @@ func (e *El) textTopBaseline(cs *ComputedStyle) float32 {
 // its line box: half the leading plus the font's ascent.
 func (e *El) textHalfLeadingAscent(cs *ComputedStyle) float32 {
 	f := fontFrom(cs)
-	if webCompat {
+	if e.web() {
 		scale := cs.LineHeight
 		if scale < 0 {
 			scale = -2
@@ -7470,7 +7470,7 @@ func (e *El) aspectSize(cs *ComputedStyle, avail, m qui.Size) qui.Size {
 // CSS 2.1: top/bottom margins do not apply to non-replaced inline elements.
 func (e *El) InlineMargin() qui.Insets {
 	m := e.Style().Margin
-	if webCompat && e.lastCS != nil && e.lastCS.Display == "inline" && !e.isImg() && !e.hasNaturalSize() {
+	if e.web() && e.lastCS != nil && e.lastCS.Display == "inline" && !e.isImg() && !e.hasNaturalSize() {
 		m.Top, m.Bottom = 0, 0
 	}
 	return m

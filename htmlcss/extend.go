@@ -1,6 +1,7 @@
 package htmlcss
 
 import (
+	"github.com/qizhanchan/qui/htmlcss/internal/cssprops"
 	"strings"
 	"sync"
 
@@ -385,13 +386,15 @@ func (e *El) adoptHostedFlex(cs *ComputedStyle) {
 // cssWideKeyword reports the CSS-wide keyword a value is, or "".
 func cssWideKeyword(v string) string {
 	switch kw := strings.ToLower(strings.TrimSpace(v)); kw {
-	case "inherit", "initial", "unset", "revert":
+	case "inherit", "initial", "unset", "revert", "revert-layer", "revert-rule":
 		return kw
 	}
 	return ""
 }
 
-// inheritedBuiltins are the built-in properties that inherit by default.
+// inheritedBuiltins are the inherited properties interpret copies from
+// the parent's computed style when they are absent (an engine fact, not
+// metadata: cssprops.Inherited is the property table).
 var inheritedBuiltins = map[string]bool{
 	"color": true, "font-size": true, "font-weight": true, "font-style": true,
 	"font-family": true, "line-height": true, "text-align": true,
@@ -401,6 +404,16 @@ var inheritedBuiltins = map[string]bool{
 	"cursor": true, "list-style-type": true, "accent-color": true,
 	"direction": true, "user-select": true,
 	"font-variant-ligatures": true, "font-feature-settings": true,
+}
+
+// initialValue is a property's initial value as declaration text: the
+// engine's own spelling where it has one (builtinInitial), else the
+// spec's (cssprops.InitialValue).
+func initialValue(prop string) (string, bool) {
+	if v, ok := builtinInitial[prop]; ok {
+		return v, true
+	}
+	return cssprops.InitialValue(prop)
 }
 
 // builtinInitial is the initial value of the built-in properties whose
@@ -449,9 +462,12 @@ func resolveCSSWideKeywords(m map[string]string, parent *ComputedStyle) {
 			}
 			continue
 		}
-		if kw == "unset" || kw == "revert" {
+		if kw == "unset" || kw == "revert" || kw == "revert-layer" || kw == "revert-rule" {
+			// The cascade already rolled the revert keywords back; one that
+			// reached here reverted past every origin, which is unset
+			// (css-cascade-5 §7.3.3).
 			kw = "initial"
-			if inheritedBuiltins[prop] {
+			if inheritedBuiltins[prop] || cssprops.Inherited(prop) {
 				kw = "inherit"
 			}
 		}
@@ -468,18 +484,46 @@ func resolveCSSWideKeywords(m map[string]string, parent *ComputedStyle) {
 					m[prop] = pv
 					continue
 				}
+				// The parent may have set it through a shorthand.
+				if v, ok := parentLonghand(parent, prop); ok {
+					m[prop] = v
+					continue
+				}
+				// The parent's display came from its tag's defaults, not
+				// a declaration: inherit its computed value.
+				if prop == "display" && parent.Display != "" {
+					m[prop] = parent.Display
+					continue
+				}
 			}
-			if iv, ok := builtinInitial[prop]; ok {
+			if iv, ok := initialValue(prop); ok {
+				// The parent's (absent) value is its initial value
+				// computed for the parent: currentColor is its color.
+				if parent != nil && strings.EqualFold(iv, "currentcolor") {
+					iv = colorCSS(parent.Color)
+				}
 				m[prop] = iv
 			} else {
 				delete(m, prop)
 			}
 		case "initial":
-			if iv, ok := builtinInitial[prop]; ok {
+			if iv, ok := initialValue(prop); ok {
 				m[prop] = iv
 			} else {
 				delete(m, prop) // absent is the initial value
 			}
 		}
 	}
+}
+
+// parentLonghand reads a longhand the parent set through a shorthand.
+func parentLonghand(parent *ComputedStyle, prop string) (string, bool) {
+	for _, sh := range shorthandsOf[prop] {
+		if pv, ok := parent.raw[sh]; ok && cssWideKeyword(pv) == "" {
+			if v, ok := longhandFromShorthand(sh, pv, prop); ok {
+				return v, true
+			}
+		}
+	}
+	return "", false
 }

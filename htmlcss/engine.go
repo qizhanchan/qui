@@ -56,6 +56,9 @@ func RenderDoc(htmlSrc, cssSrc string, opts Options) RenderResult {
 	}
 	eng := newStyleEngineSize(css, viewportSize{vw, opts.ViewportHeight})
 	eng.opts = opts
+	if opts.Web {
+		eng.web = true
+	}
 	eng.sheet.FontFamilies = opts.FontFamilies
 
 	body := findTag(dom, "body")

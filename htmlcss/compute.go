@@ -17,6 +17,8 @@ import (
 // ComputedStyle is the resolved, ready-to-render style for one element.
 // It is what build.go compiles into qui.Style + a layout engine.
 type ComputedStyle struct {
+	// web is the document's web-compatibility mode (nodeWeb).
+	web bool
 	HyphensAuto bool
 	Language    string
 	Display     string // block | inline | inline-block | flex | none
@@ -430,7 +432,11 @@ type matchedDecl struct {
 	a, b, c int // specificity
 	order   int // source order
 	tier    int // 0 UA, 1 author, 2 inline; !important bumps within tier
-	layer   int // author cascade layer rank (Rule.Layer; 0 = unlayered)
+	layer   int // author cascade layer rank (Rule.Layer; 0 = unlayered; -1 presentational hints)
+	// rule identifies the declaration block for revert-rule: an author
+	// rule's index + 1, -1 the style attribute, -2 presentational hints,
+	// 0 the UA defaults.
+	rule int
 }
 
 func computeNode(n *Node, sheet *Stylesheet, parent *ComputedStyle) *ComputedStyle {
@@ -560,7 +566,7 @@ func pseudoDeclsState(n *Node, sheet *Stylesheet, which string, st selectorState
 		}
 		if best >= 0 {
 			for _, d := range rule.Declarations {
-				decls = append(decls, matchedDecl{decl: d, a: ba, b: bb, c: bc, order: order, tier: 1, layer: rule.Layer, context: ruleContext(rule)})
+				decls = append(decls, matchedDecl{decl: d, a: ba, b: bb, c: bc, order: order, tier: 1, layer: rule.Layer, context: ruleContext(rule), rule: ri + 1})
 				order++
 			}
 		}
@@ -569,18 +575,7 @@ func pseudoDeclsState(n *Node, sheet *Stylesheet, which string, st selectorState
 		return nil
 	}
 	sort.SliceStable(decls, func(i, j int) bool { return cascadeKey(decls[i]) < cascadeKey(decls[j]) })
-	// Fold like mergedDecls: a later shorthand evicts earlier longhands.
-	merged := map[string]string{}
-	for _, m := range decls {
-		if std, ok := legacyNameAliases[m.decl.Property]; ok {
-			m.decl.Property = std
-		}
-		for _, lh := range shorthandLonghands[m.decl.Property] {
-			delete(merged, lh)
-		}
-		merged[m.decl.Property] = m.decl.Value
-	}
-	return merged
+	return foldCascade(decls, false)
 }
 
 func pseudoStyle(n *Node, sheet *Stylesheet, which string, parent *ComputedStyle) (*ComputedStyle, string) {
@@ -830,7 +825,7 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 			decl: Declaration{Property: "display", Value: "none"}, tier: 0,
 		})
 	}
-	for _, d := range uaDeclarations(uaTag) {
+	for _, d := range uaDeclarations(uaTag, nodeWeb(n)) {
 		// The UA sheet keys off the tag alone, but a bare <a> with no href is
 		// not a link: the link color, underline and `cursor: pointer` are
 		// `:link` rules (HTML §15.3.4), so an anchor placeholder drops them.
@@ -853,8 +848,11 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 		decls = append(decls, matchedDecl{decl: Declaration{Property: "display", Value: "none"}, tier: 0})
 	}
 	// Presentational hints (legacy HTML attributes) follow the UA sheet.
+	// They are author-origin declarations with specificity 0 in a layer
+	// below every other (css-cascade-5 §6.4 "presentational hints",
+	// HTML §15.1), so author rules beat them and `revert` rolls past them.
 	for _, d := range presentationalHints(n) {
-		decls = append(decls, matchedDecl{decl: d, tier: 0})
+		decls = append(decls, matchedDecl{decl: d, tier: 1, layer: -1, rule: -2})
 	}
 
 	// Tier 1: author rules that match (only the candidates for n can).
@@ -911,7 +909,7 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 	// Tier 2: inline style attribute (highest).
 	if inline, ok := n.Attr("style"); ok {
 		for _, d := range parsePropertyDeclarationsIn(inline, nodeViewport(n)) {
-			decls = append(decls, matchedDecl{decl: d, tier: 2, context: shadowDepth(shadowScope(n))})
+			decls = append(decls, matchedDecl{decl: d, tier: 2, context: shadowDepth(shadowScope(n)), rule: -1})
 		}
 	}
 
@@ -937,20 +935,7 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 			direction = d.decl.Value
 		}
 	}
-	merged := map[string]string{}
-	for _, m := range decls {
-		// A legacy alias is the same property under another name
-		// (css-cascade-5 §2.1 legacy name aliases): fold it under the
-		// standard name so the later declaration wins whichever it uses.
-		if std, ok := legacyNameAliases[m.decl.Property]; ok {
-			m.decl.Property = std
-		}
-		for _, lh := range shorthandLonghands[m.decl.Property] {
-			delete(merged, lh)
-		}
-		merged[m.decl.Property] = m.decl.Value
-		mergeLogicalBox(merged, m.decl, direction == "rtl")
-	}
+	merged := foldCascade(decls, direction == "rtl")
 	for name, def := range sheet.Properties {
 		v, own := merged[name]
 		if !own && len(parents) > 0 && parents[0] != nil {
@@ -1008,6 +993,8 @@ func cascadeKey(m matchedDecl) int {
 	layer := 1023
 	if m.layer > 0 && m.layer < 1023 {
 		layer = m.layer
+	} else if m.layer < 0 {
+		layer = 0 // presentational hints: below every layer
 	}
 	if m.decl.Important {
 		layer = 1023 - layer
@@ -1019,6 +1006,7 @@ func cascadeKey(m matchedDecl) int {
 // interpret turns the merged declaration map into a ComputedStyle,
 // inheriting text/font properties from parent.
 func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...map[string]string) *ComputedStyle {
+	web := nodeWeb(n)
 	rootFS := float32(16)
 	if parent != nil && parent.RootFontSize > 0 {
 		rootFS = parent.RootFontSize
@@ -1041,7 +1029,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	if v, ok := m["font-size"]; ok && strings.Contains(v, "rem") {
 		m["font-size"] = resolveRemUnits(v, rootFS)
 	}
-	cs := &ComputedStyle{raw: m, customProps: customProps, customPropsID: customPropsID, Direction: "ltr"}
+	cs := &ComputedStyle{raw: m, customProps: customProps, customPropsID: customPropsID, Direction: "ltr", web: web}
 	if parent != nil && parent.Direction != "" {
 		cs.Direction = parent.Direction
 	}
@@ -1129,7 +1117,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	// --- display ---
 	cs.Display = strings.ToLower(strings.TrimSpace(m["display"]))
 	if cs.Display == "" {
-		cs.Display = defaultDisplay(n.Tag)
+		cs.Display = defaultDisplay(n.Tag, web)
 		// <li> is display: list-item in the UA sheet; the rest of the
 		// engine lays it out as the block it is, ListItem adds the marker.
 		cs.ListItem = n.Tag == "li"
@@ -1234,7 +1222,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		}
 	}
 	if cs.FontSizeKeyword > 0 {
-		cs.FontSize = fontSizeForKeyword(cs.FontSizeKeyword, webCompat && cs.FontMonoOnly)
+		cs.FontSize = fontSizeForKeyword(cs.FontSizeKeyword, web && cs.FontMonoOnly)
 	}
 	if parent == nil && n.Tag == "html" {
 		// The root's own font size (its rem is the initial 16px) is
@@ -1763,7 +1751,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 			cs.FlexShrink, cs.HasFlexShrink = s, true
 		}
 	}
-	cs.FlexBasisAuto = webCompat // CSS initial flex-basis is auto, even with flex-grow.
+	cs.FlexBasisAuto = web // CSS initial flex-basis is auto, even with flex-grow.
 	if v, ok := m["flex-basis"]; ok {
 		if s := strings.ToLower(strings.TrimSpace(v)); s == "auto" || s == "content" {
 			cs.FlexBasisAuto = true
@@ -1782,7 +1770,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		}
 	}
 
-	if webCompat {
+	if web {
 		resolveHeightDefiniteness(n, cs, parent)
 	}
 	return cs
@@ -2034,7 +2022,7 @@ func firstField(v string) string {
 }
 
 func parseBorder(m map[string]string, cs *ComputedStyle, fs float32) {
-	if webCompat {
+	if cs.web {
 		parseWebBorder(m, cs, fs)
 		return
 	}
