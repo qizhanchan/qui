@@ -1,0 +1,336 @@
+# RFC 0006：按规范完整重建 htmlcss 的 CSS 引擎（以 Blink 为结构参照）
+
+状态：草案（2026-11-21），待评审
+关联：RFC 0005（页面线程）、`htmlcss/COVERAGE.md`（已过时，见 §6 P0）、审计材料 `docs/audit/`
+
+## 1. 问题
+
+过去一年 htmlcss 的 CSS 能力是按站点问题逐个补出来的：某个站点错了，就找到最近的分支加一条特例。这样修得很快，但每次只能修掉一个症状，同一类的问题还会以别的形式出现。仅本周就有几个例子：
+
+- stripe 首页因为一条 `html:has(.hds-navigation-menu__overlay)` 规则，每次 class 切换都重算全文档。前进或后退时会偶发超时。
+- `max-height:0` 被当成“未设置”，只好加了 `zeroMax = 1/1024` 这个哨兵（2ccbe8b）。同一个根因还让 `max-width:calc(100% - 2rem)` 塌成约 0 宽，而这个问题至今没修。
+- flex 中百分比 width 能否成为 basis，靠 `autoBasis` 条件补丁来决定（7651e8b）。
+
+这些不是彼此独立的 bug，背后是几处共同的结构缺陷。为了把它们一次说清，我们做了一轮系统审计：
+
+- **范围**：6 个模块，以固定版本的规范原文为准，以 Chromium/Blink 源码为实现参照。
+- **审计方**：Codex CLI（gpt-6.1-sol，high）和 Claude Opus 各做一遍，互不参考。
+- **合并**：再由 Opus 合并、裁决分歧，并打开代码复核关键结论。
+
+本 RFC 汇总审计结论，并给出一个跨模块的重建顺序。目标是：每个模块都按规范完整实现，用 WPT 和 Chrome golden 验收，不再按站点打补丁。
+
+## 2. 审计方法与材料
+
+| 材料 | 位置 | 版本 |
+|---|---|---|
+| CSSWG 规范（Bikeshed 源） | `/opt/cpp_work/specs/csswg-drafts/<module>/Overview.bs` | 804b7b0，2026-11-20 |
+| WHATWG HTML（渲染章节、表单状态等） | `/opt/cpp_work/specs/whatwg-html/source` | 0e292f4 |
+| Chromium / Blink 源码 | `/opt/cpp_work/chromium/src` | 24c111ff，2026-11-18 |
+| WPT | `…/third_party/blink/web_tests/external/wpt/css`（随 Chromium） | 同上 |
+
+- **简报**（`docs/audit/briefs/`）：`00-common.md` 规定通用规则、引用格式和许可证要求，01–06 是各模块的范围与问题清单，`merge.md` 规定合并口径。
+- **两份独立报告**：
+  - `docs/audit/reports/`：Codex 的报告，用 `docs/audit/run.sh` 在只读沙箱中并行跑。
+  - `docs/audit/reports-claude/`：Opus 的报告。
+- **合并报告**：`docs/audit/merged/01..06-*.md`，**以这一份为准**。每行都标注来源（A、B 或 A+B），以及核实状态：双方一致、已复核确认、部分成立或已复核否定。第 7 节列出被否定或降级的结论，后续不要再报。
+- **复核情况**：
+  - 合并阶段打开了 qui 和 q-browser 的代码，逐项裁决了约 110 处分歧。
+  - 合并后我又对照代码抽查了下面 7 条高风险，全部成立：
+    - `restyleWalk` 在样式未变时仍递归全部子元素；
+    - 单元格的 `vertical-align` 没有消费方；
+    - `max-width:calc(100% - 2rem)` 先算出 −32px，再被改写成 1/1024px；
+    - 没有 `place-*` 简写；
+    - padding 百分比在级联期丢失；
+    - `font` 简写里的 rem 按 16px 计算；
+    - `revert` 按 `unset` 处理。
+
+### 2.1 许可证边界
+
+qui 是 MIT 许可，Blink 源码混有两种许可：
+
+- **LGPL**（WebKit 遗留）：例如 `style_engine.cc`、`selector_checker.cc`、`style_resolver.cc`、`css_selector.cc`、`length.h`、`layout_object.cc`。
+- **BSD**：例如 `resolver/style_cascade.cc`、`cascade_priority.h`、`parser/*`、`invalidation/*`、LayoutNG 的 `*_layout_algorithm.cc`、`constraint_space.h`、`css_properties.json5`。
+
+规则如下：
+
+1. 只借鉴 **设计和行为**：数据结构的划分、阶段顺序、判定条件。
+2. **不逐行翻译 LGPL 文件**。
+3. 对 BSD 文件也按规范重写，不做机械移植。
+4. 合并报告里每条 Blink 引用都标了许可证，实现 PR 引用时沿用同一标注。
+5. 属性名、继承标志、初始值这类事实数据来自规范，可以照录。
+
+## 3. 审计结论
+
+### 3.1 各模块头号风险
+
+| 模块 | 合并报告 | 头号风险（均已核实） |
+|---|---|---|
+| 01 语法、层叠、计算值 | `merged/01-cascade-values.md` | 整条流水线都是字符串，最后写的声明直接胜出；有效性检查、简写展开和 var() 替换都在级联 **之后**。无效声明因此会覆盖之前的有效值；`all` 缺失；`revert` 当作 `unset`；`place-*` 缺失 |
+| 02 选择器与样式失效 | `merged/02-selectors-invalidation.md` | 失效以子树为单位、不截断；只要有一条 `:has` 就大面积重算，`html:has(.x) .y` 等于全文档重算。另有可证的漏失效：`*-of-type`、`:is(.a ~ .b)`，以及未提交 `:has` 实验里的 5 条路径。hover/focus 用预计算变体，不按真实状态匹配。解析器把看不懂的写法当“永不匹配”，而不是让整条规则无效 |
+| 03 块级与行内布局 | `merged/03-block-inline-layout.md` | 百分比在级联期按基准 0 解析：padding%、`calc(%)`、负 inset 全错。abs 定位方程不完整，`inset:0;margin:auto` 不居中。折叠成 span 的行内元素丢失 `position`。表格单元格的 `vertical-align` 没人消费。absolute 把 `inline-flex` 改成了 `block` |
+| 04 flex 与 grid | `merged/04-flex-grid.md` | 0 兼作“未设置”，所以有 `0.001` 哨兵和 `NoShrink` 旁路。对齐值在解析期降级，没有 `place-*`、`safe`/`unsafe`。flex 有多条修补路径，不是一个 line solver。grid 没有 placement 和 track 的中间表示，subgrid 缺失 |
+| 05 字体、文本、绘制、动画 | `merged/05-fonts-text-paint.md` | 无效声明不在解析期丢弃。只用 font-family 列表里的第一个字体。一个 family 只保留一个 unicode-range 分片。background 简写只从第一层取颜色。transform 动画对矩阵逐元素插值，`rotate(360deg)` 不转圈 |
+| 06 CSSOM | `merged/06-cssom.md` | 样式表修改要经过 microtask 和 PostJob 才生效，同一段同步代码里读到的样式和几何都是旧值。getComputedStyle 靠 38 项白名单兜底，每读一个属性都重跑祖先链。一个 `rectOf()` 承担五种几何。`CSS.supports` 恒为 false。分离文档被登记在 live 引擎上 |
+
+### 3.2 共同的结构根因
+
+六份报告各自列出了“结构性问题”，归并后是下面七条。它们说明了为什么点修不收敛：每条都会在多个模块里不断产生新的同类 bug。
+
+| # | 根因 | 涉及模块 | Blink 的做法（许可证） |
+|---|---|---|---|
+| R1 | **没有 tokenizer，值是字符串。** 声明是 `map[string]string`，单位改写、var 替换、简写拆分都是文本操作 | 01 05 06 | `css_tokenizer.cc` 产出 token 流，`CSSParserTokenRange` 上递归下降（BSD） |
+| R2 | **校验和展开在级联之后。** 无效声明进入级联；简写含 var() 时靠“驱逐表”补救 | 01 05 06 04 | `CSSPropertyParser` 在解析期原子校验并展开简写，含 var() 的简写生成 pending-substitution（BSD） |
+| R3 | **级联只保留单个胜者，且属性元数据分散在四五张手写表里。** 无法实现 revert/revert-layer；新增一个属性要改多处 | 01 05 06 | `CascadeMap` 为每个长写保留优先级链，`CascadePriority` 做位编码（BSD）；`css_properties.json5` 是唯一的元数据源（BSD） |
+| R4 | **计算值没有类型，用 0 表示“未设置”。** `zeroMax`、`explicitZeroWidth`、`0.001` 都是哨兵；百分比在级联期就以 0 为基准解析 | 01 03 04 05 | 带类型的 `Length`（fixed/percent/calc/auto/none…）。设计参考 `length.h`（LGPL，只借鉴）；转换在 `StyleBuilderConverter`（BSD） |
+| R5 | **布局协议只有 `Measure(Size)→Size`。** 没有约束空间，也不返回结果：基线和 margin strut 靠重测，definite 判定在样式期，表格被压平成 Grid | 03 04 | `ConstraintSpace` 输入、不可变的 `LayoutResult` 和片段输出，各格式化上下文有独立算法（LayoutNG，BSD） |
+| R6 | **失效模型是“子树加特例”。** 没有 invalidation set，重算不截断，`:has` 失效没有方向；状态靠预计算变体，不是 DOM 上的状态位 | 02 06 | `RuleInvalidationData` → `PendingInvalidations` → `StyleInvalidator`（BSD）；`:has` 用 flags 加参数特征；状态变化走 `PseudoStateChanged` |
+| R7 | **CSSOM 是字符串 shim，没有生命周期屏障。** 规则是字符串数组；读取不触发 style/layout clean；几何只有一个原语 | 06 | wrapper 与级联共享同一份规则对象；`UpdateStyleAndLayoutForNode` 做读取屏障；LayoutBox 上分别提供各种几何 |
+
+另外两条是工程层面的问题：
+
+- **`webCompat` 是进程级开关**（01 §4.9）。同一个引擎有两套 CSS 语义，和 RFC 0005 的“每页一条线程”冲突。
+- **观测面不足**：golden 只比较带 id 元素的 border box，看不到行内片段、单元格内容、基线、滚动范围和绘制顺序。所以 131 个 golden 全绿时，仍有大量与 Chrome 不同的地方。
+
+### 3.3 被否定的结论
+
+两份报告都有误判，合并时纠正了。例如：
+
+- B 说“blockify 完整”“box-sizing 完整”“var 循环完整”“htmlcss 跳过 @font-face”，都不成立。
+- A 说“named/hex 颜色有缺陷”“margin% 在流内重算”，也不成立。
+- WPT 计数两边都有错，已按统一口径重数。
+
+这些都列在各合并报告的第 7 节。COVERAGE.md 里有一批已实现的特性仍标为“未做”，比如 float、aspect-ratio、ch/ex、lab/oklch、color-mix、inset shadow，这些将在 P0 校正。
+
+## 4. 目标架构
+
+按 Blink 的阶段划分，htmlcss 的样式与布局流水线要改成下面这样。每一层只消费上一层的类型化输出。
+
+```
+样式表文本
+  └─ css-syntax tokenizer ─→ 规则树（含嵌套、@layer/@scope/@container/@media 条件）
+        └─ 属性解析器（按属性元数据表校验；简写原子展开；var() → pending 值）
+              └─ RuleSet（选择器 AST + 匹配元数据 + 失效特征，由同一个 visitor 产出）
+DOM 变更 / 状态位变化 / 视口变化
+  └─ PendingInvalidations ─→ StyleInvalidator（只给命中的元素打 dirty）
+        └─ StyleRecalc：CascadeMap（每个长写一条优先级链）
+              → 分阶段计算（writing-mode/direction → font → line-height → 其余）
+              → 带类型的 ComputedStyle（Length/Color/AlignValue…，不再有哨兵）
+              → 继承属性未变时截断，不进入子树
+        └─ Layout：ConstraintSpace → 各格式化上下文算法 → LayoutResult（片段、基线、strut、溢出）
+              block/inline(InlineItems) / flex(line solver) / grid(placement + track sizing + subgrid) / table / OOF
+        └─ Paint：按 Appendix E 分阶段；背景和边框统一 painter；装饰向量
+CSSOM：wrapper 共享规则对象；所有读取先经过 style-clean / layout-clean 屏障；resolved-value 层按属性表序列化
+```
+
+几条硬性约定：
+
+1. **属性元数据表是唯一事实来源。** 对每个属性记录：名称、别名、长写、是否继承、初始值、是否受 `all` 影响、值语法和校验器、计算值类型、是否依赖布局（用于 resolved value）、动画类型。`initial`/`unset`/`all`、`@supports`、`CSS.supports`、getComputedStyle、插值都从这张表读。
+2. **无效即丢弃。** 声明、选择器和 at-rule 的有效性在解析期判定，规则不会带着“看不懂的部分”进入级联。
+3. **百分比只在布局期解析。** 计算值里保留 percent 和 calc，基准由 ConstraintSpace 给出。
+4. **失效范围由数据决定。** 新特性只要在特征提取处登记，就不再出现“页面上有 X 就全量重算”这类全局开关。
+5. **同一套状态语义。** cascade、`matches()`/`querySelectorAll`、getComputedStyle 共用元素状态位和同一个匹配上下文。
+6. **`webCompat` 改成按文档区分。** 跟随 quirks 模式和页面线程走，不再是进程全局。
+
+`widgets` 和 `qui.Style` 仍是渲染原语层。htmlcss 负责把 LayoutResult 映射成 widget 位置。这一步也让 RFC 0005 的页面线程只依赖 htmlcss 的数据结构，不依赖 widget 的全局状态。
+
+## 5. 考虑过、没有采用的方案
+
+- **继续按站点点修。** 本次审计说明，同一根因会以不同症状反复出现。例如“0 表示未设置”已经导致 `zeroMax`、`zeroHeight`、`explicitZeroWidth`、`0.001` 四个补丁，而且补丁之间彼此不一致。
+- **嵌入 Blink 或 Servo 的样式系统。** 这要引入 C++ 或 Rust 运行时，与 qui “纯 Go、无 cgo 根包”的方向冲突；LGPL 部分的许可证也有问题。
+- **逐文件移植 Blink。** 许可证不允许（§2.1）。而且 Blink 的实现深度绑定它的 DOM、GC 和 LayoutObject，移植出来的形状并不适合 qui。
+- **一次性重写后再切换。** 风险太高。下面的顺序是每一步都可以单独合入，并有 golden 和 WPT 守住不回退。
+
+## 6. 推进顺序与验收
+
+六份合并报告各有一份按模块的重做顺序。下面把它们按依赖关系合成一条主线，并标出哪些步骤可以并行。括号里是对应合并报告的步号，例如 01-4 表示 `merged/01` 第 6 节的第 4 步。
+
+**通用验收**（每一步都要满足）：
+
+- 131 对布局 golden 和计算样式 golden 不回退；
+- allowlist 只能缩短，不能增加；
+- 1px 容差不放宽；
+- WPT 的原始测试、移植后的几何检查和 golden 分开计数，入库可复现；
+- 每个 PR 写明关闭了哪些差距表编号。
+
+### P0 测试基础设施（所有后续步骤的前提）
+
+内容：
+
+- **htmlcss 的 WPT 适配器**：check-layout 适配器（03-0、04-0），先跑 255 个 check-layout 文件，再跑 flexbox/grid/align 各目录；计算样式 golden 的序列化器转为生产代码（05-0）。
+- **q-browser 的 testharness runner**（06-0）：先跑通 `cssom/escape.html`，输出每个子测试的结果。
+- **增量与全量 Restyle 的不变式 harness**（02-0）：对随机 mutation，增量结果必须与全量结果一致；同时记录 `restyled/op` 等三类计数。
+- **扩展 golden 的观测面**（03-0）：Range 片段、滚动范围、基线、hit-test 点、Chromium commit。
+- **新增 Chrome 录制的 fixture**：`keywords`、`units`、`invalid`、`layers`、`vars`、`percent`（01-0）。
+- 按审计结果 **校正 COVERAGE.md**。
+
+验收：
+
+- 各目录的基线通过数入库；
+- 不变式 harness 能复现 02 的 H01、H03①–④，先确认这些用例在当前代码上失败；
+- 现有差异全部进入 allowlist，每条都标注差距编号。
+
+### P1 现架构内的确定性小修（与 P0 后半并行）
+
+这一步只做局部、可单独验证的 S 级问题（01-1、02-1、03-1、05-1、06-1，以及 04-2 的 grid 快速项），例如：
+
+- 结构伪类枚举补全，sibling 检测递归进入逻辑参数；
+- `:scope`、`:root`；
+- blockify 改用 `blockify()`；
+- 单元格 `vertical-align`；
+- `rgb()` 严格化，`font-size:0`；
+- background 颜色从最后一层取；
+- `CSS.supports` 与 `@supports` 共用同一个判定；
+- `CSS.escape`；
+- `env()` 以 0 加 fallback 起步；
+- important 时层序反转。
+
+**未提交的 `:has` 窄化实验（`hasNarrow`）不合入。** 02 审计证实它有 5 条漏失效路径，正式方案见 P5。它的测试 `TestHasChildListChangeWidensOnlyForItsArgument` 改写后放进不变式 harness。
+
+验收：对应的 allowlist 条目被删除，每项至少有一条 Chrome 反例 fixture。
+
+### P2 语法层：tokenizer、属性元数据表、解析期校验（R1 R2 R3 的前一半）
+
+内容：
+
+1. css-syntax-3 tokenizer 和 consume-* 算法，保留嵌套规则树：`&` 按 `:is()` 语义，并保持声明的交错顺序（01-3）。
+2. 属性元数据表（01-2）：替换 `inheritedBuiltins`、`builtinInitial`、`shorthandLonghands` 等表，加入 `all`。
+3. 解析期校验，简写原子展开，pending-substitution，删除驱逐表（01-4、05-2）。
+4. token 化的选择器解析器（02-2）：
+   - 三种失败策略：普通列表一项失败即整体失败，`:is/:where` 宽容，`:not/:has` 严格；
+   - `of S`、严格 An+B、`i`/`s` 标志、namespace；
+   - 伪元素注册表。
+5. 对齐值模型和 `place-*`（04-1）：数据模型要在这一层定下来。
+
+验收：
+
+- 以下 WPT 测试通过：
+  - css-syntax 中可移植的部分；
+  - selectors/parsing 26/26；
+  - css-color/parsing 48/48 和 css-fonts/parsing 87/87 中的 invalid 子集；
+  - css-flexbox/parsing 27/27；
+  - css-align/parsing 中可运行的部分；
+  - `variable-substitution-shorthands.html`。
+- `invalid` fixture 零差异。
+
+### P3 层叠与类型化计算值（R3 后一半、R4 的样式侧）
+
+内容：
+
+1. CascadeMap 优先级链，实现 revert、revert-layer、revert-rule；动画和过渡作为一个 origin 进入级联（01-5）。
+2. token 级的变量替换和环检测；`@property` 与 `registerProperty` 合并成一个类型化注册表（01-6）。
+3. 分阶段计算，以及带转换上下文的类型化 Length 和数学函数；删除所有正则单位改写（01-7）。
+4. 颜色计算值模型：保留 currentColor、light-dark 和颜色空间（05-3）。
+5. ComputedStyle 去掉“0 表示未设置”（01-8 的样式侧、04-4）。
+6. `webCompat` 改为按文档区分。
+
+验收：
+
+- `revert*` 33、`all-prop-*` 13、`variable-*` 通过；
+- css-values 中单位与 calc 的计算值用例建立基线；
+- lh、rlh 等相对单位全部通过；
+- 01 第 2.4 节列出的每个字段都有精确断言。
+
+### P4 布局协议与各格式化上下文（R4 布局侧、R5；可与 P5 并行）
+
+内容：
+
+1. LengthPct 在布局期解析，淘汰 `zeroMax`、`explicitZeroWidth`、`0.001`（03-2、04-4）。
+2. 引入 ConstraintSpace 和 LayoutResult：基线、静态位置、end margin strut、片段都作为输出（03 后续步骤、04-7）。
+3. margin 折叠改成 strut 流；abs 定位方程完整求解；fixed/sticky 分开处理（03）。
+4. 行内元素统一编码为 InlineItems：开闭标签、原子 inline、OOF、block-in-inline。折叠与否不再取决于事件处理器或 opacity 这类和布局无关的属性（03）。
+5. flex 统一成一个 line solver；wrap、reverse 和溢出对齐（04-5、04-6）。
+6. 重建 grid placement，重建 track sizing，再做 subgrid（04-3、04-8、04-9）。
+7. 独立的 table/section/row 算法和 TableBorders（03）。
+8. 块级对齐和长尾特性（04-10）。
+
+验收：
+
+- css-grid/placement 41/41，implicit-grids 9/9；
+- css-flexbox/alignment 39/39，flexbox/abspos 70/70；
+- grid 的 layout-algorithm、grid-definition、grid-items 中 check-layout 部分全过；
+- subgrid 18/18；
+- 03 的 percent fixture 零差异；
+- check-layout 255 个文件的通过数逐步上升；
+- 每一步的验收数字见各合并报告。
+
+### P5 失效与匹配（R6；可与 P4 并行，依赖 P2 的选择器 AST）
+
+内容：
+
+1. DOM 状态位和统一的匹配上下文：不再反写 `checked`；拆分 `:focus` 与 `:focus-within`（02-3）。
+2. invalidation sets 加重算截断：继承属性未变时不进入子树；去掉“全局有无 `:has`”的分流（02-4）。
+3. 正式的 `:has` 失效：匹配期写 flags，flags 与参数特征同时命中才向上查找；删除 `hasScope`/`hasNarrow`（02-5）。
+4. 交互状态改为按真实状态匹配；保留主体 `:hover` 的预计算，作为可回落的优化（02-6）。
+5. 匹配性能：祖先 bloom、剪枝、Nth 缓存、`:has` 遍历上界（02-7）。
+6. Shadow tree context、规则级增量失效（02-8、06-7）。
+
+验收：
+
+- 02 §4 表中每一行的 `restyled/op` 达到 Blink 列的量级；
+- `selectors/invalidation` 的 72 个 has 测试移植后通过；
+- `has-complexity.html` 原规模（25,000 节点）不超时；
+- 随机 mutation fuzz 与全量结果零差异；
+- stripe 首页 class 切换不再全文档重算。
+
+### P6 CSSOM（R7；几何层只依赖 P0，可以提前）
+
+内容：
+
+1. 几何查询层：未变换的 border/padding/client 盒、逐片段矩形、scroll offset、offsetParent（06-2）。
+2. 同步读取屏障：样式表修改直接变成引擎 dirty，所有读取 API 先保证 style-clean 和 layout-clean（06-3）。
+3. resolved-value 层，按属性表覆盖全部 longhand，加缓存（06-4，依赖 P2 的元数据表）。
+4. 正式的 declaration block，以及 rule tree 和 wrapper（06-5、06-6）。
+5. 生命周期对象（MQL、ResizeObserver、IntersectionObserver），分离文档，按上下文选择的 fragment parser（06-8、06-9）。
+
+验收：
+
+- 06 各步列出的 cssom 和 cssom-view WPT 通过；
+- CSS-in-JS 模式下连续 1000 次 insertRule 期间，全量 `SetCSS` 次数为 0。
+
+### P7 字体、绘制、动画（05-4 到 05-9，依赖 P3）
+
+内容：
+
+- 变换与按类型插值；
+- 完整的 FontDescription；按作者族列表逐字回退；文档级字体集和 unicode-range 分片；
+- 背景层模型与边框 painter；
+- 文本装饰向量和 line-clamp；
+- 绘制分组；
+- UA 样式表改写成 CSS。
+
+验收以 05 第 6 节为准。
+
+### 依赖与并行
+
+```
+P0 ──┬─ P1
+     ├─ P2 ── P3 ──┬─ P4（布局）
+     │             ├─ P7（字体/绘制/动画）
+     │             └─ P6.3–P6.4（resolved value / 声明块）
+     ├─ P2 ─────────── P5（失效与匹配）
+     └─ P6.1–P6.2（几何层、读取屏障）
+```
+
+P0、P2、P3 是串行的主干。主干完成后，P4、P5、P6、P7 互不改动同一批文件，可以分给不同会话并行推进。
+
+## 7. 风险
+
+| 风险 | 缓解 |
+|---|---|
+| 主干（P2、P3）改动面大，与站点修复冲突 | 主干期间站点问题只允许走 P1 式的小修，而且必须对应差距表中的编号；不再新增哨兵或全局开关 |
+| 类型化计算值迁移牵动 `qui.Style` 和 widgets | 先在 htmlcss 内部引入类型，到映射成 widget 时再降级；`qui.Style` 最后再改 |
+| 性能退化（tokenizer、优先级链、ConstraintSpace 的分配） | 每步跑 q-browser 核心站点的 perfbench 和 `restyled/op` 计数；对象池化；对 CascadeMap 做小数组优化 |
+| WPT 在 htmlcss 里无法原样运行 | 适配器分三档：testharness（q-browser）、check-layout（htmlcss）、移植为 golden。三档分开计数，不混在一起 |
+| 审计结论本身有误 | 合并报告标注了核实状态。“据 A”“据 B”的行号在实现前要重开核对；遇到被否定的结论，查第 7 节 |
+| LGPL 污染 | 实现 PR 只引用规范章节和 BSD 文件；需要参考 LGPL 文件时，只在 PR 描述里写行为结论，不贴代码 |
+
+## 8. 待定问题
+
+1. **`qui.Style` 是否直接采用类型化 Length**，还是由 htmlcss 在映射时把它降级成 px？这影响 `reactive/html` 之外直接使用 widgets 的应用。
+2. **表格是否完全脱离 GridLayout**：03 建议用独立算法，但这需要在 `widgets` 里新增 table 容器，或把表格布局放进 htmlcss 自己的 LayoutResult 层。
+3. **InlineItems 与“每个元素一个 widget”的关系**：Blink 的绘制和命中基于 FragmentItem。htmlcss 若保留 widget-per-element，需要说明行内片段如何参与选区和命中。
+4. **本地补齐 Houdini 规范**（css-properties-values-api、css-typed-om）：01-6 和 06-10 都需要。补齐前，相关步骤只做记录。
+
+## 9. 实施记录
+
+（待开始）
