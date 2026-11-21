@@ -242,6 +242,9 @@ func (e *El) ComputedStyleForState(hover, focus *El) *ComputedStyle {
 		for p := hover; p != nil; p = p.inheritParent() {
 			st.hoverNodes = append(st.hoverNodes, p.node)
 		}
+		if focus != nil {
+			st.focusedNodes = append(st.focusedNodes, focus.node)
+		}
 		for p := focus; p != nil; p = p.inheritParent() {
 			st.focusNodes = append(st.focusNodes, p.node)
 		}
@@ -251,6 +254,9 @@ func (e *El) ComputedStyleForState(hover, focus *El) *ComputedStyle {
 			}
 			if p.focusWithin() {
 				st.focusNodes = append(st.focusNodes, p.node)
+			}
+			if p.Focused() {
+				st.focusedNodes = append(st.focusedNodes, p.node)
 			}
 			if p.Pressed() {
 				st.activeNodes = append(st.activeNodes, p.node)
@@ -263,7 +269,8 @@ func (e *El) ComputedStyleForState(hover, focus *El) *ComputedStyle {
 			addState(trigger.el)
 		}
 		st.hover = nodeIn(st.hoverNodes, el.node)
-		st.focus = nodeIn(st.focusNodes, el.node)
+		st.focus = nodeIn(st.focusedNodes, el.node)
+		st.focusWithin = nodeIn(st.focusNodes, el.node)
 		st.active = nodeIn(st.activeNodes, el.node)
 		st.focusVisible = el.FocusVisibleNow()
 		return interpret(el.node, mergedDeclsRest(el.node, el.engine.sheet, st, nil, false, parent), parent, el.engine.sheet.FontFamilies)

@@ -37,13 +37,14 @@ func TestInputSwitchRendersSwitch(t *testing.T) {
 		t.Errorf("plain checkbox backing = %T, want *widgets.CheckBox", cb.backing)
 	}
 
-	// Programmatic SetChecked syncs the widget + the `checked` attribute.
+	// Programmatic SetChecked syncs the widget and the checkedness; the
+	// `checked` attribute is the default and stays (HTML dirty checkedness).
 	el.SetChecked(false)
-	if sw.On {
+	if sw.On || el.Checked() {
 		t.Error("SetChecked(false) should turn the switch off")
 	}
-	if _, has := el.attrs["checked"]; has {
-		t.Error("checked attribute should clear with the switch")
+	if _, has := el.attrs["checked"]; !has {
+		t.Error("the checked attribute must not follow the checkedness")
 	}
 	if name, _, ok := el.controlNameValue(); ok {
 		t.Errorf("off switch serialized as %q, want omitted", name)

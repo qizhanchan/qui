@@ -232,10 +232,9 @@ func TestAncestorActiveReveal(t *testing.T) {
 	}
 }
 
-// `.row:focus .del` must NOT be linked when the sheet only carries the
-// element's own :focus (`.del:focus`) — and, conversely, focusing the
-// DESCENDANT counts as focus-within the row (the subject's focus propagates
-// to ancestor compounds), matching the :focus-within normalization.
+// Focusing a DESCENDANT counts as focus-within the row (the subject's
+// focus propagates to ancestor compounds) but not as :focus on it: focus
+// rests on .del, not on .row (selectors-4 §the-focus-pseudo, 02-M05).
 func TestAncestorFocusSubjectPropagation(t *testing.T) {
 	root := Render(
 		`<body><div class="row">`+
@@ -243,20 +242,22 @@ func TestAncestorFocusSubjectPropagation(t *testing.T) {
 			`</div></body>`,
 		`.row { width: 200px; height: 40px; }
 		 .del { width: 40px; height: 20px; color: #000000; }
-		 .row:focus .del { color: #ff0000; }`,
+		 .row:focus-within .del { color: #ff0000; }
+		 .row:focus .del { background: #0000ff; }`,
 		Options{},
 	)
 	delEl := findElByClassInTree(root, "del")
 	if delEl == nil {
 		t.Fatal("missing del")
 	}
-	// The subject's own Focus variant carries the rule (focus on .del ⇒
-	// focus-within .row), so focusing .del recolors it too.
 	if delEl.lastCS == nil || delEl.lastCS.Focus == nil {
 		t.Fatal("del has no Focus variant")
 	}
 	if got, want := delEl.lastCS.Focus.Color, (qui.Color{R: 1, A: 1}); got != want {
 		t.Errorf("del Focus variant color = %+v, want red (subject focus counts as focus-within .row)", got)
+	}
+	if delEl.lastCS.Focus.HasBackground {
+		t.Error(".row:focus .del applied while only .del has focus")
 	}
 }
 

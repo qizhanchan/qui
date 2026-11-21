@@ -169,6 +169,9 @@ func (eng *StyleEngine) radioGroup(name string, member *El) *widgets.RadioGroup 
 				// Sync the checked flag + `checked` attribute and relink
 				// :checked (scoped restyle) for every member; the selected
 				// one gains it, the rest lose it.
+				if changed && on {
+					m.checkedDirty = true // the member the user or a script checked
+				}
 				m.setCheckedState(on)
 				if changed && on && eng.suppressToggle == 0 && m.onToggle != nil {
 					m.onToggle(on)

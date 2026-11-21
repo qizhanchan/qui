@@ -249,6 +249,7 @@ type El struct {
 	selectItemColors   []qui.Color
 	defaultSelectedIdx int
 	checked            bool
+	checkedDirty       bool // checkedness set by the user or a script: the attribute no longer drives it
 	selectedIdx        int
 	selectedSet        bool
 	// Autocomplete state for `<input list=…>` (see datalist.go).
@@ -459,8 +460,18 @@ type stateTrigger struct {
 }
 
 // maxStateTriggers caps recorded triggers per element so the triggerMask
-// (3 bits per trigger) fits its uint32. Real selectors name one or two.
-const maxStateTriggers = 10
+// (4 bits per trigger: hover, focus-within, active, focus) fits its
+// uint32. Real selectors name one or two.
+const maxStateTriggers = 8
+
+// Trigger mask bits, per trigger i at shift i*triggerBits.
+const (
+	triggerBits        = 4
+	trigHover   uint32 = 1 << 0
+	trigWithin  uint32 = 1 << 1 // focus rests on or inside the trigger
+	trigActive  uint32 = 1 << 2
+	trigFocused uint32 = 1 << 3 // the trigger itself has focus
+)
 
 // ancestorVariant is one cached ancestor-state style: the computed variant
 // for a specific set of active triggers plus its box-decoration override
@@ -813,6 +824,9 @@ func (e *El) setAttr(k, v string) {
 		e.ensureBacking()
 		e.syncChildren()
 	}
+	if k == "type" {
+		e.checkedAttrChanged()
+	}
 	// The `disabled` attribute is state that both the backing control and the
 	// :disabled selector must see. markDirty (below) relinks :disabled;
 	// propagate to the widget here so the control also enables/disables.
@@ -821,6 +835,9 @@ func (e *El) setAttr(k, v string) {
 	}
 	if k == "placeholder" {
 		e.applyPlaceholder(v)
+	}
+	if k == "checked" {
+		e.checkedAttrChanged()
 	}
 	if k == "style" && e.engine != nil {
 		e.engine.markStyleAttr(e)
@@ -924,6 +941,9 @@ func (e *El) RemoveAttr(k string) {
 	if k == "placeholder" {
 		e.applyPlaceholder("")
 	}
+	if k == "checked" {
+		e.checkedAttrChanged()
+	}
 	e.markAttributeDirty(k, old)
 	e.attrChanged(k)
 }
@@ -952,24 +972,33 @@ func (e *El) SetManagedAttrs(attrs map[string]string) {
 	}
 }
 
-// setCheckedState syncs the checked flag plus the `checked` attribute that
-// the selector cascade reads for :checked, then requests a scoped restyle so
-// :checked-gated rules relink live. It does NOT fire onToggle (callers do).
+// setCheckedState sets the element's checkedness — state of its own,
+// apart from the `checked` content attribute, which only supplies the
+// default (HTML "dirty checkedness"): a click or a script's .checked never
+// rewrites the attribute, so `[checked]` and getAttribute keep the author's
+// markup. :checked reads the checkedness (isCheckedNode). Requests a
+// scoped restyle; does NOT fire onToggle (callers do).
 func (e *El) setCheckedState(on bool) {
 	e.checked = on
-	if on {
-		e.storeAttr("checked", "")
-		if e.node != nil {
-			e.node.Attrs["checked"] = ""
-		}
-	} else {
-		e.dropAttr("checked")
-		if e.node != nil {
-			delete(e.node.Attrs, "checked")
-		}
-	}
 	e.markDirty()
 	e.formStateChanged()
+}
+
+// Checked is a checkbox or radio's current checkedness.
+func (e *El) Checked() bool { return e.checkedNow() }
+
+// checkedAttrChanged applies a `checked` attribute change to the
+// checkedness while no user or script change made it dirty.
+func (e *El) checkedAttrChanged() {
+	if e.tag != "input" || e.checkedDirty {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(e.attrs["type"])) {
+	case "checkbox", "radio":
+		_, on := e.attrs["checked"]
+		e.SetChecked(on)
+		e.checkedDirty = false
+	}
 }
 
 // SetDisabled toggles the HTML `disabled` attribute at runtime: it disables
@@ -2122,6 +2151,7 @@ func (e *El) ensureBacking() {
 			// relinks :checked (setCheckedState → scoped restyle) and fires the
 			// author's onToggle, which may be attached later via SetOnToggle.
 			onChange := func(on bool) {
+				e.checkedDirty = true
 				e.setCheckedState(on)
 				if e.onToggle != nil {
 					e.onToggle(on)
@@ -2409,6 +2439,7 @@ func (e *El) bindInputChange() {
 // radio, selecting it goes through the group so the previously-selected
 // peer clears.
 func (e *El) SetChecked(v bool) {
+	e.checkedDirty = true
 	switch w := e.backing.(type) {
 	case *widgets.CheckBox:
 		if w.Checked != v {
@@ -2899,6 +2930,7 @@ func (e *El) resetControl() {
 		case "checkbox", "radio":
 			_, def := e.attrs["checked"]
 			e.SetChecked(def)
+			e.checkedDirty = false
 		case "range":
 			if sl, ok := e.backing.(*widgets.Slider); ok {
 				sl.Value = parseFloatOr(e.attrs["value"], (sl.Min+sl.Max)/2)
@@ -5860,14 +5892,18 @@ func (e *El) replacedSize(avail qui.Size) (qui.Size, bool) {
 func (e *El) triggerMask() uint32 {
 	var m uint32
 	for i, t := range e.stateTriggers {
+		sh := uint(i) * triggerBits
 		if t.hover && t.el.Hovering() {
-			m |= 1 << (uint(i) * 3)
+			m |= trigHover << sh
 		}
 		if t.focus && t.el.focusWithin() {
-			m |= 1 << (uint(i)*3 + 1)
+			m |= trigWithin << sh
+			if t.el.Focused() {
+				m |= trigFocused << sh
+			}
 		}
 		if t.active && t.el.Pressed() {
-			m |= 1 << (uint(i)*3 + 2)
+			m |= trigActive << sh
 		}
 	}
 	return m
@@ -5912,13 +5948,17 @@ func (e *El) ancestorStateVariant() *ancestorVariant {
 	}
 	var st selectorState
 	for i, t := range e.stateTriggers {
-		if mask&(1<<(uint(i)*3)) != 0 {
+		sh := uint(i) * triggerBits
+		if mask&(trigHover<<sh) != 0 {
 			st.hoverNodes = append(st.hoverNodes, t.el.node)
 		}
-		if mask&(1<<(uint(i)*3+1)) != 0 {
+		if mask&(trigWithin<<sh) != 0 {
 			st.focusNodes = append(st.focusNodes, t.el.node)
 		}
-		if mask&(1<<(uint(i)*3+2)) != 0 {
+		if mask&(trigFocused<<sh) != 0 {
+			st.focusedNodes = append(st.focusedNodes, t.el.node)
+		}
+		if mask&(trigActive<<sh) != 0 {
 			st.activeNodes = append(st.activeNodes, t.el.node)
 		}
 	}
@@ -6162,21 +6202,29 @@ func (e *El) layoutStateVariant(cs, parent *ComputedStyle) *ComputedStyle {
 		// The element as its own trigger: the subject compound matches
 		// under its own state flags, not the node-scoped sets.
 		self := t.el == e
-		if mask&(1<<(uint(i)*3)) != 0 {
+		sh := uint(i) * triggerBits
+		if mask&(trigHover<<sh) != 0 {
 			if self {
 				st.hover = true
 			} else {
 				st.hoverNodes = append(st.hoverNodes, t.el.node)
 			}
 		}
-		if mask&(1<<(uint(i)*3+1)) != 0 {
+		if mask&(trigWithin<<sh) != 0 {
 			if self {
-				st.focus = true
+				st.focusWithin = true
 			} else {
 				st.focusNodes = append(st.focusNodes, t.el.node)
 			}
 		}
-		if mask&(1<<(uint(i)*3+2)) != 0 {
+		if mask&(trigFocused<<sh) != 0 {
+			if self {
+				st.focus = true
+			} else {
+				st.focusedNodes = append(st.focusedNodes, t.el.node)
+			}
+		}
+		if mask&(trigActive<<sh) != 0 {
 			if self {
 				st.active = true
 			} else {

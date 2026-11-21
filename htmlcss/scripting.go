@@ -107,10 +107,14 @@ func (l SelectorList) MatchesInScope(e, scope, hover, focus *El) bool {
 		st.hoverNodes = append(st.hoverNodes, p.node)
 	}
 	if focus != nil {
-		st.focusNodes = append(st.focusNodes, focus.node)
+		st.focusedNodes = append(st.focusedNodes, focus.node)
+		for p := focus; p != nil; p = p.elParent {
+			st.focusNodes = append(st.focusNodes, p.node)
+		}
 	}
 	st.hover = st.hover || nodeIn(st.hoverNodes, e.node)
-	st.focus = st.focus || nodeIn(st.focusNodes, e.node)
+	st.focus = st.focus || nodeIn(st.focusedNodes, e.node)
+	st.focusWithin = e.focusWithin() || nodeIn(st.focusNodes, e.node)
 	for _, s := range l {
 		if s.matches(e.node, st) {
 			return true

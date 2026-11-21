@@ -172,8 +172,10 @@ type selectorState struct {
 	// matches the document element, like :root.
 	scopeRoot *Node
 	hover     bool
-	focus     bool
-	active    bool
+	focus     bool // the subject itself has focus (:focus; implies :focus-within)
+	// focusWithin: focus rests inside the subject (:focus-within only).
+	focusWithin bool
+	active      bool
 	// focusVisible narrows focus to keyboard focus (:focus-visible).
 	focusVisible bool
 	// noFocusWithin keeps :focus-within from matching (FocusOptIn: only a
@@ -184,9 +186,13 @@ type selectorState struct {
 	ancestorFocus  bool
 	ancestorActive bool
 
-	hoverNodes  []*Node
-	focusNodes  []*Node
-	activeNodes []*Node
+	hoverNodes []*Node
+	// focusNodes are focus-within nodes (focus rests on or inside them);
+	// focusedNodes are the focused elements themselves (:focus). A focused
+	// element counts for both.
+	focusNodes   []*Node
+	focusedNodes []*Node
+	activeNodes  []*Node
 }
 
 func nodeIn(list []*Node, n *Node) bool {
@@ -300,7 +306,7 @@ func (s *Stylesheet) stateTriggersFor(n, cand *Node, wantH, wantF, wantA bool) (
 		if ss.h && wantH && !h && ss.sel.matchesElement(n, selectorState{hoverNodes: nodes}) {
 			h = true
 		}
-		if ss.f && wantF && !f && ss.sel.matchesElement(n, selectorState{focusNodes: nodes}) {
+		if ss.f && wantF && !f && ss.sel.matchesElement(n, selectorState{focusNodes: nodes, focusedNodes: nodes}) {
 			f = true
 		}
 		if ss.a && wantA && !a && ss.sel.matchesElement(n, selectorState{activeNodes: nodes}) {
@@ -1546,7 +1552,10 @@ func (s Selector) matchesAnchored(n *Node, st selectorState, anchor *Node) bool 
 	compState := func(base selectorState, cand *Node, isAncestor bool) selectorState {
 		cs := base
 		cs.hover = base.ancestorHover || nodeIn(base.hoverNodes, cand) || (isAncestor && base.hover)
-		cs.focus = base.ancestorFocus || nodeIn(base.focusNodes, cand) || (isAncestor && base.focus)
+		// :focus on a non-subject compound needs that very element focused;
+		// :focus-within also holds for every ancestor of a focused subject.
+		cs.focus = base.ancestorFocus || nodeIn(base.focusedNodes, cand)
+		cs.focusWithin = base.ancestorFocus || nodeIn(base.focusNodes, cand) || (isAncestor && (base.focus || base.focusWithin))
 		// On a non-subject compound :focus-visible acts as :focus (focus
 		// within an ancestor carries no keyboard/pointer distinction).
 		cs.focusVisible = cs.focus
@@ -1761,7 +1770,10 @@ func (ps pseudoSelector) matches(n *Node, st selectorState) bool {
 	case pseudoHover:
 		return st.hover
 	case pseudoFocus:
-		return st.focus && !(st.noFocusWithin && ps.raw == "focus-within")
+		if ps.raw == "focus-within" {
+			return (st.focus || st.focusWithin) && !st.noFocusWithin
+		}
+		return st.focus
 	case pseudoFocusVisible:
 		return st.focus && st.focusVisible
 	case pseudoActive:

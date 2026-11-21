@@ -195,7 +195,7 @@ func isCheckedNode(n *Node) bool {
 	case "input":
 		switch inputType(n) {
 		case "checkbox", "radio":
-			if e := n.live; e != nil && e.backing != nil {
+			if e := n.live; e != nil {
 				return e.checkedNow()
 			}
 			_, ok := n.Attr("checked")
