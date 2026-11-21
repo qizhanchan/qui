@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/qizhanchan/qui"
+	"github.com/qizhanchan/qui/widgets"
 )
 
 // Table layout. A <table> flattens into ONE qui.GridLayout: every
@@ -159,6 +160,7 @@ func (e *El) buildTable(cs *ComputedStyle) {
 		tl.caption = caption
 	}
 	for _, p := range places {
+		tl.cells = append(tl.cells, tableCellPos{cell: p.cell, row: p.row, rspan: p.rspan})
 		p.cell.SetGridItem(qui.GridItem{
 			Col: p.col, Row: p.row + dataOffset, ColSpan: p.cspan, RowSpan: p.rspan, Explicit: true,
 		})
@@ -190,6 +192,120 @@ func (e *El) buildTable(cs *ComputedStyle) {
 		})
 	}
 	e.setContainerChildren(cells)
+}
+
+// applyCellVAlign places a table cell's content block-wise in its row
+// (css-tables-3 §row-layout, CSS 2.1 §17.5.3): top, middle or bottom of
+// the cell box; baseline and the inline-only values (which act as baseline
+// in a cell) are shifted onto the row's baseline by the table. The UA
+// sheet makes cells inherit vertical-align: middle from their row.
+func (e *El) applyCellVAlign(cs *ComputedStyle) {
+	e.cellBaseline = false
+	fl, ok := e.LayoutEngine.(qui.FlowLayout)
+	if !ok {
+		return
+	}
+	fl.ContentAlign, fl.ContentShift = 0, 0
+	if cs.Display == "table-cell" {
+		switch strings.ToLower(strings.TrimSpace(cs.raw["vertical-align"])) {
+		case "top":
+		case "middle":
+			fl.ContentAlign = 0.5
+		case "bottom":
+			fl.ContentAlign = 1
+		default:
+			e.cellBaseline = true
+		}
+	}
+	e.LayoutEngine = fl
+}
+
+// laidOutFirstBaseline is the baseline of w's first in-flow line box after
+// layout, in the coordinate space of w's bounds; ok is false when w has no
+// line box (CSS 2.1 §17.5.3 takes a cell's baseline from its first one).
+func laidOutFirstBaseline(w qui.Widget, depth int) (float32, bool) {
+	switch v := w.(type) {
+	case *widgets.InlineBox:
+		if lines := v.LaidOut().Lines; len(lines) > 0 {
+			return v.Bounds().Y + lines[0].Baseline, true
+		}
+	case *El:
+		cs := v.lastCS
+		if cs == nil || v.displayNone || depth > 32 {
+			return 0, false
+		}
+		if v.textLabel != nil && v.flowKids == nil && v.text != "" {
+			// A text leaf: its label sits at the top of the content box.
+			return v.Bounds().Y + v.textTopBaseline(cs), true
+		}
+		if depth > 0 && v.Box.Display == qui.FlowInline {
+			// An atomic inline on a line of its own: its baseline, or its
+			// bottom edge when it has none.
+			if b := v.InlineBaseline(); b > 0 {
+				return v.Bounds().Y + b, true
+			}
+			return v.Bounds().Y + v.Bounds().H, true
+		}
+		if cs.OverflowClip || v.overflowScroll || v.backing != nil {
+			return 0, false
+		}
+		for _, k := range v.ChildList() {
+			if ke, ok := k.(*El); ok && (ke.displayNone || ke.lastCS == nil || ke.lastCS.Position == "absolute" ||
+				ke.lastCS.Position == "fixed" || ke.Style().Float != qui.FloatNone) {
+				continue
+			}
+			if b, ok := laidOutFirstBaseline(k, depth+1); ok {
+				return b, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// alignCellBaselines moves each baseline-aligned single-row cell's content
+// down so its first baseline sits on its row's: the lowest first baseline
+// among the row's baseline-aligned cells that have one. It runs after the
+// cells are laid out and re-lays out only a cell whose shift changed.
+// (A row does not yet grow to fit the shifted content.)
+func (t *tableLayout) alignCellBaselines() {
+	type cellBase struct {
+		rel float32 // the unshifted baseline, from the cell's top
+		ok  bool
+	}
+	rowBase := map[int]float32{}
+	bases := make([]cellBase, len(t.cells))
+	for i, c := range t.cells {
+		if c.rspan != 1 || !c.cell.cellBaseline {
+			continue
+		}
+		fl, ok := c.cell.LayoutEngine.(qui.FlowLayout)
+		if !ok {
+			continue
+		}
+		b, ok := laidOutFirstBaseline(c.cell, 0)
+		if !ok {
+			continue
+		}
+		rel := b - c.cell.Bounds().Y - fl.ContentShift
+		bases[i] = cellBase{rel, true}
+		rowBase[c.row] = max(rowBase[c.row], rel)
+	}
+	for i, c := range t.cells {
+		fl, ok := c.cell.LayoutEngine.(qui.FlowLayout)
+		if !ok {
+			continue
+		}
+		shift := float32(0)
+		if bases[i].ok {
+			shift = rowBase[c.row] - bases[i].rel
+		}
+		if d := shift - fl.ContentShift; d > 0.01 || d < -0.01 {
+			fl.ContentShift = shift
+			c.cell.LayoutEngine = fl
+			c.cell.InvalidateLayout()
+			c.cell.Layout(c.cell.Bounds())
+		}
+	}
 }
 
 // rowMinHeight is a <tr>'s specified height in px (0 when auto or a
@@ -236,6 +352,13 @@ type tableLayout struct {
 	// measured width is one border wider than its column's share.
 	collapse bool
 	caption  qui.Widget // spans all columns; plays no part in column widths
+	cells    []tableCellPos
+}
+
+// tableCellPos is a cell and the data rows it occupies.
+type tableCellPos struct {
+	cell       *El
+	row, rspan int
 }
 
 // MaxContentWidth implements qui.MaxContentLayout: the columns at their
@@ -298,6 +421,7 @@ func (t *tableLayout) Apply(children []qui.Widget, bounds qui.Rect) {
 			}
 		}
 	})
+	t.alignCellBaselines()
 }
 
 // TablePartBounds returns a structural row/group's border box in window

@@ -37,6 +37,14 @@ type FlowLayout struct {
 	// children are placed and flowed around (layout_float.go). Nil: no
 	// child floats, and none from outside reach this flow.
 	Floats *FloatState
+	// ContentAlign places the content block-wise inside a box taller than
+	// it: 0 at the top, 0.5 centered, 1 at the bottom — a table cell's
+	// vertical-align: middle / bottom (css-tables-3 §row-layout).
+	// ContentShift moves it down by a fixed amount instead (a baseline-
+	// aligned cell's offset to its row's baseline). Neither changes the
+	// measured size.
+	ContentAlign float32
+	ContentShift float32
 }
 
 // FlowLevel selects how a child participates in a FlowLayout.
@@ -576,6 +584,17 @@ func (f FlowLayout) Measure(children []Widget, avail Size) Size {
 }
 
 func (f FlowLayout) Apply(children []Widget, bounds Rect) {
+	if f.ContentAlign != 0 || f.ContentShift != 0 {
+		off := f.ContentShift
+		if f.ContentAlign != 0 {
+			h, _ := f.run(children, bounds, false)
+			off += (bounds.H - h) * f.ContentAlign
+		}
+		if off > 0 {
+			bounds.Y += off
+			bounds.H -= off
+		}
+	}
 	f.run(children, bounds, true)
 }
 

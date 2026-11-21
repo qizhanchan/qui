@@ -157,6 +157,10 @@ type El struct {
 	// cells down by (1 for a top caption, 0 otherwise). Subtracted when a
 	// cell reports its data-relative row for clipboard reconstruction.
 	captionRowOffset int
+	// cellBaseline: a table cell with vertical-align: baseline (or a value
+	// that acts as baseline in a cell); its table shifts its content onto
+	// the row's baseline.
+	cellBaseline bool
 	// Table geometry (table El only), set by buildTable: column count, data
 	// row count, and whether border-collapse:collapse is in effect. Cells read
 	// these off their enclosing table to place collapsed single-line borders.
@@ -3409,6 +3413,8 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 			}
 		}
 	}
+
+	e.applyCellVAlign(cs)
 
 	// Text selectability. Two sources make text unselectable:
 	//
