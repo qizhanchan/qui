@@ -488,3 +488,15 @@ q-browser WPT：selectors/invalidation 2763 → 2831/2991；css/selectors 顶层
 已知、早于本轮的 q-browser 基线回退（HEAD 同样复现，非本轮引入）：css-cascade `layer-cssom-order-reverse` 的 @font-face 失效 2 项、container-queries `percentage-padding-orthogonal` 1 项、cssom-view `scrollWidthHeight-flex-column-padding-001` 2 项；css-values 的 `url-request-modifiers-serialize` 子测试名带随机端口，每次都显示为回退。
 
 另修：`background: inherit` 此前在全量重算下也取不到父元素的背景（父元素只有简写，背景简写无法拆分；继承键在展开后残留），qui 提交见 git log（P3 收尾）。
+
+P5 余下：has-complexity.html（25,000 个节点）仍超时。实测每次 appendChild 都是 O(n)（q-browser `insert` → `El.SetElementChildren` → `Container.SetChildren` 重建整个子列表，`syncChildren` / paint bounds 遍历所有兄弟），1000 个节点 57ms、2000 个 219ms，与样式失效无关（延迟 flush 实验无改善，已撤回）。归入 P4.0：DOM 与 widget 解耦后插入是 O(1)。第 3 项（正式 `:has` 失效）、第 4 项（交互状态按真实状态匹配）、第 6 项（shadow tree context）未做。
+
+### 2026-11-22 第六轮：P6 CSSOM（主 session）
+
+| 步骤 | 提交 | 结果 |
+|---|---|---|
+| resolved-value 层（06-4，P6 第 3 项） | qui 9af1154，q-browser 946baa5 | `El.ComputedValue(cs, prop)`：元数据表里任意属性的计算值，按 Chrome 序列化。取层叠值（直接或经简写），否则继承属性取父元素的计算值，否则初始值；长度（绝对单位和 em/rem）转 px，数学函数求值（含 `calc(N% ± Mpx)`），颜色、绘制、阴影、图像值里的 sRGB 颜色序列化为 rgb()/rgba()，空白规范化；按属性：font-weight 关键字与 bolder/lighter、边框/轮廓宽度（style 为 none 时 0px）、background-position-x/y 关键字转百分比、word-spacing normal 为 0px；简写由 longhand 合成（四边简写取最短形式）。q-browser 的 getComputedStyle 以它为通用路径 |
+
+q-browser WPT：cssom 1837 → 2107/3923，css-values 2094 → 2895/6390，css-variables 321 → 359/553，css-fonts/parsing 691 → 758/1773。
+
+已知：never-match-container 的 svg 用例此前靠原样返回 `red` 碰巧通过，实际上 svg 元素上的 size 容器查询错误地匹配了；variable-presentation-attribute 的 stroke、color-interpolation-filters 在 Chrome 中同样失败。
