@@ -510,9 +510,28 @@ func (c *Container) selfOrContainer() Widget {
 // descendant's AbsolutePosition anchors + explicit size drive placement,
 // reusing the same axis solver AbsoluteLayout uses.
 func (c *Container) layoutAbsoluteDescendants(cb Rect) {
+	prov, _ := c.LayoutEngine.(AbsoluteCBProvider)
 	for _, ch := range c.collectAbsoluteDescendants(c.selfOrContainer()) {
+		if prov != nil && ch.Parent() == c.selfOrContainer() {
+			if r, ok := prov.AbsoluteContainingBlock(ch, cb); ok {
+				// Auto insets place it at the area's start corner.
+				if sp, ok := ch.(interface{ SetStaticPosition(Point) }); ok {
+					sp.SetStaticPosition(Point{X: r.X, Y: r.Y})
+				}
+				placeAbsolute(ch, r)
+				continue
+			}
+		}
 		placeAbsolute(ch, cb)
 	}
+}
+
+// AbsoluteCBProvider is implemented by a layout engine that gives its
+// container's absolutely positioned children a containing block other than
+// the padding box — a CSS grid's grid area (css-grid-2 §9.1). padding is
+// the container's padding box.
+type AbsoluteCBProvider interface {
+	AbsoluteContainingBlock(child Widget, padding Rect) (Rect, bool)
 }
 
 // recordStaticPositions gives each out-of-flow child the position its

@@ -631,6 +631,20 @@ type gGrid struct {
 	rowGap      float32
 	colCollapse []bool // auto-fit tracks collapsed
 	rowCollapse []bool
+	// for out-of-flow items: line resolution and the implicit-grid shift
+	colAxis, rowAxis gAxis
+	shiftC, shiftR   int
+}
+
+// gridGeom is a grid container's last laid-out geometry: line positions
+// (bounds coordinates; the last entry carries a trailing gap) for the
+// containing blocks of its absolutely positioned children.
+type gridGeom struct {
+	gr             *gGrid
+	colPos, rowPos []float32
+	colGap, rowGap float32
+	content        qui.Rect
+	rtl            bool
 }
 
 func (g cssGrid) items(children []qui.Widget) []*gItem {
@@ -773,6 +787,7 @@ func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, con
 	}
 	colAxis := gAxis{names: colNames, explicit: explicitCols}
 	rowAxis := gAxis{names: rowNames, explicit: explicitRows}
+	gr.colAxis, gr.rowAxis = colAxis, rowAxis
 
 	// Resolve definite placements (1-based lines → indexes that may be
 	// negative before the implicit grid's shift).
@@ -810,6 +825,7 @@ func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, con
 	}
 	nCols := maxCol + shiftC
 	nRows := maxRow + shiftR
+	gr.shiftC, gr.shiftR = shiftC, shiftR
 
 	// Auto-placement (§8.5).
 	flow := strings.ToLower(cs.raw["grid-auto-flow"])
@@ -1691,10 +1707,12 @@ func (g cssGrid) Apply(children []qui.Widget, bounds qui.Rect) {
 	}
 	totalW := sumTracks(gr.colSize, gr.colCollapse, gr.colGap)
 	totalH := sumTracks(gr.rowSize, gr.rowCollapse, gr.rowGap)
-	cx, cgap := contentOffsets(g.cs.raw["justify-content"], bounds.W-totalW, colsUsed, gr.colGap)
+	rtl := g.cs.Direction == "rtl"
+	cx, cgap := contentOffsets(physicalToLogical(g.cs.raw["justify-content"], rtl), bounds.W-totalW, colsUsed, gr.colGap)
 	ry, rgap := contentOffsets(g.cs.raw["align-content"], bounds.H-totalH, rowsUsed, gr.rowGap)
 	colPos := trackPositions(gr.colSize, gr.colCollapse, cgap, bounds.X+cx)
 	rowPos := trackPositions(gr.rowSize, gr.rowCollapse, rgap, bounds.Y+ry)
+	g.el.gridGeom = &gridGeom{gr: gr, colPos: colPos, rowPos: rowPos, colGap: cgap, rowGap: rgap, content: bounds, rtl: rtl}
 	for _, it := range gr.items {
 		if it.col+it.colSpan > len(colPos)-1 || it.row+it.rowSpan > len(rowPos)-1 {
 			continue
@@ -1702,7 +1720,13 @@ func (g cssGrid) Apply(children []qui.Widget, bounds qui.Rect) {
 		ax, ay := colPos[it.col], rowPos[it.row]
 		aw := colPos[it.col+it.colSpan] - ax - gapAfter(it.col+it.colSpan, len(gr.colSize), cgap, gr.colCollapse)
 		ah := rowPos[it.row+it.rowSpan] - ay - gapAfter(it.row+it.rowSpan, len(gr.rowSize), rgap, gr.rowCollapse)
-		it.w.Layout(g.itemRect(it, qui.Rect{X: ax, Y: ay, W: max(aw, 0), H: max(ah, 0)}))
+		r := g.itemRect(it, qui.Rect{X: ax, Y: ay, W: max(aw, 0), H: max(ah, 0)}, rtl)
+		if rtl {
+			// Columns run right to left (css-grid-2 §5.1: the inline axis
+			// follows direction): lay out logically, then mirror.
+			r.X = bounds.X + bounds.W - (r.X - bounds.X) - r.W
+		}
+		it.w.Layout(r)
 	}
 }
 
@@ -1747,7 +1771,7 @@ func sumTracks(sizes []float32, collapse []bool, gap float32) float32 {
 
 // itemRect places an item in its grid area: size from its own size or
 // stretch, then self-alignment and auto margins (§10.3-§10.5).
-func (g cssGrid) itemRect(it *gItem, area qui.Rect) qui.Rect {
+func (g cssGrid) itemRect(it *gItem, area qui.Rect, rtl bool) qui.Rect {
 	st := it.w.Style()
 	m := st.Margin
 	in := qui.Rect{X: area.X + m.Left, Y: area.Y + m.Top, W: max(area.W-m.Horizontal(), 0), H: max(area.H-m.Vertical(), 0)}
@@ -1763,7 +1787,12 @@ func (g cssGrid) itemRect(it *gItem, area qui.Rect) qui.Rect {
 	default:
 		h = clampH(st, qui.MeasureChild(it.w, qui.Size{W: w}).H)
 	}
-	x := in.X + alignOffset(g.selfAlign(it, true), in.W-w, st.MarginLeftAuto, st.MarginRightAuto)
+	autoS, autoE := st.MarginLeftAuto, st.MarginRightAuto
+	if rtl {
+		autoS, autoE = autoE, autoS
+		in.X = area.X + m.Right
+	}
+	x := in.X + alignOffset(physicalToLogical(g.selfAlign(it, true), rtl), in.W-w, autoS, autoE)
 	y := in.Y + alignOffset(g.selfAlign(it, false), in.H-h, st.MarginTopAuto, st.MarginBottomAuto)
 	return qui.Rect{X: x, Y: y, W: w, H: h}
 }
@@ -1869,4 +1898,90 @@ func topLevelValues(v string) []string {
 		}
 	}
 	return out
+}
+
+// physicalToLogical maps left / right in an inline-axis alignment value to
+// start / end for the direction (css-align-3 §4.1).
+func physicalToLogical(v string, rtl bool) string {
+	l := strings.ToLower(strings.TrimSpace(v))
+	switch {
+	case strings.HasSuffix(l, "left"):
+		if rtl {
+			return strings.TrimSuffix(l, "left") + "end"
+		}
+		return strings.TrimSuffix(l, "left") + "start"
+	case strings.HasSuffix(l, "right"):
+		if rtl {
+			return strings.TrimSuffix(l, "right") + "start"
+		}
+		return strings.TrimSuffix(l, "right") + "end"
+	}
+	return l
+}
+
+// AbsoluteContainingBlock is the grid area of an absolutely positioned
+// child (css-grid-2 §9.1): its lines resolve against the grid; an auto
+// line, or one outside the implicit grid, is the padding edge.
+func (g cssGrid) AbsoluteContainingBlock(child qui.Widget, padding qui.Rect) (qui.Rect, bool) {
+	geo := g.el.gridGeom
+	e, ok := child.(*El)
+	if geo == nil || !ok || e.lastCS == nil {
+		return qui.Rect{}, false
+	}
+	gr := geo.gr
+	edges := func(column bool) (lo, hi float32) {
+		ax, shift, pos, gap := gr.rowAxis, gr.shiftR, geo.rowPos, geo.rowGap
+		lo, hi = padding.Y, padding.Y+padding.H
+		if column {
+			ax, shift, pos, gap = gr.colAxis, gr.shiftC, geo.colPos, geo.colGap
+			lo, hi = padding.X, padding.X+padding.W
+		}
+		s, en := gridLines(e.lastCS, column)
+		n := len(pos) - 1 // lines 0..n in the implicit grid
+		line := func(l gLine, start bool) (int, bool) {
+			if l.auto || l.span {
+				return 0, false
+			}
+			k := ax.resolveLine(l, start) - 1 + shift
+			if k < 0 || k > n {
+				return 0, false
+			}
+			return k, true
+		}
+		if k, ok := line(s, true); ok {
+			lo = pos[k]
+		}
+		if k, ok := line(en, false); ok {
+			hi = pos[k]
+			if k > 0 {
+				hi -= gap // the end line sits before the gap
+			}
+			if k == n {
+				hi = pos[k] - gap
+			}
+		}
+		if s.span && !en.auto && !en.span {
+			if k, ok := line(en, false); ok {
+				if st := k - max(s.n, 1); st >= 0 {
+					lo = pos[st]
+				}
+			}
+		}
+		if en.span && !s.auto && !s.span {
+			if k, ok := line(s, true); ok {
+				if ek := k + max(en.n, 1); ek <= n {
+					hi = pos[ek] - gap
+				}
+			}
+		}
+		return lo, max(hi, lo)
+	}
+	x0, x1 := edges(true)
+	y0, y1 := edges(false)
+	r := qui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
+	if geo.rtl {
+		// Mirror the area within the padding box, as the in-flow items are.
+		r.X = padding.X + padding.W - (r.X - padding.X) - r.W
+	}
+	return r, true
 }

@@ -427,6 +427,8 @@ type El struct {
 	stateBase   *ComputedStyle
 
 	lastCS *ComputedStyle
+	// gridGeom: a grid container's last laid-out lines (gridng.go).
+	gridGeom *gridGeom
 }
 
 // stateTrigger is one element whose interactive state drives another
