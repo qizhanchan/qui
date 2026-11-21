@@ -512,3 +512,9 @@ q-browser WPT：cascade 82 → 165/865，cssom 1837 → 2721/3923，cssom-view 5
 | 声明块的简写展开与序列化（06-5，P6 第 4 项） | qui 66454f7，q-browser 479d1f4 | `ExpandShorthand` / `SerializeShorthand`：四边简写按位置展开、最短形式读回；`||` 简写（border-side、outline、column-rule、text-decoration、list-style、columns、text-wrap）各 longhand 取其语法接受的最长 token 段，非初始值按规范顺序输出；border 四边同值并重置 border-image；animation / transition 按顶层逗号分层，整层初始时输出 none / all；white-space 关键字表双向映射；CSS-wide 关键字、var()、重要性混合的处理。q-browser 的 element.style 按 CSSOM 声明块读取（longhand 可来自简写，简写由 longhand 合成，后者覆盖前者），单独设置被简写覆盖的 longhand 时先拆开该简写；setProperty 支持 priority，getPropertyPriority 生效。css-backgrounds/parsing 590 → 683、css-text/parsing 534 → 566、css-animations/parsing 397 → 426、css-transitions/parsing 186 → 217 |
 
 已知：引擎层同一声明块里简写与 longhand 并存时，展开顺序依赖 map 遍历（variable-substitution-shorthands 的 target9 因此时过时不过）；根因是 P2 遗留的“解析期原子展开”，计划把 `ExpandShorthand` 接入解析期后统一解决。
+
+### 2026-11-22 第七轮：P7 值的规范形式（主 session）
+
+| 步骤 | 提交 | 结果 |
+|---|---|---|
+| 逐属性规范形式（05 S8/S9） | qui 6ceea6a，q-browser a716572 | text-decoration-line 关键字顺序；scale 百分比转数字、z 为 1 时省略、y 等于 x 时省略；rotate 轴在角度前、单位轴写作 x / y（z 省略），计算值角度转 deg；transform 中 translate* / rotate* / matrix3d 保持驼峰，scale* / skew* 小写且百分比转数字、0 写作 0deg；transform-origin / perspective-origin 指定值补全为水平在前的形式，计算值按边框盒解析为 px；text-decoration-inset / border-spacing 等值对折叠。css-transforms/parsing 205 → 343/389，css-text-decor/parsing 202 → 258/314 |
