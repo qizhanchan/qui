@@ -40,13 +40,11 @@ func MaxContentWidth(w Widget) float32 {
 	}
 	v := cachedIntrinsic(w, true, func() float32 { return contentMaxWidth(w) })
 	v = max(v, aspectWidth(s))
-	if s != nil {
-		if s.MaxWidth > 0 && v > s.MaxWidth {
-			v = s.MaxWidth
-		}
-		if s.MinWidth > 0 && v < s.MinWidth {
-			v = s.MinWidth
-		}
+	if hi := widgetMaxSize(w).W; hi > 0 && v > hi {
+		v = hi
+	}
+	if lo := widgetMinSize(w).W; lo > 0 && v < lo {
+		v = lo
 	}
 	return v
 }
@@ -103,13 +101,35 @@ func maxContentMargined(w Widget) float32 {
 // MaxContentWidth: block children each take a band of their own; a run of
 // consecutive inline boxes shares one line.
 func (f FlowLayout) MaxContentWidth(children []Widget) float32 {
-	var widest, line float32
+	// Floats sit side by side at max-content: each side accumulates until
+	// clearance or an in-flow block ends the run; a block that establishes
+	// a new formatting context sits beside them (Chrome's block
+	// ComputeMinMaxSizes, css-sizing-3 §5.2).
+	var widest, line, left, right float32
 	inLine := 0
 	flush := func() {
-		widest = max(widest, line)
+		widest = max(widest, line+left+right)
 		line, inLine = 0, 0
 	}
 	for _, c := range children {
+		side, clear, newFC := floatStyle(c)
+		if side != FloatNone {
+			if clear == ClearLeft || clear == ClearBoth {
+				widest = max(widest, line+left+right)
+				left = 0
+			}
+			if clear == ClearRight || clear == ClearBoth {
+				widest = max(widest, line+left+right)
+				right = 0
+			}
+			if side == FloatLeft {
+				left += maxContentMargined(c)
+			} else {
+				right += maxContentMargined(c)
+			}
+			widest = max(widest, line+left+right)
+			continue
+		}
 		if flowLevelOf(c) == FlowInline {
 			if inLine > 0 {
 				line += f.InlineGap
@@ -119,7 +139,12 @@ func (f FlowLayout) MaxContentWidth(children []Widget) float32 {
 			continue
 		}
 		flush()
-		widest = max(widest, maxContentMargined(c))
+		w := maxContentMargined(c)
+		if newFC && clear == ClearNone {
+			w += left + right
+		}
+		widest = max(widest, w, left+right)
+		left, right = 0, 0
 	}
 	flush()
 	return widest

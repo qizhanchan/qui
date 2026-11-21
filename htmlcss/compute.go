@@ -192,6 +192,14 @@ type ComputedStyle struct {
 	// percentage sizes). Mutually exclusive with Width/HasWidth.
 	WidthPct  float32
 	HeightPct float32
+	// WidthKeyword is a `width: min-content | max-content | fit-content`
+	// intrinsic sizing keyword (css-sizing-3 §sizing-values), lowercased;
+	// empty for a length, a percentage or auto.
+	WidthKeyword string
+	// MinWidthKeyword / MaxWidthKeyword: the same keywords on min-width /
+	// max-width.
+	MinWidthKeyword string
+	MaxWidthKeyword string
 	// Margin*Auto record `auto` margins per side. Horizontal auto drives
 	// `margin: 0 auto` centering in flow (see qui.FlowLayout); all four
 	// sides feed flex auto-margin space absorption (qui.FlexLayout).
@@ -1694,7 +1702,9 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	// --- sizing ---
 	cs.BoxSizing = strings.ToLower(strings.TrimSpace(m["box-sizing"]))
 	if v, ok := m["width"]; ok {
-		if pctInsideMathFn(v) {
+		if kw := widthSizingKeyword(v); kw != "" {
+			cs.WidthKeyword = kw
+		} else if pctInsideMathFn(v) {
 			cs.widthExpr = v
 		} else if pct, ok := parsePercentFraction(v); ok {
 			cs.WidthPct = pct
@@ -1716,7 +1726,9 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		}
 	}
 	if v, ok := m["min-width"]; ok {
-		if pct, ok := parsePercentFraction(v); ok {
+		if kw := widthSizingKeyword(v); kw != "" {
+			cs.MinWidthKeyword = kw
+		} else if pct, ok := parsePercentFraction(v); ok {
 			cs.MinWidthPct = pct
 		} else if px, ok := parseLength(v, fs, 0); ok {
 			cs.MinWidth = px
@@ -1730,7 +1742,9 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		}
 	}
 	if v, ok := m["max-width"]; ok {
-		if pct, ok := parsePercentFraction(v); ok {
+		if kw := widthSizingKeyword(v); kw != "" {
+			cs.MaxWidthKeyword = kw
+		} else if pct, ok := parsePercentFraction(v); ok {
 			cs.MaxWidthPct = pct
 		} else if px, ok := parseLength(v, fs, 0); ok {
 			cs.MaxWidth = explicitMax(px)
@@ -3211,4 +3225,19 @@ func documentRoot(n *Node, parent *ComputedStyle) bool {
 		return isRootElement(n)
 	}
 	return parent == nil && n.Tag == "html"
+}
+
+// widthSizingKeyword maps an intrinsic sizing keyword of width to its
+// canonical name: min-content, max-content or fit-content (the legacy
+// -moz-/-webkit- spellings included), else "".
+func widthSizingKeyword(v string) string {
+	switch k := strings.ToLower(strings.TrimSpace(v)); k {
+	case "min-content", "-webkit-min-content", "-moz-min-content":
+		return "min-content"
+	case "max-content", "-webkit-max-content", "-moz-max-content":
+		return "max-content"
+	case "fit-content", "-webkit-fit-content", "-moz-fit-content":
+		return "fit-content"
+	}
+	return ""
 }

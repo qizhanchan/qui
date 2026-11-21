@@ -128,3 +128,28 @@ func TestFlowLayoutPercentMinMax(t *testing.T) {
 		t.Errorf("min-height:50%% of 200: got %v, want 100", tall.Bounds().H)
 	}
 }
+
+func TestFlowMaxContentFloatsSideBySide(t *testing.T) {
+	float := func(w float32, side FloatSide, clear ClearSide) *flowChild {
+		c := newFlowChild(w, 10, FlowBlock)
+		c.Style().Width, c.Style().Float, c.Style().Clear = w, side, clear
+		return c
+	}
+	got := FlowLayout{}.MaxContentWidth([]Widget{float(75, FloatLeft, ClearNone), float(75, FloatLeft, ClearNone), float(30, FloatRight, ClearNone)})
+	if got != 180 {
+		t.Errorf("floats max-content = %v, want 180 (side by side)", got)
+	}
+	got = FlowLayout{}.MaxContentWidth([]Widget{float(75, FloatLeft, ClearNone), float(60, FloatLeft, ClearLeft)})
+	if got != 75 {
+		t.Errorf("cleared float max-content = %v, want 75", got)
+	}
+}
+
+func TestFlowBlockMinWidthWinsOverMaxWidth(t *testing.T) {
+	c := newFlowChild(50, 20, FlowBlock)
+	c.Style().MinWidth, c.Style().MaxWidth = 120, 80
+	FlowLayout{}.Apply([]Widget{c}, Rect{W: 200, H: 100})
+	if c.Bounds().W != 120 {
+		t.Errorf("width = %v, want 120 (min-width beats max-width)", c.Bounds().W)
+	}
+}

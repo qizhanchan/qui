@@ -42,6 +42,10 @@ import (
 type El struct {
 	widgets.Box
 
+	// inPrefKW guards PreferredSize against re-entry while it measures the
+	// content for a width sizing keyword.
+	inPrefKW bool
+
 	tag   string
 	attrs map[string]string // id, class, style, href, type, placeholder, value…
 	// attrOrder is attrs' keys in insertion order (the DOM's attribute
@@ -505,6 +509,9 @@ func (e *El) Tag() string { return e.tag }
 // content (CSS table shrink-to-fit) rather than filling its flow band like a
 // normal block. A table with a declared width fills/uses that width instead.
 func (e *El) ShrinkToFitWidth() bool {
+	if cs := e.lastCS; e.web() && cs != nil && cs.WidthKeyword == "fit-content" {
+		return true // css-sizing-3: min(max-content, max(min-content, avail))
+	}
 	if cs := e.lastCS; e.web() && cs != nil && !cs.HasWidth && cs.WidthPct == 0 && (cs.Position == "absolute" || cs.Position == "fixed") {
 		return true
 	}
@@ -512,6 +519,60 @@ func (e *El) ShrinkToFitWidth() bool {
 		return true // a replaced element is its own size, never the line's
 	}
 	return e.lastCS != nil && e.lastCS.Display == "table" && !e.lastCS.HasWidth
+}
+
+// PreferredSize resolves `width: min-content | max-content` to the
+// element's content-based intrinsic width (css-sizing-3 §sizing-values);
+// fit-content depends on the available width and goes through
+// ShrinkToFitWidth instead.
+func (e *El) PreferredSize() qui.Size {
+	p := e.Box.PreferredSize()
+	if p.W == 0 && e.lastCS != nil {
+		if kw := e.lastCS.WidthKeyword; kw != "fit-content" {
+			p.W = e.keywordWidth(kw)
+		}
+	}
+	return p
+}
+
+// MinSize / MaxSize resolve min-width / max-width sizing keywords the same
+// way; fit-content there needs the available width, so it is bounded by
+// min-content (min-width) or max-content (max-width).
+func (e *El) MinSize() qui.Size {
+	p := e.Box.MinSize()
+	if p.W == 0 && e.lastCS != nil {
+		kw := e.lastCS.MinWidthKeyword
+		if kw == "fit-content" {
+			// min(max-content, max(min-content, avail)): the available
+			// width is the box's own auto width here, so only the
+			// min-content floor binds.
+			kw = "min-content"
+		}
+		p.W = e.keywordWidth(kw)
+	}
+	return p
+}
+
+func (e *El) MaxSize() qui.Size {
+	p := e.Box.MaxSize()
+	if p.W == 0 && e.lastCS != nil {
+		p.W = e.keywordWidth(e.lastCS.MaxWidthKeyword)
+	}
+	return p
+}
+
+// keywordWidth is the content-based width a sizing keyword names (0 for
+// none, outside web mode, or while it is already being computed).
+func (e *El) keywordWidth(kw string) float32 {
+	if kw == "" || !e.web() || e.inPrefKW {
+		return 0
+	}
+	e.inPrefKW = true
+	defer func() { e.inPrefKW = false }()
+	if kw == "min-content" {
+		return qui.ContentMinWidth(e)
+	}
+	return qui.ContentMaxWidth(e)
 }
 
 // ContributesMinContent: a table caption adds only its min-content width

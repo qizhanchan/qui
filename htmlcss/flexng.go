@@ -992,6 +992,33 @@ func (f cssFlex) MaxContentWidth(children []qui.Widget) float32 {
 }
 
 func (f cssFlex) intrinsic(children []qui.Widget, maxContent bool) float32 {
+	if f.column() && f.wraps() && f.heightDefinite() {
+		// A wrapping column with a definite height: lay the lines out and
+		// sum their cross sizes (Chrome's column-wrap intrinsic size).
+		h := f.el.Style().Height - f.el.Style().ContentInsets().Vertical()
+		lines, _, _ := f.layout(children, max(h, 0), 0, true, false, f.cs.Direction == "rtl")
+		_, crossGap := f.gaps(h, 0, true, false)
+		var sum float32
+		for i, ln := range lines {
+			var w float32
+			for _, it := range ln.items {
+				c := float32(0)
+				if !(it.st.WidthPct > 0 && it.st.Width == 0) { // a percentage width doesn't contribute
+					if maxContent {
+						c = qui.MaxContentWidth(it.w)
+					} else {
+						c = qui.MinContentWidth(it.w)
+					}
+				}
+				w = max(w, c+it.st.Margin.Horizontal())
+			}
+			sum += w
+			if i > 0 {
+				sum += crossGap
+			}
+		}
+		return sum
+	}
 	items := f.items(children)
 	mainGap, _ := f.gaps(0, 0, false, false)
 	wrap := f.wrapMode() == "wrap" || f.wrapMode() == "wrap-reverse"

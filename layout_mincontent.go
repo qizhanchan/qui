@@ -49,6 +49,13 @@ func MinContentWidth(w Widget) float32 {
 // still clamp it.
 func ContentMinWidth(w Widget) float32 { return contentMinWidth(w) }
 
+// ContentMaxWidth is w's max-content width from its CONTENT, ignoring an
+// explicit width — what `width: max-content` resolves to (css-sizing-3
+// §intrinsic-sizes). Min / max widths do not apply.
+func ContentMaxWidth(w Widget) float32 {
+	return cachedIntrinsic(w, true, func() float32 { return contentMaxWidth(w) })
+}
+
 func contentMinWidth(w Widget) float32 {
 	s := w.Style()
 	v := cachedIntrinsic(w, false, func() float32 { return contentMinWidthUncached(w) })

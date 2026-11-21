@@ -160,11 +160,11 @@ func resolveFlowBlockSize(child Widget, cb Size, availW float32) (layoutW, heigh
 			layoutW = n.W
 		}
 	}
-	if min.W > 0 && layoutW < min.W {
-		layoutW = min.W
-	}
 	if max.W > 0 && layoutW > max.W {
 		layoutW = max.W
+	}
+	if min.W > 0 && layoutW < min.W {
+		layoutW = min.W // min-width wins over max-width (CSS 2.1 §10.4)
 	}
 
 	measureW := layoutW
@@ -178,11 +178,11 @@ func resolveFlowBlockSize(child Widget, cb Size, availW float32) (layoutW, heigh
 	if pref.H > 0 {
 		height = pref.H
 	}
-	if min.H > 0 && height < min.H {
-		height = min.H
-	}
 	if max.H > 0 && height > max.H {
 		height = max.H
+	}
+	if min.H > 0 && height < min.H {
+		height = min.H
 	}
 
 	intrinsicW = sz.W

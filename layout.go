@@ -313,7 +313,7 @@ func ownWidthAvail(avail Size, prefW, minW, maxW float32) Size {
 			w = minW
 		}
 	case maxW > 0 && (avail.W <= 0 || maxW < avail.W):
-		w = maxW
+		w = max(maxW, minW) // min-width wins over max-width (CSS 2.1 §10.4)
 	}
 	if w > 0 && w != avail.W {
 		avail.W = w
