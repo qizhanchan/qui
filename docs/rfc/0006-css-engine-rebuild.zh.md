@@ -534,4 +534,6 @@ q-browser WPT：cascade 82 → 165/865，cssom 1837 → 2721/3923，cssom-view 5
 
 本轮核查说明：5b 到 S10 各步提交时引用的 WPT 基线结果，实际读的是 03:38 的旧日志（脚本输出被重定向到 /dev/null）。在 0b00d7b 之前重新完整跑了 23 个基线，只有已知噪声，各套件计数都不低于记录值，所以这些提交的结论仍然成立。
 
-P7 未做：长度的插值（width/height/margin 需要每帧重新布局）、drop-shadow 插值、@starting-style；text-decoration-skip-ink（M45）、text-decoration-line 严格校验（L14）；background-attachment fixed/local（M42）、image-set（M06）、border-image（M55）、虚线圆角边框（L17）、混合模式（M52）；按类型注册的插值（长度、滤镜）、过渡改为比较计算值与 reversing、@starting-style；字体：注册表按宽度匹配、font-synthesis、font-optical-sizing: none、src 回退、font-display 时间线、FontFaceSet 状态；背景层与边框 painter；文本装饰向量；绘制分组；UA 样式表 CSS 化。
+| @starting-style、width/height 插值、过渡取消与结束顺序 | 84d229b | @starting-style 规则只在元素的起始样式里匹配：元素第一次有样式或从 display: none 恢复时，过渡从这个样式开始（css-transitions-2 §3.1）。width、height 在两个 px 长度之间插值，每帧写入盒子并重新布局；auto、百分比和 revert 这类关键字不改动盒子，动画写过的长度在动画结束时恢复。transition-property 不再覆盖的属性，其进行中的过渡会被取消；transitionend 在当帧终值写入之后才派发。css-transitions 318 → 372/2665 |
+
+P7 未做：margin/inset 等其余长度的插值、drop-shadow 插值；text-decoration-skip-ink（M45）、text-decoration-line 严格校验（L14）；background-attachment fixed/local（M42）、image-set（M06）、border-image（M55）、虚线圆角边框（L17）、混合模式（M52）；按类型注册的插值（长度、滤镜）、过渡改为比较计算值与 reversing、@starting-style；字体：注册表按宽度匹配、font-synthesis、font-optical-sizing: none、src 回退、font-display 时间线、FontFaceSet 状态；背景层与边框 painter；文本装饰向量；绘制分组；UA 样式表 CSS 化。
