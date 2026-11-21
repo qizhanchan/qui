@@ -25,6 +25,11 @@ type GridTrack struct {
 	// size on its axis (CSS `25%`); where that size is indefinite the
 	// track sizes as Auto.
 	Pct float32
+	// NoStretch marks an Auto track whose maximum is not `auto` (CSS
+	// min-content, max-content, fit-content()): free space does not
+	// stretch it (css-grid-2 §algo-stretch). An Auto track with a Max is
+	// never stretched either.
+	NoStretch bool
 	// MinMax marks a track with an explicit minimum. An Auto track shrinks
 	// to Min instead of its items' min-content floor. A Fixed track grows from
 	// Min only as far as the free space allows, so tracks that overflow the
@@ -94,7 +99,11 @@ type GridLayout struct {
 	// its row.
 	SizedItemsKeepSize bool
 	// AlignContent distributes the row tracks inside a definite grid height.
-	AlignContent AlignContent
+	// JustifyContent distributes the column tracks inside the grid width
+	// (CSS justify-content); its zero value packs them at the start, and
+	// AlignContentStretch (CSS `normal` on a grid) grows the auto tracks.
+	AlignContent   AlignContent
+	JustifyContent AlignContent
 	// Grid item alignment; default stretches auto-sized items on both axes.
 	AlignItems, JustifyItems AlignCross
 }
@@ -274,44 +283,15 @@ func (l GridLayout) ApplyWithRows(children []Widget, bounds Rect, rows func([]Re
 	// Grow auto rows so multi-row-spanning children (e.g. table rowspan) fit.
 	growAutoRowsForRowSpans(rowHeights, l.Rows, l.RowGap, colWidths, l.ColGap,
 		children, placements)
-	var rowStart float32
-	if free := bounds.H - trackSpan(rowHeights, l.RowGap, 0, len(rowHeights)); free > 0 {
-		switch l.AlignContent {
-		case AlignContentStretch:
-			n := 0
-			for _, tr := range l.Rows {
-				if tr.Kind == GridAuto {
-					n++
-				}
-			}
-			if n > 0 {
-				for i, tr := range l.Rows {
-					if tr.Kind == GridAuto {
-						rowHeights[i] += free / float32(n)
-					}
-				}
-			}
-		case AlignContentCenter:
-			rowStart = free / 2
-		case AlignContentEnd:
-			rowStart = free
-		case AlignContentSpaceBetween:
-			if len(rowHeights) > 1 {
-				l.RowGap += free / float32(len(rowHeights)-1)
-			}
-		case AlignContentSpaceAround:
-			extra := free / float32(len(rowHeights))
-			rowStart, l.RowGap = extra/2, l.RowGap+extra
-		case AlignContentSpaceEvenly:
-			extra := free / float32(len(rowHeights)+1)
-			rowStart, l.RowGap = extra, l.RowGap+extra
-		}
-	}
+	colStart := distributeGridContent(l.JustifyContent, l.Columns, colWidths, &l.ColGap,
+		bounds.W-trackSpan(colWidths, l.ColGap, 0, len(colWidths)))
+	rowStart := distributeGridContent(l.AlignContent, l.Rows, rowHeights, &l.RowGap,
+		bounds.H-trackSpan(rowHeights, l.RowGap, 0, len(rowHeights)))
 	if rows != nil {
 		bands := make([]Rect, len(rowHeights))
 		width := trackSpan(colWidths, l.ColGap, 0, len(colWidths))
 		for i, height := range rowHeights {
-			bands[i] = Rect{X: bounds.X, Y: bounds.Y + rowStart + trackOffset(rowHeights, l.RowGap, i), W: width, H: height}
+			bands[i] = Rect{X: bounds.X + colStart, Y: bounds.Y + rowStart + trackOffset(rowHeights, l.RowGap, i), W: width, H: height}
 		}
 		rows(bands)
 	}
@@ -322,12 +302,51 @@ func (l GridLayout) ApplyWithRows(children []Widget, bounds Rect, rows func([]Re
 		if !p.Explicit || p.Col < 0 || p.Row < 0 || p.Col >= len(l.Columns) || p.Row >= len(l.Rows) {
 			continue
 		}
-		cellX := bounds.X + trackOffset(colWidths, l.ColGap, p.Col)
+		cellX := bounds.X + colStart + trackOffset(colWidths, l.ColGap, p.Col)
 		cellY := bounds.Y + rowStart + trackOffset(rowHeights, l.RowGap, p.Row)
 		cellW := trackSpan(colWidths, l.ColGap, p.Col, p.ColSpan)
 		cellH := trackSpan(rowHeights, l.RowGap, p.Row, p.RowSpan)
 		ch.Layout(gridItemRect(ch, Rect{X: cellX, Y: cellY, W: cellW, H: cellH}, l.SizedItemsKeepSize, l.JustifyItems, l.AlignItems))
 	}
+}
+
+// distributeGridContent applies align-content / justify-content to one
+// axis's resolved tracks given the free space left in the grid container
+// (css-align-3 §align-justify-content, css-grid-2 §grid-align): stretch
+// grows the tracks whose maximum is auto equally (§algo-stretch), the
+// others offset the tracks (returned) or widen the gap. Without positive
+// free space nothing moves.
+func distributeGridContent(mode AlignContent, tracks []GridTrack, sizes []float32, gap *float32, free float32) (start float32) {
+	if free <= 0 || len(sizes) == 0 {
+		return 0
+	}
+	switch mode {
+	case AlignContentStretch:
+		var grow []int
+		for i, tr := range tracks {
+			if i < len(sizes) && tr.Kind == GridAuto && !tr.NoStretch && tr.Max <= 0 {
+				grow = append(grow, i)
+			}
+		}
+		for _, i := range grow {
+			sizes[i] += free / float32(len(grow))
+		}
+	case AlignContentCenter:
+		start = free / 2
+	case AlignContentEnd:
+		start = free
+	case AlignContentSpaceBetween:
+		if len(sizes) > 1 {
+			*gap += free / float32(len(sizes)-1)
+		}
+	case AlignContentSpaceAround:
+		extra := free / float32(len(sizes))
+		start, *gap = extra/2, *gap+extra
+	case AlignContentSpaceEvenly:
+		extra := free / float32(len(sizes)+1)
+		start, *gap = extra, *gap+extra
+	}
+	return start
 }
 
 // gridItemRect places a grid item in its cell: inside its margins, and
@@ -696,11 +715,13 @@ func (l GridLayout) resolveTracks(tracks []GridTrack, avail, gap float32,
 	if fractionSum > 0 {
 		remaining := max(avail-used, 0)
 		frozen := make([]bool, len(tracks))
+		// css-grid-2 §algo-find-fr-size: a flex factor sum below 1 counts
+		// as 1, so `.5fr` alone takes half the leftover space, not all.
 		for range len(tracks) + 1 {
 			if fractionSum <= 0 {
 				break
 			}
-			per := remaining / fractionSum
+			per := remaining / max(fractionSum, 1)
 			changed := false
 			for i, tr := range tracks {
 				if tr.Kind == GridFraction && !frozen[i] && floors[i] > per*tr.Size {
@@ -716,7 +737,7 @@ func (l GridLayout) resolveTracks(tracks []GridTrack, avail, gap float32,
 		}
 		for i, tr := range tracks {
 			if tr.Kind == GridFraction && !frozen[i] && fractionSum > 0 {
-				sizes[i] = remaining * tr.Size / fractionSum
+				sizes[i] = remaining * tr.Size / max(fractionSum, 1)
 			}
 		}
 	}

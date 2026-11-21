@@ -144,7 +144,7 @@ func (l FlexLayout) MaxContentWidth(children []Widget) float32 {
 }
 
 // MaxContentWidth: fixed columns count as their size; other columns as
-// their widest single-span item.
+// their widest item, spanning items included (gridIntrinsicColumns).
 func (l GridLayout) MaxContentWidth(children []Widget) float32 {
 	l = l.expandRepeat(children, 0)
 	var placements []GridItem
@@ -157,19 +157,7 @@ func (l GridLayout) MaxContentWidth(children []Widget) float32 {
 		}
 		return widest
 	}
-	cols := make([]float32, n)
-	for i, t := range l.Columns {
-		if t.Kind == GridFixed {
-			cols[i] = t.Size
-		}
-	}
-	for ci, c := range children {
-		gi := placements[ci]
-		if gi.ColSpan > 1 || gi.Col < 0 || gi.Col >= n || l.Columns[gi.Col].Kind == GridFixed {
-			continue
-		}
-		cols[gi.Col] = max(cols[gi.Col], maxContentMargined(c))
-	}
+	cols := l.gridIntrinsicColumns(children, placements, maxContentMargined)
 	// Flexible tracks share one fr size, including during max-content
 	// sizing. Auto-placed items contribute to their actual column.
 	var fr float32
