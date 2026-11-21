@@ -26,6 +26,10 @@ type Box struct {
 	// BorderPath resolves CSS percentage / elliptical corner radii against
 	// the final border box. inset is the border stroke's half width.
 	BorderPath func(bounds Rect, inset float32) *Path
+	// BorderRadii, set with BorderPath, returns the used horizontal and
+	// vertical corner radii (TL, TR, BR, BL) for bounds after the overlap
+	// scaling, so per-side borders can follow the same curve.
+	BorderRadii func(bounds Rect) (x, y [4]float32)
 
 	// paintBounds memoizes untransformedPaintBounds for one paint pass
 	// (qui.PaintPass); pbGen 0 = none.
@@ -851,7 +855,11 @@ func (b *Box) paintDecorations(canvas Canvas, bounds Rect) {
 
 	switch {
 	case hasPerSideBorders(st):
-		paintPerSideBorders(canvas, bounds, st)
+		if rx, ry := b.outerRadii(bounds, st, radius); st.BorderStyle == BorderSolid && rx != ([4]float32{}) {
+			paintRoundedSideBorders(canvas, bounds, st, rx, ry)
+		} else {
+			paintPerSideBorders(canvas, bounds, st)
+		}
 	case borderSize > 0 && border.A > 0:
 		if st.BorderStyle == BorderDashed || st.BorderStyle == BorderDotted {
 			// Uniform but non-solid: paint four dashed/dotted edges (radius
@@ -881,6 +889,137 @@ func (b *Box) paintDecorations(canvas Canvas, bounds Rect) {
 		} else {
 			canvas.StrokeRect(bounds, border, borderSize)
 		}
+	}
+}
+
+// outerRadii returns the used corner radii of the border box (TL, TR,
+// BR, BL), horizontal and vertical, after the CSS overlap scaling.
+func (b *Box) outerRadii(bounds Rect, st *Style, radius float32) (x, y [4]float32) {
+	if b.BorderRadii != nil {
+		return b.BorderRadii(bounds)
+	}
+	c := st.Corners.Resolved(radius)
+	if st.Corners.IsZero() {
+		c = CornerRadii{TL: radius, TR: radius, BR: radius, BL: radius}
+	}
+	x = [4]float32{max(c.TL, 0), max(c.TR, 0), max(c.BR, 0), max(c.BL, 0)}
+	scale := float32(1)
+	for _, e := range [][3]float32{{bounds.W, x[0], x[1]}, {bounds.W, x[3], x[2]}, {bounds.H, x[0], x[3]}, {bounds.H, x[1], x[2]}} {
+		if s := e[1] + e[2]; s > e[0] && s > 0 {
+			scale = min(scale, e[0]/s)
+		}
+	}
+	for i := range x {
+		x[i] *= scale
+	}
+	return x, x
+}
+
+// ellipticalRRectPath is a closed rounded rect with elliptical corners
+// (TL, TR, BR, BL), already scaled to fit.
+func ellipticalRRectPath(r Rect, x, y [4]float32) *Path {
+	return addEllipticalRRect(NewPath(), r, x, y)
+}
+
+// addEllipticalRRect appends ellipticalRRectPath's contour to p.
+func addEllipticalRRect(p *Path, r Rect, x, y [4]float32) *Path {
+	const k = float32(0.55228475)
+	l, t, rr, bb := r.X, r.Y, r.X+r.W, r.Y+r.H
+	p.MoveTo(l+x[0], t)
+	p.LineTo(rr-x[1], t)
+	p.CubicTo(rr-x[1]*(1-k), t, rr, t+y[1]*(1-k), rr, t+y[1])
+	p.LineTo(rr, bb-y[2])
+	p.CubicTo(rr, bb-y[2]*(1-k), rr-x[2]*(1-k), bb, rr-x[2], bb)
+	p.LineTo(l+x[3], bb)
+	p.CubicTo(l+x[3]*(1-k), bb, l, bb-y[3]*(1-k), l, bb-y[3])
+	p.LineTo(l, t+y[0])
+	p.CubicTo(l, t+y[0]*(1-k), l+x[0]*(1-k), t, l+x[0], t)
+	p.Close()
+	return p
+}
+
+// paintRoundedSideBorders paints solid per-side borders around rounded
+// corners (css-backgrounds-3 §corner-shaping): the border area is the
+// ring between the outer curve and the padding edge's curve, whose radii
+// are the outer ones less the adjacent border widths. A uniform color
+// fills the ring at once; otherwise each side takes the part of the ring
+// on its side of the corner diagonals, as Blink's BoxBorderPainter does.
+func paintRoundedSideBorders(canvas Canvas, b Rect, st *Style, ox, oy [4]float32) {
+	w := st.BorderWidths
+	inner := Rect{X: b.X + w.Left, Y: b.Y + w.Top, W: b.W - w.Left - w.Right, H: b.H - w.Top - w.Bottom}
+	ix := [4]float32{max(0, ox[0]-w.Left), max(0, ox[1]-w.Right), max(0, ox[2]-w.Right), max(0, ox[3]-w.Left)}
+	iy := [4]float32{max(0, oy[0]-w.Top), max(0, oy[1]-w.Top), max(0, oy[2]-w.Bottom), max(0, oy[3]-w.Bottom)}
+	ring := ellipticalRRectPath(b, ox, oy)
+	if inner.W > 0 && inner.H > 0 {
+		addEllipticalRRect(ring, inner, ix, iy)
+	}
+	sideColor := func(side Color) Color {
+		if side.A > 0 {
+			return side
+		}
+		return st.Border
+	}
+	type side struct {
+		width float32
+		color Color
+	}
+	sides := [4]side{{w.Top, sideColor(st.BorderColors.Top)}, {w.Right, sideColor(st.BorderColors.Right)},
+		{w.Bottom, sideColor(st.BorderColors.Bottom)}, {w.Left, sideColor(st.BorderColors.Left)}}
+	paint := Paint{Style: PaintFill, AntiAlias: true, FillRule: FillEvenOdd}
+	uniform := true
+	var first *side
+	for i := range sides {
+		if sides[i].width <= 0 {
+			continue
+		}
+		if first == nil {
+			first = &sides[i]
+		} else if sides[i].color != first.color {
+			uniform = false
+		}
+	}
+	if first == nil {
+		return
+	}
+	if uniform {
+		paint.Color = first.color
+		canvas.DrawShape(ShapePath{Path: ring}, paint)
+		return
+	}
+	// The wedges meet on the lines from each outer corner to the matching
+	// inner corner; they extend past the box so antialiasing stays inside
+	// the ring.
+	x0, y0, x3, y3 := b.X, b.Y, b.X+b.W, b.Y+b.H
+	x1, x2, y1, y2 := inner.X, inner.X+inner.W, inner.Y, inner.Y+inner.H
+	if x1 > x2 {
+		x1 = x0 + b.W*w.Left/max(w.Left+w.Right, 1e-6)
+		x2 = x1
+	}
+	if y1 > y2 {
+		y1 = y0 + b.H*w.Top/max(w.Top+w.Bottom, 1e-6)
+		y2 = y1
+	}
+	wedges := [4][4]Point{
+		{{x0, y0}, {x3, y0}, {x2, y1}, {x1, y1}},
+		{{x3, y0}, {x3, y3}, {x2, y2}, {x2, y1}},
+		{{x3, y3}, {x0, y3}, {x1, y2}, {x2, y2}},
+		{{x0, y3}, {x0, y0}, {x1, y1}, {x1, y2}},
+	}
+	for i, s := range sides {
+		if s.width <= 0 || s.color.A <= 0 {
+			continue
+		}
+		q := wedges[i]
+		// Push the wedge's outer edge outward so the clip never trims
+		// the ring's antialiased rim.
+		out := [4]Point{{0, -1}, {1, 0}, {0, 1}, {-1, 0}}[i]
+		clip := NewPath().MoveTo(q[0].X+out.X, q[0].Y+out.Y).LineTo(q[1].X+out.X, q[1].Y+out.Y).
+			LineTo(q[2].X, q[2].Y).LineTo(q[3].X, q[3].Y).Close()
+		d := canvas.Save()
+		canvas.ClipPath(clip)
+		paint.Color = s.color
+		canvas.DrawShape(ShapePath{Path: ring}, paint)
+		canvas.RestoreTo(d)
 	}
 }
 

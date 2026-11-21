@@ -103,6 +103,25 @@ func (r *borderRadiiSpec) path(b qui.Rect, inset float32) *qui.Path {
 	return p
 }
 
+// used returns the corner radii for b after the overlap scaling.
+func (r *borderRadiiSpec) used(b qui.Rect) (x, y [4]float32) {
+	scale := float32(1)
+	for i := range x {
+		x[i] = max(0, r.x[i].resolve(b.W))
+		y[i] = max(0, r.y[i].resolve(b.H))
+	}
+	for _, pair := range [][3]float32{{b.W, x[0], x[1]}, {b.W, x[3], x[2]}, {b.H, y[0], y[3]}, {b.H, y[1], y[2]}} {
+		if sum := pair[1] + pair[2]; sum > 0 {
+			scale = min(scale, pair[0]/sum)
+		}
+	}
+	for i := range x {
+		x[i] *= scale
+		y[i] *= scale
+	}
+	return x, y
+}
+
 func (l lenPct) resolve(ref float32) float32 { return l.px + l.pct*ref }
 
 // parseLenPct parses a length or percentage token.
@@ -998,9 +1017,9 @@ func (e *El) loadMaskSource(src string) maskSource {
 
 // applyMasking wires clip-path and mask-image onto the element's box.
 func (e *El) applyMasking(cs *ComputedStyle) {
-	e.Box.BorderPath = nil
+	e.Box.BorderPath, e.Box.BorderRadii = nil, nil
 	if r := cs.borderRadii; r != nil {
-		e.Box.BorderPath = r.path
+		e.Box.BorderPath, e.Box.BorderRadii = r.path, r.used
 	}
 	border, padding, margin := boxEdges(cs)
 	if c := cs.ClipPath; c != nil {
