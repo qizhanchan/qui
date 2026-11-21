@@ -410,7 +410,9 @@ func SelectPrimaryFontUnlocked(spec gfx.Font) *opentype.Font {
 			return f
 		}
 	}
-	// Nearest fallback: same family and closest weight, prefer exact italic.
+	// Nearest face of the family by the css-fonts-4 §5.2 matching order:
+	// style first (italic before upright for italic text, and the
+	// reverse), then weight by fontWeightRank.
 	// A family with no registered faces at all (a CSS generic like
 	// sans-serif, a font the app never loaded) is the default family, so
 	// it keeps the requested weight rather than collapsing to regular.
@@ -420,9 +422,9 @@ func SelectPrimaryFontUnlocked(spec gfx.Font) *opentype.Font {
 		if f == nil || k.family != want.family {
 			continue
 		}
-		score := absInt(int(k.weight) - int(want.weight))
+		score := fontWeightRank(int(want.weight), int(k.weight))
 		if k.italic != want.italic {
-			score += 1000
+			score += 1 << 20
 		}
 		if score < bestScore {
 			bestScore = score
@@ -574,14 +576,16 @@ func GlyphAdvanceUnits(f *opentype.Font, gid sfnt.GlyphIndex, buf *sfnt.Buffer) 
 	return adv.Round()
 }
 
-// authorFallbacksUnlocked resolves spec.Fallbacks to their faces at the
-// spec's weight and style, skipping unregistered families. Caller holds
-// FontCacheMu.
+// authorFallbacksUnlocked resolves the faces that follow the primary in
+// spec's chain from the author's side: the primary family's unicode-range
+// segments (SetFontFamilySegments), then each of spec.Fallbacks and its
+// segments, at the spec's weight and style, skipping unregistered
+// families. Caller holds FontCacheMu.
 func authorFallbacksUnlocked(spec gfx.Font) []*opentype.Font {
 	var out []*opentype.Font
-	for _, fam := range spec.Fallbacks {
+	face := func(fam string) {
 		if _, ok := fontFamilyNames[strings.ToLower(strings.TrimSpace(fam))]; !ok {
-			continue
+			return
 		}
 		s := spec
 		s.Family, s.Fallbacks = fam, nil
@@ -589,5 +593,66 @@ func authorFallbacksUnlocked(spec gfx.Font) []*opentype.Font {
 			out = append(out, f)
 		}
 	}
+	segments := func(fam string) {
+		for _, seg := range fontFamilySegments[strings.ToLower(strings.TrimSpace(fam))] {
+			face(seg)
+		}
+	}
+	segments(spec.Family)
+	for _, fam := range spec.Fallbacks {
+		face(fam)
+		segments(fam)
+	}
 	return out
+}
+
+// fontFamilySegments maps a family (lower-cased) to the families holding
+// its other unicode-range segments.
+var fontFamilySegments = map[string][]string{}
+
+// SetFontFamilySegments declares that family's characters may also come
+// from the segments families, in order: a web font split by @font-face
+// unicode-range (css-fonts-4 §4.5) registers each segment as its own
+// family and names them here, so they follow the family in every font
+// chain that uses it. A nil list removes the relation.
+func SetFontFamilySegments(family string, segments []string) {
+	FontCacheMu.Lock()
+	defer FontCacheMu.Unlock()
+	key := strings.ToLower(strings.TrimSpace(family))
+	if len(segments) == 0 {
+		delete(fontFamilySegments, key)
+	} else {
+		fontFamilySegments[key] = append([]string(nil), segments...)
+	}
+	ClearFontFaceCachesUnlocked()
+}
+
+// fontWeightRank orders an available weight for a desired one (lower is
+// better), as css-fonts-4 §5.2 step 4 does: for a desired weight in
+// 400–500, the weights from it up to 500 ascending, then those below it
+// descending, then those above 500 ascending; below 400, lighter weights
+// descending then heavier ascending; above 500, heavier ascending then
+// lighter descending.
+func fontWeightRank(want, have int) int {
+	switch {
+	case want >= 400 && want <= 500:
+		switch {
+		case have >= want && have <= 500:
+			return have - want
+		case have < want:
+			return 1000 + want - have
+		default:
+			return 2000 + have - want
+		}
+	case want < 400:
+		if have <= want {
+			return want - have
+		}
+		return 1000 + have - want
+	default:
+		if have >= want {
+			return have - want
+		}
+		return 1000 + want - have
+	}
 }

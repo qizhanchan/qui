@@ -295,6 +295,13 @@ func EmojiClusterEnd(runes []rune, start int) int { return typeset.EmojiClusterE
 // default — an unknown name would silently render as the default anyway.
 func FontFamilyRegistered(name string) bool { return typeset.FontFamilyRegistered(name) }
 
+// SetFontFamilySegments declares the families holding family's other
+// unicode-range segments (a web font split by @font-face unicode-range):
+// they follow family in every font chain that uses it.
+func SetFontFamilySegments(family string, segments []string) {
+	typeset.SetFontFamilySegments(family, segments)
+}
+
 // EnableSystemFonts makes family names the app never registered resolve
 // to fonts installed on the machine (every weight and style of the
 // family is registered on first use). Off by default: an app renders
