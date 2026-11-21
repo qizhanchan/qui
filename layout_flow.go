@@ -339,9 +339,21 @@ func edgeMargin(w Widget, bottom bool) marginRun {
 		// In particular an empty clearfix after a section must carry the
 		// section's bottom margin through to its containing block.
 		ct, cb := collapseEdges(c)
-		if !ct || !cb || MeasureChild(c, Size{W: max(1, w.Bounds().W)}).H != 0 {
+		if _, isCollapser := c.(MarginCollapser); isCollapser && (!ct || !cb) {
 			break
 		}
+		if _, run := c.(InlineLastLiner); run {
+			break // an inline run is never an empty block
+		}
+		if in := c.Style().ContentInsets(); in.Top != 0 || in.Bottom != 0 {
+			break // an empty leaf with a border or padding separates them
+		}
+		if MeasureChild(c, Size{W: max(1, w.Bounds().W)}).H != 0 {
+			break
+		}
+		// Its other margin adjoins too: the margins of an empty block
+		// collapse through it (CSS 2.1 §8.3.1).
+		r.merge(edgeMargin(c, !bottom))
 	}
 	return r
 }
@@ -565,7 +577,8 @@ func (f FlowLayout) run(children []Widget, bounds Rect, apply bool) (contentH, m
 			if bwm := m.Left + intrinsicW + m.Right; bwm > maxW {
 				maxW = bwm
 			}
-			if !clearing && !(top && !seenFlow) {
+			leading := top && !seenFlow && !clearing
+			if !clearing && !leading {
 				// The first child's top margin of a collapsing-through
 				// container belongs to the container's own top margin.
 				pending.merge(edgeMargin(child, false))
@@ -573,7 +586,13 @@ func (f FlowLayout) run(children []Widget, bounds Rect, apply bool) (contentH, m
 			seenFlow = true
 			through := h == 0 // an empty block: its margins adjoin each other
 			if through {
-				pending.merge(edgeMargin(child, true))
+				if leading {
+					// Both its margins belong to the container's top margin
+					// (edgeMargin), and the next block's top adjoins it too.
+					seenFlow = false
+				} else {
+					pending.merge(edgeMargin(child, true))
+				}
 			} else {
 				gap()
 			}

@@ -178,3 +178,32 @@ func TestFlowRightFloatJoinsPrecedingLine(t *testing.T) {
 		t.Errorf("float too wide for the line's rest at y=%v, want below (20)", wide.Bounds().Y)
 	}
 }
+
+// collapser is a flow container whose margins collapse with its children.
+type collapser struct {
+	Container
+}
+
+func (c *collapser) MarginsCollapseWithChildren() bool { return true }
+
+// An empty first child's margins collapse through it into the container's
+// top margin, and the next block's top margin adjoins them (CSS 2.1 §8.3.1).
+func TestFlowLeadingEmptyBlockCollapsesIntoParent(t *testing.T) {
+	empty := newFlowChild(0, 0, FlowBlock)
+	empty.Style().Margin = Insets{Top: 16, Bottom: 16}
+	next := newFlowChild(0, 30, FlowBlock)
+	host := &collapser{Container: *NewContainer(FlowLayout{}, empty, next)}
+	host.SetSelf(host)
+	host.Style().Padding = Insets{}
+	head := newFlowChild(0, 30, FlowBlock)
+	head.Style().Margin = Insets{Bottom: 20}
+	outer := NewContainer(FlowLayout{}, head, host)
+	outer.Style().Padding = Insets{}
+	outer.Layout(Rect{W: 200, H: 200})
+	if y := host.Bounds().Y; y != 50 {
+		t.Errorf("container y = %v, want 50 (max(20, 16, 16) below the header)", y)
+	}
+	if y := next.Bounds().Y; y != 50 {
+		t.Errorf("block after the empty one y = %v, want 50", y)
+	}
+}
