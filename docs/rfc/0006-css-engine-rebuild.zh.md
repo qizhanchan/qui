@@ -441,3 +441,22 @@ P2 剩余：
 P3 剩余并入后续阶段：
 - 动画与过渡作为级联 origin（M10）：需要按类型插值才有意义，和 05 的插值一起在 P7 做；
 - ComputedStyle 去掉“0 表示未设置”（S5 / 01 §2.4）：样式侧提供类型化的 Length 读取，由 P4.0 的新布局直接消费，旧的 qui.Style 映射随 widget 路径一起删除。
+
+### 2026-11-21 第四轮：P4 各格式化上下文（主 session）
+
+做法：P4.0 的 DocumentView / 片段树切换放到最后，先由 htmlcss 自有的 qui.Layout 引擎按格式化上下文逐个替换旧实现（`e.web()` 时启用；`QUI_OLD_GRID=1`、`QUI_OLD_FLEX=1` 回到旧路径）。qui 新增两个扩展点：`AbsoluteCBProvider`（grid area 作为 abs 子元素的包含块）和 `StaticPositioner`（flex 的 abs 静态位置）。WPT 布局测试改用 web 模式渲染。
+
+| 步骤 | 提交 | 结果 |
+|---|---|---|
+| grid 引擎 `gridng.go` | 1cdefce、e6b2e53 | 轨道列表与 auto-repeat、placement、受限贡献的轨道尺寸、`find the size of an fr`、对齐、RTL 镜像、gap、grid area 包含块、固有宽度（04-3、04-8）。css-grid 41 → 118 |
+| flex 引擎 `flexng.go` | 0b12100、d8d640b | 一个 line solver 覆盖 wrap / reverse / 溢出对齐（04-5、04-6）；百分比 basis 的确定性、自动最小尺寸（含内容最小值）、按内部 base size 缩放的 shrink、宽高比传递、abs 静态位置；`flex: <n>` 的 basis 改为 `0%`。css-flexbox 34 → 80 |
+| 尺寸关键字、浮动的 max-content、min 优先于 max | 8c217d8 | `width` / `min-width` / `max-width` 的 `min-content` / `max-content` / `fit-content`（css-sizing-3）；FlowLayout 的 max-content 让浮动并排累加（Chrome block ComputeMinMaxSizes）；min-width 在 flow、ownWidthAvail、MaxContentWidth 中都优先于 max-width。flex 列方向换行的固有宽度按行求和 |
+| baseline 自对齐与容器基线 | 6c75e2c | flex 行内 first / last baseline 共享组，行交叉尺寸取最大 ascent + descent；grid 按起始行 / 结束行分组；无基线时按 border box 下边合成，滚动容器的基线夹在 border box 内；flex / grid 容器记录基线来源项（css-flexbox §8.5 按书写方向取，css-grid §11.8） |
+
+WPT check-layout 总数 110 → 263/900。语料库 MEAN pos 61.8、size 87.5，各站点无回退（bbc-news 曾因 `min-width: fit-content` 回退，改为 min-width 上的 fit-content 以 min-content 为下界后恢复）。
+
+未覆盖、留给后续步骤：
+- writing-mode（vertical-*）整体未实现，flexbox/alignment 余下的基线用例大多依赖它；
+- table、fieldset、multicol、line-clamp 的基线（各自格式化上下文的步骤里做）；
+- react-dev 的差异来自 `content-visibility: auto`（css-contain-2），不是 flex；
+- 块级对齐（css-align/blocks 0/28）、abs 定位方程、margin strut、InlineItems、table 算法（D2）、subgrid。
