@@ -339,10 +339,12 @@ func evalContainerCondition(prelude string, env mqEnv) bool {
 	if len(vs) == 0 {
 		return true
 	}
+	unknown := false
+	env.unknown = &unknown
 	s := &mqStream{v: vs}
 	r, ok := s.condition(env, true)
 	s.ws()
-	return ok && s.end() && r == mqTrue
+	return ok && s.end() && r == mqTrue && !unknown
 }
 
 // normalizeTokens re-serializes a value so token-equal values compare

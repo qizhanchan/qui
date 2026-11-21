@@ -505,3 +505,45 @@ func (e *El) computedShorthand(cs *ComputedStyle, prop string, lhs []string) str
 	}
 	return ""
 }
+
+// InsetContainingBlock returns the element whose box an inset property of
+// e (styled cs) resolves against, and which area of it: for absolute
+// positioning the nearest positioned or transformed ancestor's padding box,
+// for fixed the nearest transformed ancestor's (nil: the viewport), for
+// relative and sticky the parent's content box (css-position-3 §2.1).
+func (e *El) InsetContainingBlock(cs *ComputedStyle) (cb *El, padding bool) {
+	if cs == nil {
+		cs = e.lastCS
+	}
+	if cs == nil {
+		return nil, false
+	}
+	switch cs.Position {
+	case "absolute", "fixed":
+		for p := e.inheritParent(); p != nil; p = p.inheritParent() {
+			pcs := p.lastCS
+			if pcs == nil {
+				continue
+			}
+			if pcs.Transform != nil || pcs.Filter != nil {
+				return p, true
+			}
+			if cs.Position == "absolute" && pcs.Position != "" && pcs.Position != "static" {
+				return p, true
+			}
+		}
+		return nil, true
+	}
+	return e.inheritParent(), false
+}
+
+// DisplayNone reports whether the element generates no box (display:
+// none, its own or an ancestor's).
+func (e *El) DisplayNone() bool {
+	for p := e; p != nil; p = p.inheritParent() {
+		if p.displayNone {
+			return true
+		}
+	}
+	return false
+}

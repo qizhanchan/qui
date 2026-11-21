@@ -52,6 +52,17 @@ type mqEnv struct {
 	// style answers a container style() query: (--name: value), or
 	// (--name) alone (value "" with hasValue false).
 	style func(name, value string, hasValue bool) mqResult
+	// unknown, when set, records that a <general-enclosed> or unknown
+	// feature was evaluated (container queries: such a query is false,
+	// as in Chrome, whatever its boolean structure).
+	unknown *bool
+}
+
+func (env mqEnv) sawUnknown() mqResult {
+	if env.unknown != nil {
+		*env.unknown = true
+	}
+	return mqUnknown
 }
 
 // mediaEnv is a document viewport's environment.
@@ -246,18 +257,18 @@ func (s *mqStream) inParens(env mqEnv) (mqResult, bool) {
 			if ok && inner.end() {
 				return r, true
 			}
-			return mqUnknown, true // <general-enclosed>
+			return env.sawUnknown(), true // <general-enclosed>
 		}
 		r, ok := evalFeature(trimCalcTokens(t.Children), env)
 		if !ok {
-			return mqUnknown, true
+			return env.sawUnknown(), true
 		}
 		return r, true
 	case csssyntax.Function:
 		if env.container && strings.EqualFold(t.Value, "style") && env.style != nil {
 			return evalStyleQuery(t.Children, env), true
 		}
-		return mqUnknown, true // <general-enclosed> (and scroll-state())
+		return env.sawUnknown(), true // <general-enclosed> (and scroll-state())
 	}
 	return mqFalse, false
 }
