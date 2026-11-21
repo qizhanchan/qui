@@ -3,9 +3,9 @@ package htmlcss
 import (
 	"math"
 	"sort"
-	"sync"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/qizhanchan/qui"
 	"github.com/qizhanchan/qui/htmlcss/internal/csscolor"
