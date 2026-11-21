@@ -75,9 +75,8 @@ var domStyleAllowlist = []domStyleAllow{
 	{"invalid", "margin", "margin-left", "01:H7", "an invalid margin shorthand evicts the earlier margin-left: 5px"},
 	{"invalid", "border", "border-top-width,border-top-color", "01:H7", "an invalid border-top shorthand (7px bogus) applies its width and drops the color"},
 	{"invalid", "padding", "padding-*", "01:M5", "padding: 10px bogus applies 10px and zeroes the bad component instead of dropping the declaration"},
-	{"invalid", "width", "width", "01:M2", "the unitless width: 100 is taken as 100px instead of being dropped"},
-	{"invalid", "height", "height", "01:M2", "the unitless height: 40 is taken as 40px instead of being dropped"},
 	{"invalid", "ls", "letter-spacing", "01:M2", "the unitless letter-spacing: 3 is taken as 3px instead of being dropped"},
+	{"invalid", "ti", "text-indent", "01:H7", "the unitless text-indent: 10 is rejected at compute time (M2) but not dropped at parse time, so it resets instead of keeping 10px"},
 	{"invalid", "fs-neg", "font-size", "01:H7", "a negative font-size is applied instead of being dropped"},
 	{"invalid", "fstyle", "font-style", "01:H7", "font-style: bogus resets italic instead of being dropped"},
 	{"invalid", "lh", "line-height", "01:H7", "a negative line-height resets the earlier 24px instead of being dropped"},
@@ -114,26 +113,14 @@ var domStyleAllowlist = []domStyleAllow{
 	{"keywords", "rl", "color,border-top-color,padding-top", "01:H9", "revert-layer is not a CSS-wide keyword"},
 
 	// Cascade layers (layers.html).
-	{"layers", "imp-reversed", "color,border-top-color", "01:M6", "!important does not reverse layer order"},
-	{"layers", "imp-layered", "color,border-top-color", "01:M6", "layered !important does not beat unlayered !important"},
-	{"layers", "padding", "padding-left", "01:M6", "!important does not reverse layer order"},
-	{"layers", "sub-after", "color,border-top-color", "01:M6", "a nested layer c.d sorts after its parent layer c's own rules"},
 
 	// Units (units.html).
-	{"units", "font-rem", "font-size", "01:H1", "rem in the font shorthand resolves against 16px, not the root font size"},
-	{"units", "font-rem-quoted", "font-size", "01:H1", "rem in a value holding quotes is not rewritten and resolves against 16px"},
-	{"units", "abs-*", "margin-*,padding-left,text-indent", "01:L4", "absolute units in/cm/mm/Q/pc are not parsed"},
 	{"units", "rel-lh", "margin-*,padding-*", "01:M18", "lh, rlh, rex and rch are not parsed"},
 	{"units", "rel-ric", "margin-*", "01:M18", "ric and rcap are not parsed"},
 	{"units", "rel-font", "padding-left", "01:M18", "cap is approximated"},
 	{"units", "fs-[ec][xh]", "font-size", "01:M18", "font-size's own ex / ch do not resolve against the parent's font"},
-	{"units", "op-*", "opacity", "01:M1", "opacity takes no percentage or calc()"},
 
 	// Custom properties, var() and env() (vars.html).
-	{"vars", "cycle-self", "color,border-top-color", "01:M3", "a self-referencing custom property is rescued by its own fallback"},
-	{"vars", "cycle-self-nofb", "color,border-top-color", "01:M3", "a self-referencing custom property is rescued by its own fallback"},
-	{"vars", "cycle-two", "color,border-top-color,background-color", "01:M3", "a two-element cycle with fallbacks is not guaranteed-invalid"},
-	{"vars", "env-*", "margin-*,padding-left", "01:H2", "env() is not implemented"},
 	{"vars", "logical*", "margin-*,padding-top,padding-bottom", "01:M4", "var() in a logical shorthand is split before substitution"},
 	{"vars", "token-px", "margin-left", "01:M15", "var(--n)px concatenates into a length instead of staying two tokens"},
 }
@@ -282,8 +269,8 @@ func cssValue(cs *ComputedStyle, prop string) (string, bool) {
 		}
 		return cs.Display, true
 	case "visibility":
-		if cs.Hidden {
-			return "hidden", true
+		if cs.Visibility != "" {
+			return cs.Visibility, true
 		}
 		return "visible", true
 	case "position":

@@ -4880,8 +4880,12 @@ func objectFit(cs *ComputedStyle) qui.ImageFit {
 	switch strings.ToLower(strings.TrimSpace(cs.raw["object-fit"])) {
 	case "cover":
 		return qui.ImageCover
-	case "contain", "scale-down":
+	case "contain":
 		return qui.ImageContain
+	case "none":
+		return qui.ImageNone
+	case "scale-down":
+		return qui.ImageScaleDown
 	}
 	return qui.ImageStretch
 }

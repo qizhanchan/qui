@@ -280,6 +280,12 @@ const (
 	// scale to cover, cropping overflow (center)
 	ImageCover = gfx.ImageCover
 
+	// natural size, centered, cropped (CSS object-fit: none)
+	ImageNone = gfx.ImageNone
+
+	// the smaller of none and contain (CSS object-fit: scale-down)
+	ImageScaleDown = gfx.ImageScaleDown
+
 	// fill the box (100% 100%), aspect ignored
 	ImageStretch = gfx.ImageStretch
 
@@ -313,6 +319,12 @@ func AdjustBrightness(c Color, delta float32) Color { return gfx.AdjustBrightnes
 // form and rely on the zero value; this helper is for code that needs a
 // starting Paint to mutate.
 func DefaultPaint(color Color) Paint { return gfx.DefaultPaint(color) }
+
+// FitScale returns the scale an image of iw×ih takes in a w×h box under
+// fit (CSS object-fit), and whether the box crops it; 0 for ImageStretch.
+func FitScale(fit ImageFit, iw, ih, w, h float32) (scale float32, crop bool) {
+	return gfx.FitScale(fit, iw, ih, w, h)
+}
 
 // DrawVector is a thin shim that forwards to the canvas's own DrawVector
 // method. Kept as a free function for the historical call sites (svg

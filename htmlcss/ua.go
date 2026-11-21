@@ -271,7 +271,12 @@ func uaDeclarations(tag string) []Declaration {
 	case "p":
 		return decls("margin", "1em 0")
 	case "strong", "b":
-		return decls("font-weight", "bold")
+		// HTML §15.3.4: `b, strong { font-weight: bolder; }` — relative to
+		// the parent, so <b> inside a 300-weight paragraph is 400.
+		return decls("font-weight", "bolder")
+	case "mark":
+		// HTML §15.3.4: `mark { background: yellow; color: black; }`.
+		return decls("background-color", "yellow", "color", "black")
 	case "table":
 		// A table's width is its border box, as in Chrome's UA sheet.
 		return decls("border-spacing", "2px", "box-sizing", "border-box")

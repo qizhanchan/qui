@@ -1,0 +1,45 @@
+<!doctype html>
+<html><head><style>
+/* RFC 0006 P1: color and paint fixes (merged/05 H01, H03, M11, M12). */
+body { color: rgb(34, 34, 34); }
+
+/* H01: rgb() is strict — an invalid one is dropped (the color inherits),
+   not read as black. */
+#r1 { color: rgb(255, 0, 0, 0.5, 9); }
+#r2 { color: rgb(255 0 0 0.5); }
+#r3 { color: rgb(255, 0%, 0); }
+#r4 { color: rgb(255, 0, 0 / 0.5); }
+#r5 { color: rgb(0 128 0 / 50%); }
+#r6 { color: rgb(0% 50% 100% / 50%); }
+#r7 { color: rgba(0, 0, 255, .5); }
+#r8 { color: rgb(0 128 0) x; }
+#r9 { color: rgb(10, 20, 30, 40%); }
+#r10 { background-color: rgb(1, 2, 3, 0); }
+#r11 { color: rgb(300 -5 128); }
+
+/* H03: the background color sits in the final layer, anywhere in it. */
+#bg1 { background: url(missing.png) #f5f5f5 no-repeat; }
+#bg2 { background: linear-gradient(red, blue), rgb(0, 128, 0); }
+#bg3 { background: none, rgb(0, 0, 255) url(missing.png) center / cover; }
+#bg4 { background: url(missing.png) no-repeat; background-color: rgb(1, 2, 3); }
+#bg5 { background: rgb(0, 128, 0) none; }
+</style></head><body>
+<div id="r1">five args</div>
+<div id="r2">alpha without slash</div>
+<div id="r3">mixed legacy</div>
+<div id="r4">slash in legacy</div>
+<div id="r5">modern alpha</div>
+<div id="r6">percent modern</div>
+<div id="r7">rgba legacy</div>
+<div id="r8">trailing token</div>
+<div id="r9">legacy percent alpha</div>
+<div id="r10">zero alpha</div>
+<div id="r11">clamped channels</div>
+<div id="bg1">url color repeat</div>
+<div id="bg2">gradient then color layer</div>
+<div id="bg3">color in last layer</div>
+<div id="bg4">longhand after</div>
+<div id="bg5">color first</div>
+<!-- M11 / M12: UA mark; link styling only on :link. -->
+<p id="mp">text <mark id="mk">marked</mark> <a id="a1" href="#x">link</a> <a id="a2">placeholder</a></p>
+</body></html>

@@ -8,13 +8,14 @@ import (
 // stylesEqualFields compares the non-variable, non-state part without
 // reflecting over hundreds of scalar fields on each style read. The field
 // coverage test fails if a new ComputedStyle field is omitted here.
-const styleEqualFieldCount = 169
+const styleEqualFieldCount = 170
 
 func stylesEqualFields(a, b *ComputedStyle) bool {
 	if a.HyphensAuto != b.HyphensAuto ||
 		a.Language != b.Language ||
 		a.Display != b.Display ||
 		a.Hidden != b.Hidden ||
+		a.Visibility != b.Visibility ||
 		a.Color != b.Color ||
 		a.HasColor != b.HasColor ||
 		a.ColorOwn != b.ColorOwn ||

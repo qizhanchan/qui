@@ -150,8 +150,11 @@ type BoxTransform struct {
 	Matrix *Matrix
 	// OX, OY are the transform-origin as a fraction of the box (0..1), applied
 	// only when HasOrigin; otherwise the box center (0.5, 0.5) is used.
-	OX, OY    float32
-	HasOrigin bool
+	OX, OY float32
+	// OXPx, OYPx add a length to the origin (CSS `transform-origin: 10px
+	// 50%`, `calc(50% + 4px)`), applied with HasOrigin.
+	OXPx, OYPx float32
+	HasOrigin  bool
 	// Resolve, when non-nil, supersedes Matrix and the decomposed fields:
 	// it builds the transform (about the origin) for a w×h box, so
 	// percentage translations follow the box's size (CSS translate(50%)).
@@ -647,11 +650,12 @@ func boxTransformMatrix(bounds Rect, t *BoxTransform) Matrix {
 		return IdentityMatrix()
 	}
 	ox, oy := float32(0.5), float32(0.5)
+	var oxPx, oyPx float32
 	if t.HasOrigin {
-		ox, oy = t.OX, t.OY
+		ox, oy, oxPx, oyPx = t.OX, t.OY, t.OXPx, t.OYPx
 	}
-	cx := bounds.X + ox*bounds.W
-	cy := bounds.Y + oy*bounds.H
+	cx := bounds.X + ox*bounds.W + oxPx
+	cy := bounds.Y + oy*bounds.H + oyPx
 	m := TranslateMatrix(cx, cy)
 	if t.Resolve != nil {
 		return m.Concat(t.Resolve(bounds.W, bounds.H)).Concat(TranslateMatrix(-cx, -cy))

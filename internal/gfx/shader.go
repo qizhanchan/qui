@@ -210,10 +210,30 @@ func SolidShader(c Color) Shader { return solidShader{c: c} }
 type ImageFit uint8
 
 const (
-	ImageStretch ImageFit = iota // fill the box (100% 100%), aspect ignored
-	ImageCover                   // scale to cover, cropping overflow (center)
-	ImageContain                 // scale to fit inside, letterboxing (center)
+	ImageStretch   ImageFit = iota // fill the box (100% 100%), aspect ignored
+	ImageCover                     // scale to cover, cropping overflow (center)
+	ImageContain                   // scale to fit inside, letterboxing (center)
+	ImageNone                      // natural size, centered, cropped (CSS object-fit: none)
+	ImageScaleDown                 // the smaller of none and contain (CSS object-fit: scale-down)
 )
+
+// FitScale returns the scale an image of iw×ih takes in a w×h box under
+// fit (css-images-3 §5.5), and whether the box crops it. Stretch has no
+// single scale; it returns 0.
+func FitScale(fit ImageFit, iw, ih, w, h float32) (scale float32, crop bool) {
+	contain := min(w/iw, h/ih)
+	switch fit {
+	case ImageCover:
+		return max(w/iw, h/ih), true
+	case ImageContain:
+		return contain, false
+	case ImageNone:
+		return 1, true
+	case ImageScaleDown:
+		return min(1, contain), false
+	}
+	return 0, false
+}
 
 // imageShader samples an image onto Bounds per Fit. Pixels outside the mapped
 // region (contain letterbox) return transparent; edges clamp otherwise.
@@ -241,11 +261,8 @@ func (s imageShader) ColorAt(x, y float32) Color {
 		dispW, dispH := iw*sc, ih*sc
 		u = (nx*s.bounds.W + (dispW-s.bounds.W)/2) / dispW
 		v = (ny*s.bounds.H + (dispH-s.bounds.H)/2) / dispH
-	case ImageContain:
-		sc := s.bounds.W / iw
-		if h := s.bounds.H / ih; h < sc {
-			sc = h
-		}
+	case ImageContain, ImageNone, ImageScaleDown:
+		sc, _ := FitScale(s.fit, iw, ih, s.bounds.W, s.bounds.H)
 		dispW, dispH := iw*sc, ih*sc
 		px := nx*s.bounds.W - (s.bounds.W-dispW)/2
 		py := ny*s.bounds.H - (s.bounds.H-dispH)/2

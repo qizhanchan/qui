@@ -56,7 +56,7 @@ func buildCustomPropTable(parent *ComputedStyle, m map[string]string) (map[strin
 			if v == "inherit" || v == "unset" {
 				continue
 			}
-			if strings.Contains(v, "var(") {
+			if hasSubstitution(v) {
 				r.raw[k] = v
 				delete(props, k)
 			} else {
@@ -82,7 +82,7 @@ func resolveMapVars(m, props map[string]string) map[string]string {
 		if strings.HasPrefix(k, "--") {
 			continue // custom props aren't consumed as normal properties
 		}
-		if strings.Contains(v, "var(") {
+		if hasSubstitution(v) {
 			if sub, ok := r.substitute(v); ok {
 				out[k] = sub
 			}
@@ -97,29 +97,44 @@ func resolveMapVars(m, props map[string]string) map[string]string {
 // values (and receives newly resolved ones); raw holds this node's own
 // declarations still containing var(); visiting detects cycles.
 type varResolver struct {
-	done     map[string]string
-	raw      map[string]string
-	visiting map[string]bool
-	invalid  map[string]bool
+	done    map[string]string
+	raw     map[string]string
+	stack   []string // custom properties being substituted (the guards)
+	cyclic  map[string]bool
+	invalid map[string]bool
 }
 
 // resolveProp returns the resolved value of custom property name, or
 // false when it is unset or invalid (a cycle member, or too long).
+//
+// Cycles follow css-values-5 §7.3 (substitution contexts): meeting a
+// property already being substituted marks every property on the guard
+// stack from it onward as cyclic, and a cyclic property is invalid at
+// computed-value time even if a fallback let its own substitution finish
+// (`--a: var(--a, red)` is invalid, not red).
 func (r *varResolver) resolveProp(name string) (string, bool) {
 	if v, ok := r.done[name]; ok {
 		return v, true
 	}
 	raw, ok := r.raw[name]
-	if !ok || r.invalid[name] || r.visiting[name] {
-		return "", false // unset, known-bad, or a cycle back to itself
+	if !ok || r.invalid[name] {
+		return "", false // unset or known-bad
 	}
-	if r.visiting == nil {
-		r.visiting = map[string]bool{}
+	for i, g := range r.stack {
+		if g == name {
+			if r.cyclic == nil {
+				r.cyclic = map[string]bool{}
+			}
+			for _, p := range r.stack[i:] {
+				r.cyclic[p] = true
+			}
+			return "", false
+		}
 	}
-	r.visiting[name] = true
+	r.stack = append(r.stack, name)
 	v, ok := r.substitute(raw)
-	delete(r.visiting, name)
-	if !ok {
+	r.stack = r.stack[:len(r.stack)-1]
+	if !ok || r.cyclic[name] {
 		if r.invalid == nil {
 			r.invalid = map[string]bool{}
 		}
@@ -130,16 +145,45 @@ func (r *varResolver) resolveProp(name string) (string, bool) {
 	return v, true
 }
 
-// substitute replaces every var(--name[, fallback]) in value. It fails
-// when a reference is unresolvable with no (valid) fallback, or the
-// result grows past maxVarExpansion.
+// hasSubstitution reports whether a value holds an arbitrary substitution
+// function qui resolves at computed-value time: var() or env().
+func hasSubstitution(v string) bool {
+	return strings.Contains(v, "var(") || strings.Contains(v, "env(")
+}
+
+// isIdentByte reports whether c can continue a CSS identifier (css-syntax-3
+// §4.2 ident code point, by byte; non-ASCII counts).
+func isIdentByte(c byte) bool {
+	return c == '-' || c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c >= 0x80
+}
+
+// uaEnvironment is the UA-defined environment variables (css-env-1 §2),
+// with the values a desktop window without a notch, an on-screen keyboard
+// or a folding screen has — the set and defaults Blink starts every
+// document with (style_environment_variables.cc).
+var uaEnvironment = map[string]string{
+	"safe-area-inset-top": "0px", "safe-area-inset-right": "0px",
+	"safe-area-inset-bottom": "0px", "safe-area-inset-left": "0px",
+	"safe-area-max-inset-top": "0px", "safe-area-max-inset-right": "0px",
+	"safe-area-max-inset-bottom": "0px", "safe-area-max-inset-left": "0px",
+	"keyboard-inset-top": "0px", "keyboard-inset-right": "0px",
+	"keyboard-inset-bottom": "0px", "keyboard-inset-left": "0px",
+	"keyboard-inset-width": "0px", "keyboard-inset-height": "0px",
+	"preferred-text-scale": "1",
+}
+
+// substitute replaces every var(--name[, fallback]) and env(name[,
+// fallback]) in value. It fails when a reference is unresolvable with no
+// (valid) fallback, or the result grows past maxVarExpansion.
 func (r *varResolver) substitute(value string) (string, bool) {
-	if !strings.Contains(value, "var(") {
+	if !hasSubstitution(value) {
 		return value, true
 	}
 	var b strings.Builder
 	for i := 0; i < len(value); {
-		if !strings.HasPrefix(value[i:], "var(") {
+		isVar := strings.HasPrefix(value[i:], "var(")
+		isEnv := !isVar && strings.HasPrefix(value[i:], "env(") && (i == 0 || !isIdentByte(value[i-1]))
+		if !isVar && !isEnv {
 			b.WriteByte(value[i])
 			i++
 			continue
@@ -160,7 +204,15 @@ func (r *varResolver) substitute(value string) (string, bool) {
 		}
 		inner := value[i+4 : j]
 		name, fallback := splitVarArgs(inner) // between '(' and ')'
-		repl, ok := r.resolveProp(strings.TrimSpace(name))
+		var repl string
+		var ok bool
+		if isEnv {
+			// css-env-1 §3: a UA-defined name (no index arguments) takes
+			// its value; anything else falls back, or is invalid.
+			repl, ok = uaEnvironment[strings.TrimSpace(name)]
+		} else {
+			repl, ok = r.resolveProp(strings.TrimSpace(name))
+		}
 		if !ok {
 			if fallback == "" && len(splitTopLevel(inner, ',')) < 2 {
 				return "", false
@@ -207,7 +259,7 @@ func sameCustomProps(inherited, m map[string]string) bool {
 		if !strings.HasPrefix(k, "--") {
 			continue
 		}
-		if strings.Contains(v, "var(") {
+		if hasSubstitution(v) {
 			return false
 		}
 		if pv, ok := inherited[k]; !ok || pv != v {

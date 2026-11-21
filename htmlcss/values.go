@@ -252,44 +252,100 @@ func parseHexColor(s string) (qui.Color, bool) {
 	return qui.Color{}, false
 }
 
+// parseRGBColor parses rgb() / rgba() strictly (css-color-4 §5.1): the
+// legacy comma form takes three numbers or three percentages plus an
+// optional alpha; the modern space form takes any mix of number /
+// percentage / none, then an optional `/ alpha`. Anything else — a stray
+// token, a missing channel, relative `rgb(from …)` — fails the whole
+// color, so the declaration does not silently become black.
 func parseRGBColor(s string) (qui.Color, bool) {
 	open := strings.IndexByte(s, '(')
-	closeI := strings.IndexByte(s, ')')
-	if open < 0 || closeI < 0 || closeI < open {
+	if open < 0 || !strings.HasSuffix(s, ")") {
 		return qui.Color{}, false
 	}
-	fields := strings.FieldsFunc(s[open+1:closeI], func(r rune) bool {
-		return r == ',' || r == ' ' || r == '/'
-	})
-	if len(fields) < 3 {
+	if fn := strings.TrimSpace(s[:open]); fn != "rgb" && fn != "rgba" {
 		return qui.Color{}, false
 	}
-	r := parseColorComponent(fields[0])
-	g := parseColorComponent(fields[1])
-	b := parseColorComponent(fields[2])
-	a := float32(1)
-	if len(fields) >= 4 {
-		// parseAlpha takes a percentage too (`rgb(0 0 0 / 50%)`) and
-		// clamps to [0,1], matching parseHSLColor.
-		if v, ok := parseAlpha(fields[3]); ok {
-			a = v
+	inner := s[open+1 : len(s)-1]
+	var ch [3]string
+	alpha := ""
+	legacy := strings.Contains(inner, ",")
+	if legacy {
+		parts := strings.Split(inner, ",")
+		if len(parts) != 3 && len(parts) != 4 {
+			return qui.Color{}, false
+		}
+		for i := range parts {
+			parts[i] = strings.TrimSpace(parts[i])
+			if parts[i] == "" || strings.ContainsAny(parts[i], " \t\n/") {
+				return qui.Color{}, false
+			}
+		}
+		copy(ch[:], parts[:3])
+		if len(parts) == 4 {
+			alpha = parts[3]
+		}
+		// All three channels are numbers or all are percentages.
+		pct := strings.HasSuffix(ch[0], "%")
+		for _, c := range ch[1:] {
+			if strings.HasSuffix(c, "%") != pct {
+				return qui.Color{}, false
+			}
+		}
+	} else {
+		main, a, hasSlash := strings.Cut(inner, "/")
+		f := strings.Fields(main)
+		if len(f) != 3 {
+			return qui.Color{}, false
+		}
+		copy(ch[:], f)
+		if hasSlash {
+			af := strings.Fields(a)
+			if len(af) != 1 {
+				return qui.Color{}, false
+			}
+			alpha = af[0]
 		}
 	}
-	return qui.Color{R: r, G: g, B: b, A: a}, true
+	var rgb [3]float32
+	for i, c := range ch {
+		v, ok := parseRGBChannel(c, !legacy)
+		if !ok {
+			return qui.Color{}, false
+		}
+		rgb[i] = v
+	}
+	a := float32(1)
+	if alpha != "" {
+		if alpha == "none" && !legacy {
+			a = 0
+		} else if v, ok := parseAlpha(alpha); ok {
+			a = v
+		} else {
+			return qui.Color{}, false
+		}
+	}
+	return qui.Color{R: rgb[0], G: rgb[1], B: rgb[2], A: a}, true
 }
 
-func parseColorComponent(s string) float32 {
-	s = strings.TrimSpace(s)
+// parseRGBChannel parses one rgb() channel to 0..1: a number (0..255) or
+// a percentage, clamped; `none` (modern syntax only) is 0.
+func parseRGBChannel(s string, allowNone bool) (float32, bool) {
+	if s == "none" {
+		return 0, allowNone
+	}
 	if strings.HasSuffix(s, "%") {
-		if v, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 32); err == nil {
-			return clamp01(float32(v) / 100)
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 32)
+		if err != nil {
+			return 0, false
 		}
-		return 0
+		return clamp01(float32(v) / 100), true
 	}
-	if v, err := strconv.ParseFloat(s, 32); err == nil {
-		return clamp01(float32(v) / 255)
+	v, ok := parseNumber(s)
+	if !ok {
+		return 0, false
 	}
-	return 0
+	return clamp01(v / 255), true
 }
 
 func hexByte(s string) (int, bool) {
@@ -319,20 +375,71 @@ const initialRemPx = 16
 
 var reRemUnit = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)rem\b`)
 
-// resolveRemUnits rewrites rem lengths in a declared value to px. Strings
-// and url() are left alone.
+// resolveRemUnits rewrites rem lengths in a declared value to px. Quoted
+// strings and url() are left alone — only those, not the whole value, so
+// `font: 1rem "Inter"` still resolves its size (css-values-4 §6.1.1: rem
+// is the root element's font-size wherever it appears).
 func resolveRemUnits(v string, rem float32) string {
-	if strings.ContainsAny(v, `"'`) || strings.Contains(v, "url(") || !reRemUnit.MatchString(v) {
+	if !reRemUnit.MatchString(v) {
 		return v
 	}
-	return reRemUnit.ReplaceAllStringFunc(v, func(m string) string {
-		sub := reRemUnit.FindStringSubmatch(m)
-		n, err := strconv.ParseFloat(sub[2], 32)
-		if err != nil {
-			return m
-		}
-		return sub[1] + strconv.FormatFloat(float64(float32(n)*rem), 'f', -1, 32) + "px"
+	return mapOutsideStrings(v, func(seg string) string {
+		return reRemUnit.ReplaceAllStringFunc(seg, func(m string) string {
+			sub := reRemUnit.FindStringSubmatch(m)
+			n, err := strconv.ParseFloat(sub[2], 32)
+			if err != nil {
+				return m
+			}
+			return sub[1] + strconv.FormatFloat(float64(float32(n)*rem), 'f', -1, 32) + "px"
+		})
 	})
+}
+
+// mapOutsideStrings applies fn to the parts of a declared value outside
+// quoted strings and url(...) (css-syntax-3 §4: each is one token, never a
+// dimension), keeping those verbatim.
+func mapOutsideStrings(v string, fn func(string) string) string {
+	if !strings.ContainsAny(v, `"'`) && !strings.Contains(strings.ToLower(v), "url(") {
+		return fn(v)
+	}
+	var b strings.Builder
+	start := 0
+	for i := 0; i < len(v); {
+		c := v[i]
+		end := -1
+		switch {
+		case c == '"' || c == '\'':
+			end = skipToByte(v, i+1, c)
+		case (c == 'u' || c == 'U') && i+4 <= len(v) && strings.EqualFold(v[i:i+4], "url(") &&
+			(i == 0 || !isIdentByte(v[i-1])):
+			end = skipToByte(v, i+4, ')')
+		}
+		if end < 0 {
+			i++
+			continue
+		}
+		if i > start {
+			b.WriteString(fn(v[start:i]))
+		}
+		b.WriteString(v[i:end])
+		start, i = end, end
+	}
+	if start < len(v) {
+		b.WriteString(fn(v[start:]))
+	}
+	return b.String()
+}
+
+// skipToByte returns the index just past the first unescaped c at or after
+// i (len(v) when there is none).
+func skipToByte(v string, i int, c byte) int {
+	for i < len(v) && v[i] != c {
+		if v[i] == '\\' {
+			i++
+		}
+		i++
+	}
+	return min(i+1, len(v))
 }
 
 // parseLength converts a CSS length to logical pixels. em is relative to
@@ -364,26 +471,57 @@ func parseLength(s string, fontSize, pctRef float32) (float32, bool) {
 		if v, ok := parseFloat(strings.TrimSuffix(s, "rem")); ok {
 			return v * initialRemPx, true
 		}
+		return 0, false
 	case strings.HasSuffix(s, "em"):
 		if v, ok := parseFloat(strings.TrimSuffix(s, "em")); ok {
-			if fontSize <= 0 {
-				fontSize = 16
+			// font-size: 0 is a real size (css-fonts-4 §2.5), so 1em of it
+			// is 0. Only a caller with no font at all (negative) gets 16.
+			if fontSize < 0 {
+				fontSize = initialRemPx
 			}
 			return v * fontSize, true
 		}
-	case strings.HasSuffix(s, "pt"):
-		if v, ok := parseFloat(strings.TrimSuffix(s, "pt")); ok {
-			return v * 96 / 72, true
-		}
+		return 0, false
 	case strings.HasSuffix(s, "%"):
 		if v, ok := parseFloat(strings.TrimSuffix(s, "%")); ok {
 			return v / 100 * pctRef, true
 		}
-	default:
-		// Unitless number → treat as px.
-		return parseFloat(s)
+		return 0, false
+	}
+	for _, u := range cssPxPerUnit {
+		if strings.HasSuffix(s, u.unit) {
+			if v, ok := parseFloat(strings.TrimSuffix(s, u.unit)); ok {
+				return v * u.px, true
+			}
+			return 0, false
+		}
+	}
+	// A bare number is a <length> only when it is zero (css-values-4 §6:
+	// "for zero lengths the unit identifier is optional"); the unitless
+	// quirky length is quirks-mode only (§deprecated-quirky-length).
+	if v, ok := parseFloat(s); ok && v == 0 {
+		return 0, true
 	}
 	return 0, false
+}
+
+// cssPxPerUnit is the px size of the absolute length units (css-values-4
+// §6.2.1: 1in = 2.54cm = 96px, 1pt = 1/72in, 1pc = 12pt, 1Q = 1/4mm).
+var cssPxPerUnit = [...]struct {
+	unit string
+	px   float32
+}{
+	{"cm", 96 / 2.54}, {"mm", 96 / 25.4}, {"q", 96 / 101.6},
+	{"in", 96}, {"pt", 96.0 / 72}, {"pc", 16},
+}
+
+// parseLengthOrNumber is parseLength that also takes a bare number: a
+// calc() operand (`calc(2 * 8px)`), whose type checking is not modeled.
+func parseLengthOrNumber(s string, fontSize, pctRef float32) (float32, bool) {
+	if v, ok := parseLength(s, fontSize, pctRef); ok {
+		return v, true
+	}
+	return parseFloat(s)
 }
 
 // parseRound resolves CSS Values 4 round() with the optional rounding strategy.
@@ -532,14 +670,10 @@ func parseMinMaxClamp(s string, fontSize, pctRef float32) (float32, bool) {
 		if len(vals) != 3 {
 			return 0, false
 		}
+		// css-values-4 §10.3: clamp(MIN, VAL, MAX) is max(MIN, min(VAL,
+		// MAX)), so MIN wins when it exceeds MAX.
 		lo, val, hi := vals[0], vals[1], vals[2]
-		if val < lo {
-			val = lo
-		}
-		if val > hi {
-			val = hi
-		}
-		return val, true
+		return max(lo, min(val, hi)), true
 	}
 	return 0, false
 }
@@ -740,7 +874,7 @@ done:
 	if p.numbersOnly {
 		return parseFloat(tok)
 	}
-	return parseLength(tok, p.fontSize, p.pctRef)
+	return parseLengthOrNumber(tok, p.fontSize, p.pctRef)
 }
 
 // parseCSSURL extracts the target of a CSS `url(...)` value, stripping optional

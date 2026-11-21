@@ -40,12 +40,64 @@ func expandShorthands(m map[string]string) {
 	if v, ok := m["inset"]; ok {
 		expandInset(v, m)
 	}
+	for _, p := range placeShorthands {
+		if v, ok := m[p.name]; ok {
+			expandPlace(v, p.align, p.justify, p.name == "place-content", m)
+		}
+	}
 	if v, ok := m["grid-template"]; ok {
 		expandGridTemplate(v, m)
 	}
 	if v, ok := m["grid"]; ok && !strings.Contains(strings.ToLower(v), "auto-flow") {
 		expandGridTemplate(v, m)
 	}
+}
+
+// placeShorthands are the css-align-3 place-* shorthands (§5.3, §6.3,
+// §6.4): `<align> <justify>?`.
+var placeShorthands = []struct{ name, align, justify string }{
+	{"place-content", "align-content", "justify-content"},
+	{"place-items", "align-items", "justify-items"},
+	{"place-self", "align-self", "justify-self"},
+}
+
+// expandPlace expands a place-* shorthand: the first value sets the align
+// longhand, the second the justify one; a lone value is copied — except
+// that place-content's justify-content takes `start` when the value is a
+// <baseline-position> (css-align-3 §5.3). A multi-word value (`first
+// baseline`, `safe center`, `legacy left`) counts as one.
+func expandPlace(v, align, justify string, content bool, m map[string]string) {
+	var vals []string
+	pending := ""
+	for _, t := range strings.Fields(strings.ToLower(v)) {
+		switch t {
+		case "first", "last", "safe", "unsafe", "legacy":
+			if pending != "" {
+				return
+			}
+			pending = t
+			continue
+		}
+		if pending != "" {
+			t = pending + " " + t
+			pending = ""
+		}
+		vals = append(vals, t)
+	}
+	if pending == "legacy" {
+		vals, pending = append(vals, "legacy"), ""
+	}
+	if pending != "" || len(vals) == 0 || len(vals) > 2 {
+		return // invalid: the longhands keep their values
+	}
+	a, j := vals[0], vals[0]
+	if len(vals) == 2 {
+		j = vals[1]
+	} else if content && strings.HasSuffix(a, "baseline") {
+		j = "start"
+	}
+	setIfAbsent(m, align, a)
+	setIfAbsent(m, justify, j)
 }
 
 // expandGridTemplate expands `grid-template` (and the template form of
@@ -124,6 +176,9 @@ var shorthandLonghands = func() map[string][]string {
 		"outline":         {"outline-width", "outline-style", "outline-color"},
 		"overflow":        {"overflow-x", "overflow-y"},
 		"gap":             {"row-gap", "column-gap"},
+		"place-content":   {"align-content", "justify-content"},
+		"place-items":     {"align-items", "justify-items"},
+		"place-self":      {"align-self", "justify-self"},
 		"text-decoration": {"text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness"},
 		"list-style":      {"list-style-type", "list-style-position", "list-style-image"},
 		"border-radius": {"border-top-left-radius", "border-top-right-radius",
@@ -150,6 +205,41 @@ var shorthandLonghands = func() map[string][]string {
 	m["border"] = border
 	return m
 }()
+
+// legacyNameAliases maps a legacy name to the property it is an alias of
+// (css-cascade-5 §2.1, css-align-3 §8.1 for the grid-*-gap names; the
+// -webkit- set follows the alias_for entries of Blink's
+// css_properties.json5). The cascade folds an alias under the standard
+// name, so `gap: 4px; grid-gap: 8px` and `grid-gap: 8px; gap: 4px` both let
+// the later one win.
+var legacyNameAliases = map[string]string{
+	"grid-gap": "gap", "grid-row-gap": "row-gap", "grid-column-gap": "column-gap",
+	"word-wrap":                     "overflow-wrap",
+	"-webkit-user-select":           "user-select",
+	"-webkit-app-region":            "app-region",
+	"-webkit-appearance":            "appearance",
+	"-webkit-clip-path":             "clip-path",
+	"-webkit-transform":             "transform",
+	"-webkit-transform-origin":      "transform-origin",
+	"-webkit-box-shadow":            "box-shadow",
+	"-webkit-filter":                "filter",
+	"-webkit-opacity":               "opacity",
+	"-webkit-box-sizing":            "box-sizing",
+	"-webkit-border-radius":         "border-radius",
+	"-webkit-flex":                  "flex",
+	"-webkit-flex-basis":            "flex-basis",
+	"-webkit-flex-direction":        "flex-direction",
+	"-webkit-flex-flow":             "flex-flow",
+	"-webkit-flex-grow":             "flex-grow",
+	"-webkit-flex-shrink":           "flex-shrink",
+	"-webkit-flex-wrap":             "flex-wrap",
+	"-webkit-order":                 "order",
+	"-webkit-justify-content":       "justify-content",
+	"-webkit-align-content":         "align-content",
+	"-webkit-align-items":           "align-items",
+	"-webkit-align-self":            "align-self",
+	"-webkit-font-feature-settings": "font-feature-settings",
+}
 
 func setIfAbsent(m map[string]string, key, val string) {
 	if val == "" {

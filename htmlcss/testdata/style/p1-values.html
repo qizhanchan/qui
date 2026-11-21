@@ -1,0 +1,68 @@
+<!doctype html>
+<html><head><style>
+/* RFC 0006 P1: value fixes (merged/01 H1, M1, M2, M5, L2, L4, M22;
+   merged/05 H02, M02). */
+html { font-size: 20px; }
+body { color: rgb(34, 34, 34); }
+
+/* H1: rem inside the font shorthand is the root's font size, also next
+   to a quoted family name. */
+#f1 { font: 1.5rem "Times New Roman", serif; }
+#f2 { font: italic bold 2rem/1.5 serif; }
+#f3 { font: 1rem/2rem serif; letter-spacing: 0.1rem; }
+
+/* L4: absolute units. */
+#u1 { margin-left: 1in; margin-right: 2.54cm; margin-top: 10mm;
+      margin-bottom: 40Q; padding-left: 1pc; padding-right: 12pt; }
+
+/* M2: a non-zero bare number is not a length; zero is. */
+#n1 { margin-left: 20; padding-top: 0; padding-left: 15; }
+
+/* L2: clamp(MIN, VAL, MAX) with MIN > MAX is MIN. */
+#c1 { margin-left: clamp(30px, 10px, 20px); margin-right: clamp(5px, 50px, 20px);
+      padding-left: clamp(1px, 4px, 9px); }
+
+/* M1: opacity takes a percentage and calc(). */
+#o1 { opacity: 50%; }
+#o2 { opacity: calc(0.25 * 2); }
+#o3 { opacity: 150%; }
+
+/* M5: one bad component invalidates the whole box shorthand. */
+#b1 { margin: 5px bogus 7px; }
+#b2 { padding: 4px -2px; }
+#b3 { margin: 1px auto 3px; }
+
+/* H02: font-size 0 is a real size; 1em of it is 0. */
+#z { font-size: 0; }
+#z2 { font-size: 2em; margin-left: 1em; }
+
+/* M22: visibility inherits; a descendant can say visible again. */
+#vh { visibility: hidden; }
+#vv { visibility: visible; }
+
+/* M02: bolder / lighter are relative to the inherited weight. */
+#w1 { font-weight: 300; }
+#w4 { font-weight: 700; }
+#w6 { font-weight: 800; }
+#w7 { font-weight: lighter; }
+#w8 { font-weight: 950; }
+</style></head><body>
+<div id="f1">font rem quoted</div>
+<div id="f2">font rem line-height</div>
+<div id="f3">font rem/rem</div>
+<div id="u1">units</div>
+<div id="n1">unitless</div>
+<div id="c1">clamp</div>
+<div id="o1">opacity %</div>
+<div id="o2">opacity calc</div>
+<div id="o3">opacity clamps</div>
+<div id="b1">margin bogus</div>
+<div id="b2">padding negative</div>
+<div id="b3">margin auto</div>
+<div id="z">zero<span id="z2">em of zero</span></div>
+<div id="vh">hidden<span id="vh2">inherits</span><span id="vv">visible<span id="vv2">again</span></span></div>
+<p id="w1">light <b id="w2">bolder of 300</b> <strong id="w3">strong<b id="w3b">nested</b></strong></p>
+<p id="w4">bold <b id="w5">bolder of 700</b></p>
+<p id="w6">extra <b id="w6b">bolder of 800</b><span id="w7">lighter of 800</span></p>
+<p id="w8"><b id="w9">bolder of 950</b><span id="w10" style="font-weight: lighter">lighter of 950</span></p>
+</body></html>
