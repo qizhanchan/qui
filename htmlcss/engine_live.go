@@ -82,6 +82,8 @@ type StyleEngine struct {
 	// changed, or an inline child folded into their runs did.
 	reflow  map[*El]bool
 	pending bool
+	// inHasAnchors guards markHasAnchors against marking anchors of anchors.
+	inHasAnchors bool
 	// mustApply, during a scoped flush, holds the elements that were
 	// dirtied or need a reflow: they re-apply their style even when it
 	// computes the same (restyleWalk).
@@ -651,8 +653,11 @@ func (eng *StyleEngine) addReflow(e *El) {
 // structural selectors only the children that were never styled under e
 // need a style (removals and reorders change nothing); with them, e's
 // subtree is restyled (positions changed for every child).
-func (eng *StyleEngine) childrenChanged(e *El) {
+func (eng *StyleEngine) childrenChanged(e *El, changed []*El) {
 	eng.distributionDirty = true
+	// Its widget list is rebuilt after the flush in every case
+	// (SetElementChildren defers it here).
+	eng.addReflow(e)
 	if e.tag == "slot" && len(e.assigned) == 0 && shadowScope(e.node) != nil && eng.slotChange != nil {
 		eng.slotChange(e)
 	}
@@ -670,22 +675,51 @@ func (eng *StyleEngine) childrenChanged(e *El) {
 			}
 		}
 	}
+	if has {
+		// Formal :has() invalidation (P5.3): an inserted or removed
+		// subtree carrying a feature some :has() argument names flips
+		// at most the anchors above it (and their preceding siblings).
+		for _, ke := range changed {
+			if eng.hasArgRelevant(ke.node) {
+				eng.markHasAnchors(e, ke)
+			}
+		}
+	}
 	switch {
-	case has:
-		eng.markDirtyKind(e, dirtyParent)
 	case structural:
 		eng.markDirtyKind(e, dirtySelf)
 	default:
 		// e's own style stands; its arrangement of the new list doesn't
 		// (recorded first: without a window each mark flushes at once).
-		eng.addReflow(e)
-		for _, k := range e.elementKids {
-			if ke, ok := k.(*El); ok && (ke.lastCS == nil || ke.styledIn != e) {
+		for _, ke := range changed {
+			if ke.elParent == e && (ke.lastCS == nil || ke.styledIn != e) {
 				eng.markDirtyKind(ke, dirtySelf)
 			}
 		}
 		eng.markReflow(e)
 	}
+}
+
+// changedKids lists the elements that differ between two child lists:
+// those between their common prefix and suffix (an append is the tail).
+func changedKids(old, cur []qui.Widget) []*El {
+	pre := 0
+	for pre < len(old) && pre < len(cur) && old[pre] == cur[pre] {
+		pre++
+	}
+	suf := 0
+	for suf < len(old)-pre && suf < len(cur)-pre && old[len(old)-1-suf] == cur[len(cur)-1-suf] {
+		suf++
+	}
+	var out []*El
+	for _, list := range [][]qui.Widget{old[pre : len(old)-suf], cur[pre : len(cur)-suf]} {
+		for _, k := range list {
+			if ke, ok := k.(*El); ok {
+				out = append(out, ke)
+			}
+		}
+	}
+	return out
 }
 
 // markDirtyKind records e with reach k and coalesces a scoped restyle onto
@@ -701,13 +735,34 @@ func (eng *StyleEngine) markDirtyKind(e *El, k dirtyKind) {
 	} else {
 		eng.noteUnknownChange(e)
 	}
+	eng.recordDirty(e, k)
+	if k >= dirtySelf && !eng.inHasAnchors && eng.hasHasRule() {
+		// A change at e can flip a :has() on an ancestor (or one's
+		// preceding sibling): those anchors restyle, not a whole scope.
+		eng.markHasAnchors(e.elParent, e)
+	}
+	eng.schedule()
+}
+
+// withHasMemo turns on the sheet's :has() cache for a style pass and
+// returns its release. Nested passes share the outer cache.
+func (eng *StyleEngine) withHasMemo() func() {
+	sheet := eng.sheet
+	if sheet == nil || !sheet.HasHas || sheet.hasMemo != nil {
+		return func() {}
+	}
+	sheet.hasMemo = map[hasMemoKey]bool{}
+	return func() { sheet.hasMemo = nil }
+}
+
+// recordDirty records e with reach k without scheduling a flush.
+func (eng *StyleEngine) recordDirty(e *El, k dirtyKind) {
 	if eng.dirty == nil {
 		eng.dirty = map[*El]dirtyKind{}
 	}
 	if old, ok := eng.dirty[e]; !ok || k > old {
 		eng.dirty[e] = k
 	}
-	eng.schedule()
 }
 
 // schedule coalesces a flush onto the next frame via the window's job
@@ -767,6 +822,7 @@ func (eng *StyleEngine) FlushPendingStyles() {
 // style isn't known yet (first style pass still pending).
 func (eng *StyleEngine) flush() {
 	eng.styleGen++
+	defer eng.withHasMemo()()
 	if debugStyle {
 		defer eng.logFlush(len(eng.dirty), time.Now(), eng.styled, eng.applied, eng.pass)()
 	}
@@ -1325,6 +1381,7 @@ func (eng *StyleEngine) ResetStats() { eng.statsBase = eng.stats }
 // the scoped flush instead.
 func (eng *StyleEngine) Restyle() {
 	eng.styleGen++
+	defer eng.withHasMemo()()
 	eng.stats.FullRestyles++
 	eng.prepareShadowTrees()
 	eng.dirty = nil // a full pass satisfies any pending scoped work

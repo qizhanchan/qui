@@ -92,9 +92,9 @@ func TestRadialGradientGeometry(t *testing.T) {
 		rx, ry float32
 		cx, cy float32
 	}{
-		{"radial-gradient(red, blue)", 141.42, 70.71, 100, 50},                       // ellipse farthest-corner
-		{"radial-gradient(circle, red, blue)", 111.80, 111.80, 100, 50},              // circle farthest-corner
-		{"radial-gradient(circle closest-side, red, blue)", 50, 50, 100, 50},         //
+		{"radial-gradient(red, blue)", 141.42, 70.71, 100, 50},               // ellipse farthest-corner
+		{"radial-gradient(circle, red, blue)", 111.80, 111.80, 100, 50},      // circle farthest-corner
+		{"radial-gradient(circle closest-side, red, blue)", 50, 50, 100, 50}, //
 		{"radial-gradient(ellipse farthest-side at 20% 30%, red, blue)", 160, 70, 40, 30},
 		{"radial-gradient(40px, red, blue)", 40, 40, 100, 50},
 		{"radial-gradient(50% 25%, red, blue)", 100, 25, 100, 50},

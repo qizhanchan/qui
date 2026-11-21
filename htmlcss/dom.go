@@ -37,6 +37,9 @@ type Node struct {
 	Text      string // text content for TextNode
 	Children  []*Node
 	Parent    *Node
+	// sibHint is n's last known index in its parent's Children: sibling
+	// lookups try it before scanning (an append leaves every hint valid).
+	sibHint int
 	// StyleOnlyParent marks a Parent link that exists for the cascade only:
 	// n is NOT among Parent.Children. A portal's content (mounted into the
 	// overlay stack, outside the tree) links to the element that declared
@@ -153,18 +156,31 @@ func nextElementSibling(n *Node) *Node {
 		return nil
 	}
 	sibs := p.Children
-	for i, c := range sibs {
-		if c != n {
-			continue
+	i := nodeChildIndex(p, n)
+	if i < 0 {
+		return nil
+	}
+	for _, s := range sibs[i+1:] {
+		if s.Type == ElementNode {
+			return s
 		}
-		for _, s := range sibs[i+1:] {
-			if s.Type == ElementNode {
-				return s
-			}
-		}
-		break
 	}
 	return nil
+}
+
+// nodeChildIndex is n's index in p.Children (-1 when absent), through n's
+// index hint when it still holds.
+func nodeChildIndex(p, n *Node) int {
+	if i := n.sibHint; i >= 0 && i < len(p.Children) && p.Children[i] == n {
+		return i
+	}
+	for i, c := range p.Children {
+		if c == n {
+			n.sibHint = i
+			return i
+		}
+	}
+	return -1
 }
 
 // prevElementSibling returns the nearest preceding sibling that is an
@@ -176,13 +192,7 @@ func prevElementSibling(n *Node) *Node {
 		return nil
 	}
 	sibs := p.Children
-	idx := -1
-	for i, c := range sibs {
-		if c == n {
-			idx = i
-			break
-		}
-	}
+	idx := nodeChildIndex(p, n)
 	for i := idx - 1; i >= 0; i-- {
 		if sibs[i].Type == ElementNode {
 			return sibs[i]

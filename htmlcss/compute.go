@@ -847,6 +847,9 @@ func stateRulesDiffer(n *Node, sheet *Stylesheet, st selectorState, rest *restMa
 
 // mergedDeclsRest is mergedDecls recording (record) or reusing rest.
 func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMatches, record bool, parents ...*ComputedStyle) map[string]string {
+	if sheet.hasMemo != nil && st.hasMemo == nil && st.resting() {
+		st.hasMemo = sheet.hasMemo
+	}
 	// The matched declarations are scratch: reuse a buffer across calls
 	// (growing it per element was a fifth of a heavy page's cascade).
 	bufp := declBufPool.Get().(*[]matchedDecl)

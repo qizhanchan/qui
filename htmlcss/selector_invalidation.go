@@ -77,65 +77,121 @@ func (eng *StyleEngine) hasIdentityInHas(e *El, name string, previous []string) 
 	return false
 }
 
-// hasScope is the restyle scope a change at e needs because of :has(): a
-// :has() can only flip on an element its compound could match (hasKeys)
-// that is e or an ancestor of e — descendant arguments look down at e — or
-// a sibling of one of those — sibling arguments (`:has(+ x)`, `:has(~ x y)`)
-// look sideways and down. The scope is the parent of the topmost such
-// ancestor, which covers the flipped element, everything it styles through
-// descendant and sibling combinators, and e. ok is false when no :has()
-// subject can be involved: the caller's ordinary scope stands. Chrome
-// narrows :has() invalidation the same way, by the subject compound's
-// features.
-func (eng *StyleEngine) hasScope(e *El) (scope *El, ok bool) {
-	var keys, ctx []*structKeys
+// hasSets gathers the :has() bookkeeping of the author and framework
+// sheets: the anchor compounds' keys (and context keys), the argument
+// compounds' keys, and whether a :has() is non-subject or reaches
+// siblings.
+func (eng *StyleEngine) hasSets() (keys, ctx, args []*structKeys, nonSubject, sibling, thenSibling bool) {
 	if eng.sheet != nil && eng.sheet.HasHas {
 		keys = append(keys, &eng.sheet.hasKeys)
 		ctx = append(ctx, &eng.sheet.hasCtxKeys)
+		args = append(args, &eng.sheet.hasArgKeys)
+		nonSubject, sibling, thenSibling = eng.sheet.hasNonSubject, eng.sheet.hasSiblingArg, eng.sheet.hasThenSibling
 	}
 	frameworkCSS.mu.RLock()
 	if frameworkCSS.has {
-		k, c := frameworkCSS.hasKeys, frameworkCSS.hasCtxKeys
+		k, c, a := frameworkCSS.hasKeys, frameworkCSS.hasCtxKeys, frameworkCSS.hasArgKeys
 		keys = append(keys, &k)
 		ctx = append(ctx, &c)
+		args = append(args, &a)
+		nonSubject = nonSubject || frameworkCSS.hasNonSubject
+		sibling = sibling || frameworkCSS.hasSiblingArg
+		thenSibling = thenSibling || frameworkCSS.hasThenSibling
 	}
 	frameworkCSS.mu.RUnlock()
-	match := func(ks []*structKeys, n *El) bool {
-		if n == nil || n.node == nil {
+	return
+}
+
+func matchKeys(ks []*structKeys, n *El) bool {
+	if n == nil || n.node == nil {
+		return false
+	}
+	for _, k := range ks {
+		if k.relevant(n.node) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasArgRelevant reports whether n's subtree holds an element carrying a
+// feature some :has() argument names: only then can inserting or removing
+// it flip a :has().
+func (eng *StyleEngine) hasArgRelevant(n *Node) bool {
+	_, _, args, _, _, _ := eng.hasSets()
+	var walk func(n *Node) bool
+	walk = func(n *Node) bool {
+		if n == nil {
 			return false
 		}
-		for _, k := range ks {
-			if k.relevant(n.node) {
+		for _, k := range args {
+			if k.relevant(n) {
+				return true
+			}
+		}
+		for _, c := range n.Children {
+			if walk(c) {
 				return true
 			}
 		}
 		return false
 	}
-	var top *El
-	for a := e; a != nil; a = a.elParent {
-		// a is a candidate subject when its compound could match, or when
-		// it lies inside a context element of a keyless one.
-		hit := match(keys, a) || match(ctx, a.elParent)
-		if !hit && a.elParent != nil {
-			for _, w := range a.elParent.elementKids {
-				if s, isEl := w.(*El); isEl && s != a && match(keys, s) {
-					hit = true
-					break
+	return walk(n)
+}
+
+// markHasAnchors records for restyle the elements whose :has() a change
+// at x (a child of parent, or one just removed from it) can flip
+// (selectors-4 :has(), Blink's :has invalidation): parent and its
+// ancestors whose compound could carry the :has(), and — when an argument
+// reaches siblings — the preceding siblings of x and of each ancestor.
+// An anchor restyles alone (its descendants only as far as they inherit a
+// change) unless a :has() sits in a non-subject compound, which styles
+// its subtree.
+func (eng *StyleEngine) markHasAnchors(parent, x *El) {
+	if parent == nil {
+		return
+	}
+	keys, ctx, _, nonSubject, sibling, thenSibling := eng.hasSets()
+	kind := dirtyStyleAttr
+	switch {
+	case thenSibling:
+		kind = dirtyParent // the anchor's following siblings too
+	case nonSubject:
+		kind = dirtySelf
+	}
+	eng.inHasAnchors = true
+	defer func() { eng.inHasAnchors = false }()
+	mark := func(a *El) {
+		if a.lastCS != nil {
+			eng.recordDirty(a, kind)
+		}
+	}
+	child := x
+	for a := parent; a != nil; child, a = a, a.elParent {
+		if matchKeys(keys, a) || matchKeys(ctx, a.elParent) {
+			mark(a)
+		}
+		if sibling && child != nil {
+			for _, w := range a.elementKids {
+				s, ok := w.(*El)
+				if !ok {
+					continue
+				}
+				if s == child {
+					break // only preceding siblings look forward
+				}
+				if matchKeys(keys, s) {
+					mark(s)
+				}
+			}
+			if child.elParent != a {
+				// child was removed: any sibling may have preceded it.
+				for _, w := range a.elementKids {
+					if s, ok := w.(*El); ok && matchKeys(keys, s) {
+						mark(s)
+					}
 				}
 			}
 		}
-		if hit {
-			top = a
-		}
 	}
-	if top == nil {
-		return nil, false
-	}
-	if top.elParent != nil {
-		return top.elParent, true
-	}
-	if eng.roots[top] || top.shadowHost != nil {
-		return top, true
-	}
-	return nil, false
 }

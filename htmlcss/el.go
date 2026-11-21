@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -404,6 +405,9 @@ type El struct {
 	// visibleDesc marks a visibility: hidden element with a visible
 	// descendant, which it must still draw.
 	visibleDesc bool
+	// kidHint is the element's last known index in its parent's
+	// elementKids (KidIndex).
+	kidHint int
 	// mask-image: url() source, cached by URL (applyMasking).
 	maskSrc    maskSource
 	maskSrcURL string
@@ -767,14 +771,19 @@ func (e *El) ContributesMinContent() bool {
 // reconciler's SetChildren hook), mirrors them into the backing node tree
 // for selector matching, attaches the widgets, then marks a restyle.
 func (e *El) SetElementChildren(kids []qui.Widget) {
+	old := e.elementKids
 	e.elementKids = kids
 	e.flowKids = nil // stale runs may reference removed children; restyle rebuilds
 	e.node.Children = e.node.Children[:0]
 	for _, k := range kids {
 		if ke, ok := k.(*El); ok {
+			ke.node.sibHint = len(e.node.Children)
+			e.node.Children = append(e.node.Children, ke.node)
+			if ke.elParent == e && ke.node.Parent == e.node {
+				continue // kept: already adopted
+			}
 			ke.node.Parent = e.node
 			ke.elParent = e
-			e.node.Children = append(e.node.Children, ke.node)
 			// This El is now a child of e, so it's no longer a restyle
 			// root — its style comes from e's subtree walk.
 			if e.engine != nil {
@@ -782,9 +791,73 @@ func (e *El) SetElementChildren(kids []qui.Widget) {
 			}
 		}
 	}
-	e.syncChildren()
+	// A styled element in a live engine re-syncs its widgets in the
+	// reflow childrenChanged records (once per flush, not per append:
+	// 25,000 appends would each rebuild the list); otherwise now.
+	if e.engine == nil || e.lastCS == nil || e.engine.root == nil {
+		e.syncChildren()
+	}
 	if e.engine != nil {
-		e.engine.childrenChanged(e)
+		e.engine.childrenChanged(e, changedKids(old, kids))
+	}
+}
+
+// InsertElementChild inserts child before ref (nil: appends) — the DOM's
+// insertBefore / appendChild without rebuilding the child list: O(1) for
+// an append. child must not already be a child of e.
+func (e *El) InsertElementChild(child *El, ref *El) {
+	at := len(e.elementKids)
+	nodeAt := len(e.node.Children)
+	if ref != nil && ref.elParent == e {
+		if i := nodeChildIndex(e.node, ref.node); i >= 0 {
+			nodeAt = i
+		}
+		for i := len(e.elementKids) - 1; i >= 0; i-- { // usually near the end
+			if e.elementKids[i] == qui.Widget(ref) {
+				at = i
+				break
+			}
+		}
+	}
+	e.elementKids = slices.Insert(e.elementKids, at, qui.Widget(child))
+	child.kidHint = at
+	e.node.Children = slices.Insert(e.node.Children, nodeAt, child.node)
+	child.node.sibHint = nodeAt
+	child.node.Parent = e.node
+	child.elParent = e
+	e.flowKids = nil
+	if e.engine != nil {
+		e.engine.unregister(child)
+	}
+	if e.engine == nil {
+		e.syncChildren() // a styled element re-syncs in the reflow, an unstyled one when styled
+	}
+	if e.engine != nil {
+		e.engine.childrenChanged(e, []*El{child})
+	}
+}
+
+// RemoveElementChild removes child (a child of e) without rebuilding the
+// child list.
+func (e *El) RemoveElementChild(child *El) {
+	if child == nil || child.elParent != e {
+		return
+	}
+	if i := nodeChildIndex(e.node, child.node); i >= 0 {
+		e.node.Children = slices.Delete(e.node.Children, i, i+1)
+	}
+	for i := len(e.elementKids) - 1; i >= 0; i-- {
+		if e.elementKids[i] == qui.Widget(child) {
+			e.elementKids = slices.Delete(e.elementKids, i, i+1)
+			break
+		}
+	}
+	e.flowKids = nil
+	if e.engine == nil {
+		e.syncChildren()
+	}
+	if e.engine != nil {
+		e.engine.childrenChanged(e, []*El{child})
 	}
 }
 
@@ -1548,11 +1621,6 @@ func (e *El) inheritParent() *El {
 // the topmost of those, so it is styled from a known parent. :has() widens
 // it like restyleScope. Detached elements return nil.
 func (e *El) selfScope(local ...bool) *El {
-	if (len(local) == 0 || !local[0]) && e.engine != nil && e.engine.hasHasRule() {
-		if s, ok := e.engine.hasScope(e); ok {
-			return s
-		}
-	}
 	s := e
 	for {
 		p := s.inheritParent()
@@ -1579,11 +1647,6 @@ func (e *El) restyleScope() *El {
 	// isolated document/portal root so all of those ancestors (and inherited
 	// descendants) are recomputed correctly. The common case, without :has,
 	// retains the narrower parent scope below.
-	if e.engine != nil && e.engine.hasHasRule() {
-		if s, ok := e.engine.hasScope(e); ok {
-			return s
-		}
-	}
 	if e.elParent != nil {
 		return e.elParent
 	}

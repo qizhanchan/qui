@@ -198,6 +198,24 @@ type selectorState struct {
 	activeNodes  []*Node
 	// starting matches @starting-style rules too (the starting style).
 	starting bool
+	// hasMemo is the sheet's :has() cache, set for resting-state matching
+	// during a style pass.
+	hasMemo map[hasMemoKey]bool
+}
+
+// hasMemoKey identifies one :has() argument evaluated at one anchor.
+type hasMemoKey struct {
+	anchor *Node
+	arg    *compound
+}
+
+// resting reports the plain resting state (no interactive pseudo can
+// match, no scope): the state :has() results may be cached for.
+func (st selectorState) resting() bool {
+	return !st.hover && !st.focus && !st.focusWithin && !st.active && !st.focusVisible &&
+		!st.ancestorHover && !st.ancestorFocus && !st.ancestorActive && !st.starting &&
+		st.scope == nil && st.scopeRoot == nil && len(st.hoverNodes) == 0 && len(st.focusNodes) == 0 &&
+		len(st.focusedNodes) == 0 && len(st.activeNodes) == 0
 }
 
 func nodeIn(list []*Node, n *Node) bool {
@@ -242,6 +260,10 @@ type Stylesheet struct {
 	HasHas bool
 	// HasStarting is true when the sheet has @starting-style rules.
 	HasStarting bool
+	// hasMemo caches :has() results while an engine styles its tree (the
+	// DOM is fixed then), so every element matching `main:has(x) span`
+	// does not re-scan main's subtree (Blink's :has cache). nil outside.
+	hasMemo map[hasMemoKey]bool
 	// HasFormState is true when a selector uses a pseudo-class whose
 	// match can change with ANOTHER element's form state (:valid on a
 	// form or fieldset, :checked / :default on an option, a radio
@@ -270,6 +292,18 @@ type Stylesheet struct {
 	// another (`.menu :has(> svg)`): its subject is some descendant of an
 	// element carrying one of these.
 	hasCtxKeys structKeys
+	// hasArgKeys are the features of every compound inside a :has()
+	// argument: a change to an element without one of them cannot flip
+	// any :has() (P5.3). hasNonSubject: a :has() sits in a non-subject
+	// compound, so a flip restyles the anchor's subtree, not only the
+	// anchor; hasSiblingArg: an argument reaches siblings (+ / ~), so the
+	// anchors include preceding siblings.
+	hasArgKeys    structKeys
+	hasNonSubject bool
+	hasSiblingArg bool
+	// hasThenSibling: a compound after a :has() one joins by + or ~, so an
+	// anchor's flip restyles its following siblings too.
+	hasThenSibling bool
 	// HasHover / HasFocus / HasActive are true when any rule is gated on the
 	// matching interactive pseudo, so style resolution knows to compute the
 	// corresponding per-element state variant.
@@ -442,8 +476,17 @@ func (sheet *Stylesheet) addRule(rule Rule) {
 			for i, part := range sel.parts {
 				if simpleHasPseudo(part.sel, pseudoHas) {
 					addHasSubject(&sheet.hasKeys, &sheet.hasCtxKeys, sel.parts, i)
+					if i != len(sel.parts)-1 {
+						sheet.hasNonSubject = true
+					}
+					for _, q := range sel.parts[i+1:] {
+						if q.comb == combAdjacent || q.comb == combSibling {
+							sheet.hasThenSibling = true
+						}
+					}
 				}
 			}
+			sel.addHasArgKeys(&sheet.hasArgKeys, &sheet.hasSiblingArg, &sheet.hasNonSubject)
 		}
 		if sel.usesFormState() {
 			sheet.HasFormState = true
@@ -503,6 +546,38 @@ func addHasSubject(subject, ctx *structKeys, parts []compound, i int) {
 		}
 	}
 	subject.any = true
+}
+
+// addHasArgKeys records the features of the compounds inside sel's :has()
+// arguments (recursively through nested selector arguments) and whether
+// any of them relates by a sibling combinator. A :has() nested inside
+// another pseudo's argument counts as non-subject.
+func (sel Selector) addHasArgKeys(k *structKeys, sibling, nonSubject *bool) {
+	var walk func(ss simpleSelector, inHas bool)
+	walk = func(ss simpleSelector, inHas bool) {
+		for _, ps := range ss.pseudos {
+			for _, a := range ps.args {
+				// Only a leading + / ~ makes an anchor's siblings
+				// relevant; one inside the argument relates elements
+				// below the anchor.
+				if ps.kind == pseudoHas && len(a.parts) > 0 && (a.parts[0].comb == combAdjacent || a.parts[0].comb == combSibling) {
+					*sibling = true
+				}
+				for _, p := range a.parts {
+					if ps.kind == pseudoHas || inHas {
+						k.add(p.sel)
+					}
+					if ps.kind != pseudoHas && simpleHasPseudo(p.sel, pseudoHas) {
+						*nonSubject = true
+					}
+					walk(p.sel, inHas || ps.kind == pseudoHas)
+				}
+			}
+		}
+	}
+	for _, p := range sel.parts {
+		walk(p.sel, false)
+	}
 }
 
 // addSubject is add for a compound that may carry its keys only inside
@@ -1834,7 +1909,20 @@ func (ps pseudoSelector) matches(n *Node, st selectorState) bool {
 	case pseudoEmpty:
 		return isEmptyElement(n)
 	case pseudoHas:
-		for _, a := range ps.args {
+		for i := range ps.args {
+			a := ps.args[i]
+			if st.hasMemo != nil && len(a.parts) > 0 {
+				key := hasMemoKey{n, &ps.args[i].parts[0]}
+				v, ok := st.hasMemo[key]
+				if !ok {
+					v = hasRelativeMatch(n, a, st)
+					st.hasMemo[key] = v
+				}
+				if v {
+					return true
+				}
+				continue
+			}
 			if hasRelativeMatch(n, a, st) {
 				return true
 			}

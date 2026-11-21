@@ -22,6 +22,27 @@ func (e *El) ParentEl() *El { return e.elParent }
 // segments) in document order.
 func (e *El) Kids() []qui.Widget { return append([]qui.Widget(nil), e.elementKids...) }
 
+// KidCount is len(Kids()) without the copy.
+func (e *El) KidCount() int { return len(e.elementKids) }
+
+// KidAt is Kids()[i] without the copy.
+func (e *El) KidAt(i int) qui.Widget { return e.elementKids[i] }
+
+// KidIndex is c's index in Kids() (-1 when c is not a child), O(1) for a
+// child whose position has not moved since it was last looked up.
+func (e *El) KidIndex(c *El) int {
+	if i := c.kidHint; i >= 0 && i < len(e.elementKids) && e.elementKids[i] == qui.Widget(c) {
+		return i
+	}
+	for i, w := range e.elementKids {
+		if w == qui.Widget(c) {
+			c.kidHint = i
+			return i
+		}
+	}
+	return -1
+}
+
 // IsText reports whether e is an anonymous text segment (a DOM text node).
 func (e *El) IsText() bool { return e.isTextSeg() }
 
