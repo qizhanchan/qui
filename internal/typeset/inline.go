@@ -242,6 +242,11 @@ type InlineLayoutOptions struct {
 	// (Span 0): the quirks-mode line height calculation quirk.
 	StrutNeedsText bool
 
+	// MaxLines > 0 keeps only that many lines and ends the last one with
+	// an ellipsis when content was cut (-webkit-line-clamp, css-overflow-4
+	// §line-clamp): the layout's height is the kept lines'.
+	MaxLines int
+
 	// LeadingBelow is a word processor's line spacing: the room a LineSpacing
 	// above one line adds goes BELOW the text instead of half above and half
 	// below (CSS half-leading). Only the face's own line gap stays split.
@@ -747,6 +752,11 @@ func (t *inlineTok) spaceStyledLike() bool {
 
 // BuildInlineLayout lays out a mix of text runs and atomic boxes into lines.
 func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayout {
+	if opts.MaxLines > 0 {
+		n := opts.MaxLines
+		opts.MaxLines = 0
+		return clampInlineLines(BuildInlineLayout(items, opts), n, opts)
+	}
 	if opts.Balance && opts.Wrap && opts.MaxWidth > 0 && len(opts.Exclusions) == 0 && !opts.PreserveWhitespace {
 		opts.Balance = false
 		original := BuildInlineLayout(items, opts)
@@ -2298,4 +2308,73 @@ func CSSInlineMetrics(f gfx.Font, scale float32) (above, below float32) {
 	}
 	leading := float32(math.Floor(float64((height - a - d) / 2)))
 	return a + leading, height - a - leading
+}
+
+// clampInlineLines keeps the first n lines of l and, when it dropped any,
+// ends the last kept line with "…" — trailing content removed until the
+// ellipsis fits in the line (css-overflow-4 §block-ellipsis).
+func clampInlineLines(l InlineLayout, n int, opts InlineLayoutOptions) InlineLayout {
+	if len(l.Lines) <= n {
+		return l
+	}
+	l.Lines = l.Lines[:n]
+	last := &l.Lines[n-1]
+	l.Height = last.Y + last.Height
+	font, color := opts.BaseFont, gfx.Color{}
+	textAt := -1
+	for i := len(last.Frags) - 1; i >= 0; i-- {
+		if !last.Frags[i].Box && !last.Frags[i].Tab {
+			textAt = i
+			font, color = last.Frags[i].Font, last.Frags[i].Color
+			break
+		}
+	}
+	ew, _ := TextMetrics("…", font)
+	limit := opts.MaxWidth
+	right := func() float32 {
+		var r float32
+		for _, f := range last.Frags {
+			r = max(r, f.Rect.X+f.Rect.W)
+		}
+		return r
+	}
+	for len(last.Frags) > 0 && (limit <= 0 || right()+ew > limit) {
+		f := &last.Frags[len(last.Frags)-1]
+		rs := []rune(f.Text)
+		if f.Box || f.Tab || len(rs) <= 1 {
+			last.Frags = last.Frags[:len(last.Frags)-1]
+			continue
+		}
+		f.Text = string(rs[:len(rs)-1])
+		f.Rect.W, _ = TextMetrics(f.Text, f.Font)
+		if limit <= 0 {
+			break
+		}
+	}
+	// No trailing space before the ellipsis.
+	if k := len(last.Frags) - 1; k >= 0 && !last.Frags[k].Box {
+		f := &last.Frags[k]
+		if t := strings.TrimRight(f.Text, " \u00a0"); t != f.Text {
+			f.Text = t
+			f.Rect.W, _ = TextMetrics(t, f.Font)
+		}
+	}
+	ell := InlineFrag{Text: "…", Font: font, Color: color, SrcItem: -1}
+	ell.Rect = gfx.Rect{X: right(), W: ew}
+	if textAt >= 0 && textAt < len(last.Frags) {
+		ref := last.Frags[textAt]
+		ell.Rect.Y, ell.Rect.H = ref.Rect.Y, ref.Rect.H
+		ell.Decoration, ell.DecorationPaint, ell.Span, ell.BaselineShift = ref.Decoration, ref.DecorationPaint, ref.Span, ref.BaselineShift
+	} else {
+		a, d := inlineAscent(font), inlineDescent(font)
+		ell.Rect.Y, ell.Rect.H = last.Baseline-a, a+d
+	}
+	last.Frags = append(last.Frags, ell)
+	last.Width = right()
+	l.Width, l.ContentWidth = 0, 0
+	for _, ln := range l.Lines {
+		l.Width = max(l.Width, ln.Width)
+		l.ContentWidth = max(l.ContentWidth, ln.Width)
+	}
+	return l
 }

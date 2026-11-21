@@ -509,3 +509,30 @@ func TestInlineItalicSpacesUseAdvance(t *testing.T) {
 		t.Fatalf("italic words with advance %.2f wrapped into %d lines", width, len(l.Lines))
 	}
 }
+
+// -webkit-line-clamp: only MaxLines lines are kept, the layout is as tall
+// as they are, and the last one ends in an ellipsis that fits the width.
+func TestInlineMaxLinesClampsWithEllipsis(t *testing.T) {
+	f := gfx.Font{Size: 16}
+	items := []InlineItem{inlineText("alpha beta gamma delta epsilon zeta eta theta iota kappa", f)}
+	full := BuildInlineLayout(items, InlineLayoutOptions{MaxWidth: 90, Wrap: true, BaseFont: f})
+	if len(full.Lines) < 3 {
+		t.Fatalf("need at least 3 lines to clamp, got %d", len(full.Lines))
+	}
+	l := BuildInlineLayout(items, InlineLayoutOptions{MaxWidth: 90, Wrap: true, BaseFont: f, MaxLines: 2})
+	if len(l.Lines) != 2 {
+		t.Fatalf("lines = %d, want 2", len(l.Lines))
+	}
+	last := l.Lines[1]
+	if want := last.Y + last.Height; l.Height != want {
+		t.Errorf("height = %v, want the two lines' %v", l.Height, want)
+	}
+	end := last.Frags[len(last.Frags)-1]
+	if end.Text != "…" || end.Rect.X+end.Rect.W > 90+0.01 {
+		t.Errorf("last frag %q ends at %v, want an ellipsis within 90", end.Text, end.Rect.X+end.Rect.W)
+	}
+	if two := BuildInlineLayout(items, InlineLayoutOptions{MaxWidth: 10000, Wrap: true, BaseFont: f, MaxLines: 2}); len(two.Lines) != 1 ||
+		strings.Contains(two.Lines[0].Frags[len(two.Lines[0].Frags)-1].Text, "…") {
+		t.Errorf("content within the clamp must stay untouched")
+	}
+}

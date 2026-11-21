@@ -640,6 +640,22 @@ func (e *El) resolveChildPctMargins(borderW float32) {
 	visit(kids)
 }
 
+// lineClamp is the legacy -webkit-line-clamp of a `display: -webkit-box;
+// -webkit-box-orient: vertical` box (css-overflow-4 §webkit-line-clamp):
+// its text keeps that many lines, the last ending in an ellipsis. 0 for
+// none.
+func lineClamp(cs *ComputedStyle) int {
+	if cs == nil || (cs.Display != "-webkit-box" && cs.Display != "-webkit-inline-box") ||
+		strings.TrimSpace(strings.ToLower(cs.raw["-webkit-box-orient"])) != "vertical" {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(cs.raw["-webkit-line-clamp"]))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
 // FlowJustify is a block-level box's justify-self in a block container
 // (qui.FlowJustifier, css-align-3 §6.1); start / end follow the parent's
 // direction, which also puts a definite-width normal block at the right in
@@ -3785,6 +3801,10 @@ func configureInlineBox(ib *widgets.InlineBox, cs *ComputedStyle, first bool) {
 	ib.Direction = cs.paragraphDirection()
 	ib.PreserveWhitespace = cs.PreserveWS
 	ib.TrimTrailingEmptyLine = cs.web
+	ib.MaxLines = 0
+	if cs.web {
+		ib.MaxLines = lineClamp(cs)
+	}
 	ib.BreakLongWords = cs.BreakWord
 	ib.Hyphenate = cs.HyphensAuto
 	ib.Language = cs.Language

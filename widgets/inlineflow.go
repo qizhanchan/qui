@@ -47,6 +47,8 @@ type InlineBox struct {
 	Strut bool
 	// StrutNeedsText: see InlineLayoutOptions.StrutNeedsText.
 	StrutNeedsText bool
+	// MaxLines: see InlineLayoutOptions.MaxLines (-webkit-line-clamp).
+	MaxLines int
 
 	// BreakLongWords adds a character-level break for a run with no break
 	// opportunity that is wider than the box (a pasted URL, a space-free
@@ -324,6 +326,7 @@ func (b *InlineBox) options(maxW float32) InlineLayoutOptions {
 		BreakLongWords:        b.BreakLongWords,
 		Strut:                 b.Strut,
 		StrutNeedsText:        b.StrutNeedsText,
+		MaxLines:              b.MaxLines,
 		TrimTrailingEmptyLine: b.TrimTrailingEmptyLine,
 		Direction:             b.Direction,
 		FirstIndent:           b.FirstIndent,
@@ -390,6 +393,7 @@ type inlineLayoutKey struct {
 	hyphenate             bool
 	preserveWhitespace    bool
 	breakLongWords        bool
+	maxLines              int
 	family                string
 	size                  float32
 	weight                FontWeight
@@ -411,6 +415,7 @@ func (b *InlineBox) layoutKeyFor(maxW float32) inlineLayoutKey {
 		hyphenate:          b.Hyphenate,
 		preserveWhitespace: b.PreserveWhitespace,
 		breakLongWords:     b.BreakLongWords,
+		maxLines:           b.MaxLines,
 		family:             f.Family, size: f.Size, weight: f.Weight,
 		trimTrailingEmptyLine: b.TrimTrailingEmptyLine,
 		bold:                  f.Bold, italic: f.Italic, smallCaps: f.SmallCaps,
