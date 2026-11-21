@@ -87,6 +87,10 @@ type StyleEngine struct {
 	// lifetime. Test-only observability for asserting restyle scope; no
 	// runtime use.
 	styled, applied int
+	// stats are the restyle counters behind Stats (RFC 0006 P0): plain
+	// increments on the invalidation and restyle paths, read by tests and
+	// benchmarks. statsBase is the snapshot ResetStats took.
+	stats, statsBase RestyleStats
 	// styleGen counts style passes that are not a query container's own
 	// width restyle: anything that can change a cascade result. Container
 	// style caches are valid only within one generation.
@@ -649,6 +653,7 @@ func (eng *StyleEngine) markDirtyKind(e *El, k dirtyKind) {
 	if eng.root == nil {
 		return // pre-mount: h.Mount does an explicit Restyle after attach
 	}
+	eng.stats.Invalidations++
 	if eng.dirty == nil {
 		eng.dirty = map[*El]dirtyKind{}
 	}
@@ -744,6 +749,7 @@ func (eng *StyleEngine) flush() {
 	defer func() {
 		for e := range reflow {
 			if e.lastCS != nil && e.styledPass <= startPass && e.engine == eng {
+				eng.stats.Applied++
 				e.applyComputed(e.lastCS)
 				e.invalidateStyledLayout()
 			}
@@ -811,6 +817,8 @@ func (eng *StyleEngine) flush() {
 	eng.pass++
 	eng.scoped = true
 	eng.lastFlushScoped = true
+	eng.stats.ScopedFlushes++
+	eng.stats.Scopes += len(scopes)
 	if debugStyle {
 		for sc := range scopes {
 			eng.lastFlushWhy += sc.tag + "#" + sc.attrs["id"] + "." + sc.attrs["class"] + " "
@@ -878,6 +886,7 @@ func (eng *StyleEngine) computeMemo(n *Node, parent *ComputedStyle) *ComputedSty
 	if cs, ok := eng.memo[k]; ok {
 		return cs
 	}
+	eng.stats.Cascades++
 	cs := computeNode(n, eng.sheet, parent)
 	eng.memo[k] = cs
 	return cs
@@ -890,6 +899,8 @@ func (eng *StyleEngine) restyleAttrScope(e *El, parent *ComputedStyle) {
 	prev := e.lastCS
 	cs := computeNode(e.node, eng.sheet, parent)
 	eng.styled++
+	eng.stats.Cascades++
+	eng.stats.Restyled++
 	e.styledPass = eng.pass
 	e.styledIn = e.elParent
 	e.structRel = eng.structRelevant(e.node)
@@ -897,6 +908,7 @@ func (eng *StyleEngine) restyleAttrScope(e *El, parent *ComputedStyle) {
 		return
 	}
 	eng.applied++
+	eng.stats.Applied++
 	e.applyComputed(cs)
 	if prev != nil && prev != cs && !reflect.DeepEqual(layoutView(prev), layoutView(cs)) {
 		e.invalidateStyledLayout()
@@ -968,6 +980,7 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 		}
 	}
 	eng.styled++
+	eng.stats.Restyled++
 	e.styledPass = eng.pass
 	e.styledIn = e.elParent
 	e.structRel = !e.isTextSeg() && eng.structRelevant(e.node)
@@ -999,6 +1012,7 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 		return
 	}
 	eng.applied++
+	eng.stats.Applied++
 	e.applyComputed(cs)
 	// applyComputed rebuilds widget state straight from cs, partly through
 	// plain fields (layout engines, paragraph flags) that don't invalidate
@@ -1110,6 +1124,7 @@ func (eng *StyleEngine) inheritPointerEvents(e *El, parent *ComputedStyle) {
 		return
 	}
 	eng.styled++
+	eng.stats.Restyled++
 	e.styledPass = eng.pass
 	e.styledIn = e.elParent
 	cp := *prev
@@ -1171,6 +1186,55 @@ func widgetStyleView(cs *ComputedStyle) *ComputedStyle {
 	return &v
 }
 
+// RestyleStats counts the work the style engine did since the last
+// ResetStats (RFC 0006 P0; the three counter families of the selectors /
+// invalidation audit, step 0):
+//
+//   - invalidation: Invalidations (dirty marks recorded by a mutation),
+//     ScopedFlushes and Scopes (the subtrees those flushes walked), and
+//     FullRestyles (whole-document passes);
+//   - selector matching / cascade: Restyled (elements a restyle walk
+//     reached) and Cascades (selector match + cascade computations; the
+//     per-pass memo makes this ≤ Restyled plus the parents' inline-flow
+//     lookups);
+//   - widgets: Applied (elements whose widgets re-applied a style,
+//     including inline-flow rebuilds) and Relayouts (elements whose cached
+//     layout a style change dropped).
+//
+// The counters are plain increments on the hot paths; reading them costs a
+// struct copy.
+type RestyleStats struct {
+	Invalidations int
+	ScopedFlushes int
+	Scopes        int
+	FullRestyles  int
+	Restyled      int
+	Cascades      int
+	Applied       int
+	Relayouts     int
+}
+
+// Sub returns s - o, field by field.
+func (s RestyleStats) Sub(o RestyleStats) RestyleStats {
+	return RestyleStats{
+		Invalidations: s.Invalidations - o.Invalidations,
+		ScopedFlushes: s.ScopedFlushes - o.ScopedFlushes,
+		Scopes:        s.Scopes - o.Scopes,
+		FullRestyles:  s.FullRestyles - o.FullRestyles,
+		Restyled:      s.Restyled - o.Restyled,
+		Cascades:      s.Cascades - o.Cascades,
+		Applied:       s.Applied - o.Applied,
+		Relayouts:     s.Relayouts - o.Relayouts,
+	}
+}
+
+// Stats returns the restyle counters accumulated since the last ResetStats
+// (or since the engine was created).
+func (eng *StyleEngine) Stats() RestyleStats { return eng.stats.Sub(eng.statsBase) }
+
+// ResetStats zeroes what Stats reports.
+func (eng *StyleEngine) ResetStats() { eng.statsBase = eng.stats }
+
 // Restyle recomputes and re-applies CSS for EVERY element in the tree.
 // Every top-level element is its own restyle root: the main body plus any
 // portal/dialog subtree mounted into the overlay stack (which the body
@@ -1182,6 +1246,7 @@ func widgetStyleView(cs *ComputedStyle) *ComputedStyle {
 // the scoped flush instead.
 func (eng *StyleEngine) Restyle() {
 	eng.styleGen++
+	eng.stats.FullRestyles++
 	eng.prepareShadowTrees()
 	eng.dirty = nil // a full pass satisfies any pending scoped work
 	eng.reflow = nil
@@ -1211,6 +1276,9 @@ func (eng *StyleEngine) Restyle() {
 // (text label, list marker, li content box) — everything up to the next
 // child element, which a restyle checks on its own.
 func (e *El) invalidateStyledLayout() {
+	if e.engine != nil {
+		e.engine.stats.Relayouts++
+	}
 	e.InvalidateLayout()
 	var walk func(w qui.Widget)
 	walk = func(w qui.Widget) {
