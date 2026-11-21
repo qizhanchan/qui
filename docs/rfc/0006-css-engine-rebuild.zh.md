@@ -522,5 +522,8 @@ q-browser WPT：cascade 82 → 165/865，cssom 1837 → 2721/3923，cssom-view 5
 
 | 颜色与阴影插值（05 S9） | 3ac1423 | 颜色按预乘 alpha 插值（`lerpColorPremul`）；box-shadow 逐层插值，层数不同时用透明零阴影补齐；border-color、box-shadow 进入可动画属性 |
 | 按作者族列表逐字回退（05 第 5c 项） | 756377c | `gfx.Font.Fallbacks` 保存 font-family 列表中主字体之后已注册的族（通用族取其映射）；`GetFontFacesFor` / `FontChainForSpec` 把它们放在主字体之后、用户与系统回退之前，缓存键包含该列表。对应 Chrome 的 FontFallbackList。语料与各基线无变化 |
+| 字重匹配顺序（05 第 5b 项） | 06ca452 | 缺少所需字重时按 css-fonts-4 §5.2 的顺序选字面：先比样式（italic 与 upright），再比字重。400–500 先找所需值到 500 之间（升序），再往下找（降序），最后找 500 以上（升序）；小于 400 先往下再往上；大于 500 先往上再往下。此前按距离最近选，同距时还会因为 map 遍历顺序不确定。font-stretch 还没有进入注册表，宽度这一步待 5a |
+| unicode-range 分片（05 第 5d 项） | qui 06ca452，q-browser e093265 | 一个族按 unicode-range 分成多个 @font-face 时，覆盖基本拉丁的分片作为主分片（没有就取第一个），其余分片各自注册成一个族，用 `SetFontFamilySegments` 声明。在字体链里，这些族紧跟在主族之后，作为作者回退的族也一样。q-browser 只下载文档文字用得到的分片，相当于 Chrome 首次使用时才加载；脚本之后插入的文字不会触发补载。范围本身不做过滤：分片字体一般只含自己范围内的字形 |
+| 字体描述字段（05 第 5a 项，M03 M04 M05 M28 M31） | 2bbb08b | font-variant-caps / -numeric / -east-asian / -position 和 font-kerning 转成 OpenType 特性，顺序在连字特性之后、font-feature-settings 之前；small-caps 和 petite-caps 走已有的合成小型大写。font-variation-settings 接入 `Variations`。font-stretch 在没有显式 wdth 时设置 wdth 轴。font-variant 简写展开到各 longhand，计算值由各 longhand 拼回。`font` 简写会把 reset-only 的 longhand 重置（font-palette、font-synthesis 除外），并识别 small-caps 和 stretch 关键字。基线与语料无变化 |
 
-P7 未做：按类型注册的插值（长度、滤镜）、过渡改为比较计算值与 reversing、@starting-style；字体子系统 5a、5b、5d；背景层与边框 painter；文本装饰向量；绘制分组；UA 样式表 CSS 化。
+P7 未做：按类型注册的插值（长度、滤镜）、过渡改为比较计算值与 reversing、@starting-style；字体：注册表按宽度匹配、font-synthesis、font-optical-sizing: none、src 回退、font-display 时间线、FontFaceSet 状态；背景层与边框 painter；文本装饰向量；绘制分组；UA 样式表 CSS 化。
