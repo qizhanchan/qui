@@ -196,6 +196,10 @@ type ComputedStyle struct {
 	// intrinsic sizing keyword (css-sizing-3 §sizing-values), lowercased;
 	// empty for a length, a percentage or auto.
 	WidthKeyword string
+	// ParentDirection is the parent's direction: an absolutely positioned
+	// box resolves start / end and its over-constrained case against its
+	// containing block's (approximated by the parent's).
+	ParentDirection string
 	// MinWidthKeyword / MaxWidthKeyword: the same keywords on min-width /
 	// max-width.
 	MinWidthKeyword string
@@ -1064,6 +1068,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	if parent != nil && parent.Direction != "" {
 		cs.Direction = parent.Direction
 	}
+	cs.ParentDirection = cs.Direction
 	if dir, ok := n.Attr("dir"); ok && (dir == "rtl" || dir == "ltr") {
 		cs.Direction = dir
 	}

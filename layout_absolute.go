@@ -27,6 +27,76 @@ type AbsolutePosition struct {
 	// inline-level: its static position is on the current line (after the
 	// inline content before it) rather than below it.
 	InlineStatic bool
+	// JustifySelf / AlignSelf are the box's self-alignment in its
+	// inset-modified containing block (css-align-3 §6, css-position-3 §4),
+	// resolved to physical sides; they apply on an axis with both insets
+	// set. *Overflow is the safe / unsafe overflow mode.
+	JustifySelf, AlignSelf         AbsAlign
+	JustifyOverflow, AlignOverflow AbsOverflow
+	// RTL: the containing block's inline direction is right to left — a
+	// box of definite width with normal alignment and no auto margins sits
+	// at the right (CSS 2.1 §10.3.7 over-constrained case).
+	RTL bool
+}
+
+// AbsAlign is an absolutely positioned box's self-alignment along one
+// axis, in physical terms.
+type AbsAlign uint8
+
+const (
+	AbsAlignNormal  AbsAlign = iota // stretch an auto size; else the CB's start
+	AbsAlignStretch                 // stretch an auto size; else the CB's start
+	AbsAlignStart                   // left / top
+	AbsAlignCenter
+	AbsAlignEnd // right / bottom
+)
+
+// AbsOverflow is the overflow alignment mode of an AbsAlign
+// (css-align-3 §4.4).
+type AbsOverflow uint8
+
+const (
+	// AbsOverflowDefault: a box that overflows its inset-modified
+	// containing block is shifted to stay inside the containing block,
+	// start edge first.
+	AbsOverflowDefault AbsOverflow = iota
+	AbsOverflowSafe                // overflowing: align to the start
+	AbsOverflowUnsafe              // align as asked
+)
+
+// absAxis carries one axis's alignment inputs into resolveAnchorAxisStatic.
+type absAxis struct {
+	align              AbsAlign
+	overflow           AbsOverflow
+	endIsNormal        bool // normal / stretch alignment of a definite size goes to the end (rtl inline axis)
+	autoStart, autoEnd bool
+	mStart, mEnd       float32 // resolved margins (already inside the distances)
+}
+
+func (pos AbsolutePosition) axes(w Widget, cb Rect) (x, y absAxis) {
+	m := absoluteMargin(w, cb)
+	x = absAxis{align: pos.JustifySelf, overflow: pos.JustifyOverflow, endIsNormal: pos.RTL, mStart: m.Left, mEnd: m.Right}
+	y = absAxis{align: pos.AlignSelf, overflow: pos.AlignOverflow, mStart: m.Top, mEnd: m.Bottom}
+	if s := w.Style(); s != nil {
+		x.autoStart, x.autoEnd = s.MarginLeftAuto, s.MarginRightAuto
+		y.autoStart, y.autoEnd = s.MarginTopAuto, s.MarginBottomAuto
+	}
+	return x, y
+}
+
+// absoluteRect resolves an out-of-flow box's border-box rect in the
+// containing block cb, with (sx, sy) as its static position.
+func absoluteRect(ch Widget, cb Rect, sx, sy float32) Rect {
+	pos := AbsolutePositionOf(ch).resolvedIn(cb, ch)
+	ax, ay := pos.axes(ch, cb)
+	minS, maxS := widgetMinSize(ch), widgetMaxSize(ch)
+	x, w := resolveAnchorAxisStatic(pos.Anchor, AnchorLeft, AnchorRight,
+		pos.Left, pos.Right, pos.Width, cb.X, cb.W, ch, true, sx, 0, ax)
+	y, h := resolveAnchorAxisStatic(pos.Anchor, AnchorTop, AnchorBottom,
+		pos.Top, pos.Bottom, pos.Height, cb.Y, cb.H, ch, false, sy,
+		applyConstraints(Size{W: w}, minS, maxS).W, ay)
+	clamped := applyConstraints(Size{W: w, H: h}, minS, maxS)
+	return Rect{X: x, Y: y, W: clamped.W, H: clamped.H}
 }
 
 // RelativeSizeResolver defers percentage-dependent math until the containing
@@ -119,21 +189,12 @@ func (AbsoluteLayout) Apply(children []Widget, bounds Rect) {
 // cb: insets anchor it, an axis without insets goes to the child's static
 // position when one was recorded.
 func placeAbsolute(ch Widget, cb Rect) {
-	pos := AbsolutePositionOf(ch).resolvedIn(cb, ch)
 	sx, sy := cb.X, cb.Y
 	if sp, ok := staticPositionOf(ch); ok {
 		sx, sy = sp.X, sp.Y
 	}
 	m := absoluteMargin(ch, cb)
-	sx += m.Left
-	sy += m.Top
-	x, w := resolveAnchorAxisStatic(pos.Anchor, AnchorLeft, AnchorRight,
-		pos.Left, pos.Right, pos.Width, cb.X, cb.W, ch, true, sx, 0)
-	y, h := resolveAnchorAxisStatic(pos.Anchor, AnchorTop, AnchorBottom,
-		pos.Top, pos.Bottom, pos.Height, cb.Y, cb.H, ch, false, sy,
-		applyConstraints(Size{W: w}, widgetMinSize(ch), widgetMaxSize(ch)).W)
-	clamped := applyConstraints(Size{W: w, H: h}, widgetMinSize(ch), widgetMaxSize(ch))
-	ch.Layout(Rect{X: x, Y: y, W: clamped.W, H: clamped.H})
+	ch.Layout(absoluteRect(ch, cb, sx+m.Left, sy+m.Top))
 }
 
 // resolveAnchorAxis computes position + size for one axis. When both
@@ -145,7 +206,7 @@ func resolveAnchorAxis(anchor, startBit, endBit AnchorSide,
 	startDist, endDist, explicit, parentStart, parentExtent float32,
 	child Widget, widthAxis bool) (pos, size float32) {
 	return resolveAnchorAxisStatic(anchor, startBit, endBit, startDist, endDist, explicit,
-		parentStart, parentExtent, child, widthAxis, parentStart, 0)
+		parentStart, parentExtent, child, widthAxis, parentStart, 0, absAxis{})
 }
 
 // resolveAnchorAxisStatic is resolveAnchorAxis with the axis's static
@@ -154,7 +215,7 @@ func resolveAnchorAxis(anchor, startBit, endBit AnchorSide,
 // out at that width); 0 measures at the containing block's extent.
 func resolveAnchorAxisStatic(anchor, startBit, endBit AnchorSide,
 	startDist, endDist, explicit, parentStart, parentExtent float32,
-	child Widget, widthAxis bool, static, usedW float32) (pos, size float32) {
+	child Widget, widthAxis bool, static, usedW float32, al absAxis) (pos, size float32) {
 
 	start := anchor&startBit != 0
 	end := anchor&endBit != 0
@@ -182,14 +243,8 @@ func resolveAnchorAxisStatic(anchor, startBit, endBit AnchorSide,
 
 	switch {
 	case start && end:
-		pos = parentStart + startDist
-		size = parentExtent - startDist - endDist
-		if size < 0 {
-			size = 0
-		}
-		if size < minAxis {
-			size = minAxis
-		}
+		return resolveInsetModified(startDist, endDist, explicit, zero, parentStart, parentExtent,
+			child, widthAxis, usedW, al)
 	case start:
 		pos = parentStart + startDist
 		size = explicit
@@ -221,6 +276,101 @@ func resolveAnchorAxisStatic(anchor, startBit, endBit AnchorSide,
 		}
 	}
 	return pos, size
+}
+
+// resolveInsetModified solves an axis with both insets set (css-position-3
+// §4.1 with css-align-3 §6): the inset-modified containing block runs from
+// startDist to parentExtent-endDist (the distances include the margins).
+// An auto size stretches under normal / stretch alignment and is
+// fit-content otherwise; auto margins absorb any free space; otherwise the
+// self-alignment places the box, with the overflow mode deciding what
+// happens when it does not fit.
+func resolveInsetModified(startDist, endDist, explicit float32, zero bool, parentStart, parentExtent float32,
+	child Widget, widthAxis bool, usedW float32, al absAxis) (pos, size float32) {
+	avail := max(parentExtent-startDist-endDist, 0)
+	lo, hi := widgetMinSize(child).H, widgetMaxSize(child).H
+	if widthAxis {
+		lo, hi = widgetMinSize(child).W, widgetMaxSize(child).W
+	}
+	stretch := al.align == AbsAlignNormal || al.align == AbsAlignStretch
+	autoSize := explicit <= 0 && !zero
+	switch {
+	case !autoSize:
+		size = explicit
+	case stretch:
+		// An auto size takes the space; auto margins are then zero
+		// (CSS 2.1 §10.3.7, §10.6.4).
+		size = avail
+	default:
+		// fit-content: shrink-to-fit in the available space.
+		if widthAxis {
+			size = ShrinkToFit(child, avail)
+		} else {
+			size = anchorMeasure(child, avail, false, usedW)
+		}
+	}
+	size = clampAxis(size, lo, hi)
+	free := avail - size
+	start := parentStart + startDist
+	switch {
+	case al.autoStart && al.autoEnd:
+		if free >= 0 {
+			return start + free/2, size
+		}
+		if widthAxis && al.endIsNormal {
+			return start + free, size // CSS 2.1 §10.3.7: rtl keeps the right margin
+		}
+		return start, size
+	case al.autoStart:
+		return start + free, size
+	case al.autoEnd:
+		return start, size
+	}
+	var off float32
+	switch al.align {
+	case AbsAlignCenter:
+		off = free / 2
+	case AbsAlignEnd:
+		off = free
+	case AbsAlignNormal, AbsAlignStretch:
+		if al.endIsNormal {
+			off = free
+		}
+	}
+	if free < 0 {
+		switch al.overflow {
+		case AbsOverflowSafe:
+			off = 0
+		case AbsOverflowDefault:
+			// Keep the margin box inside the containing block, its start
+			// edge winning (css-align-3 §4.4 for absolutely positioned
+			// boxes).
+			// The box may still use an inset-modified containing block
+			// that reaches outside the containing block.
+			lo := min(parentStart, start-al.mStart)
+			hiEdge := max(parentStart+parentExtent, start+avail+al.mEnd)
+			p := start + off
+			clampEnd := func() {
+				if p+size+al.mEnd > hiEdge {
+					p = hiEdge - size - al.mEnd
+				}
+			}
+			clampStart := func() {
+				if p-al.mStart < lo {
+					p = lo + al.mStart
+				}
+			}
+			if al.endIsNormal { // rtl: the right edge is the start edge
+				clampStart()
+				clampEnd()
+			} else {
+				clampEnd()
+				clampStart()
+			}
+			return p, size
+		}
+	}
+	return start + off, size
 }
 
 func anchorMeasure(child Widget, parentExtent float32, widthAxis bool, usedW float32) float32 {

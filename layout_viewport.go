@@ -94,21 +94,12 @@ func ViewportPositioned(root Widget) []Widget {
 // its static position, shifted by scroll — where it sat with the document
 // unscrolled.
 func PlaceFixed(w Widget, vp Rect, scroll Point) {
-	pos := AbsolutePositionOf(w).resolvedIn(vp, w)
 	sx, sy := vp.X, vp.Y
 	if sp, ok := staticPositionOf(w); ok {
 		sx, sy = sp.X+scroll.X, sp.Y+scroll.Y
 	}
 	m := absoluteMargin(w, vp)
-	sx += m.Left
-	sy += m.Top
-	x, ww := resolveAnchorAxisStatic(pos.Anchor, AnchorLeft, AnchorRight,
-		pos.Left, pos.Right, pos.Width, vp.X, vp.W, w, true, sx, 0)
-	y, h := resolveAnchorAxisStatic(pos.Anchor, AnchorTop, AnchorBottom,
-		pos.Top, pos.Bottom, pos.Height, vp.Y, vp.H, w, false, sy,
-		applyConstraints(Size{W: ww}, widgetMinSize(w), widgetMaxSize(w)).W)
-	clamped := applyConstraints(Size{W: ww, H: h}, widgetMinSize(w), widgetMaxSize(w))
-	r := Rect{X: x, Y: y, W: clamped.W, H: clamped.H}
+	r := absoluteRect(w, vp, sx+m.Left, sy+m.Top)
 	if w.Bounds() != r {
 		w.Layout(r)
 	}

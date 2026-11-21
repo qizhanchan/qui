@@ -387,6 +387,10 @@ func applyPositioning(box positionedBox, cs *ComputedStyle, forceContainingBlock
 		absolutePosition.WidthPct, absolutePosition.HeightPct = cs.WidthPct, cs.HeightPct
 		absolutePosition.Anchor = anchor
 		absolutePosition.InlineStatic = cs.InlineStatic
+		cbRTL := cs.ParentDirection == "rtl"
+		absolutePosition.RTL = cbRTL
+		absolutePosition.JustifySelf, absolutePosition.JustifyOverflow = absSelfAlign(cs.raw["justify-self"], true, cbRTL, cs.Direction == "rtl")
+		absolutePosition.AlignSelf, absolutePosition.AlignOverflow = absSelfAlign(cs.raw["align-self"], false, cbRTL, cs.Direction == "rtl")
 	}
 	vpp := qui.ViewportNone
 	switch cs.Position {
@@ -400,6 +404,54 @@ func applyPositioning(box positionedBox, cs *ComputedStyle, forceContainingBlock
 	box.SetOutOfFlow(outOfFlow)
 	box.SetEstablishesAbsContainingBlock(establishesContainingBlock)
 	box.SetAbsolutePosition(absolutePosition)
+}
+
+// absSelfAlign resolves an absolutely positioned box's justify-self
+// (inline, horizontal) or align-self to a physical qui.AbsAlign
+// (css-align-3 §6.1, §6.2): auto is normal; start / end follow the
+// containing block's direction, self-start / self-end the box's own; the
+// baselines fall back to the containing block's start / end.
+func absSelfAlign(v string, inline, cbRTL, selfRTL bool) (qui.AbsAlign, qui.AbsOverflow) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	ov := qui.AbsOverflowDefault
+	switch {
+	case strings.HasPrefix(v, "safe "):
+		ov, v = qui.AbsOverflowSafe, strings.TrimSpace(v[5:])
+	case strings.HasPrefix(v, "unsafe "):
+		ov, v = qui.AbsOverflowUnsafe, strings.TrimSpace(v[7:])
+	}
+	start, end := qui.AbsAlignStart, qui.AbsAlignEnd
+	sides := func(rtl bool) (qui.AbsAlign, qui.AbsAlign) {
+		if inline && rtl {
+			return end, start
+		}
+		return start, end
+	}
+	cbStart, cbEnd := sides(cbRTL)
+	selfStart, selfEnd := sides(selfRTL)
+	switch v {
+	case "center":
+		return qui.AbsAlignCenter, ov
+	case "stretch":
+		return qui.AbsAlignStretch, ov
+	case "start", "flex-start", "baseline", "first baseline":
+		return cbStart, ov
+	case "end", "flex-end", "last baseline":
+		return cbEnd, ov
+	case "self-start":
+		return selfStart, ov
+	case "self-end":
+		return selfEnd, ov
+	case "left":
+		if inline {
+			return start, ov
+		}
+	case "right":
+		if inline {
+			return end, ov
+		}
+	}
+	return qui.AbsAlignNormal, ov
 }
 
 // relOffset resolves a relative-position axis offset: the start side
