@@ -459,8 +459,11 @@ P3 剩余并入后续阶段：
 | 块流修正 | 51e403d、bef5663、6e45573 | 行内内容之后的右浮动放进其最后一行（CSS 2.1 §9.5.1）；首个空块的上下 margin 都并入父元素顶边（§8.3.1）；全块级子元素时保留 ::before / ::after 盒（clearfix） |
 | HTML 呈现提示与表单 | 594cbcf、0e0ee09 | img/object/embed/iframe/input[type=image] 的 align（浮动 / 垂直对齐）、hspace/vspace、border、frameborder；`-webkit-baseline-middle`；`input[type=image]` 作为替换元素 |
 | 字体与行高 | 0e0ee09、2394047 | `line-height: normal` 计入回退字体的 ascent/descent/行距（Blink AccumulateUsedFonts）；按 lang 的文字体系解析通用字体族（Chrome mac 的 per-script 字体设置，q-browser 注册）；`-webkit-line-clamp` |
+| 行内盒与 strut | 373c60f、72c1b84、6e2d73b | 空行内元素也贡献 strut；emoji 用 CoreText 的度量（上 1.25em、下 0.390625em）；只含浮动 / 定位后代的行内元素生成幻影行，后代按真实包含块定位 |
+| 百分比与根高度 | 3b18106、4d78aa5 | `min/max-width` 里的 `calc(% ± length)` 布局期解析；替换元素的百分比按包含块；根元素的百分比高度按视口（CSS 2.1 §10.5） |
+| table-caption | 47f8698 | 纯文本 caption 按块容器走行内 run，能绕开旁边的浮动 |
 
-WPT check-layout 总数 110 → 283/900。语料库 MEAN pos 61.8 → 78.5、size 87.5 → 92.1（paulgraham、python-docs、npr-text、cloudflare-blog 到 99–100%，sqlite 94.7%，ruanyifeng 0 → 62.3%）。
+WPT check-layout 总数 110 → 283/900。语料库 MEAN pos 61.8 → 83.5、size 87.5 → 94.2（373c60f 起的几项把 craigslist、guardian、wiki-en 推到 96–99%；wiki-zh 的结果和字体加载顺序有关，CJK 字符拿到哪个回退字体取决于先加载了哪些站点，留给 P7 的按语言回退）。前半到 92c0052 时为 78.5 / 92.1（paulgraham、python-docs、npr-text、cloudflare-blog 到 99–100%，sqlite 94.7%，ruanyifeng 0 → 62.3%）。
 
 （以下为本轮前半的数字）WPT check-layout 总数 110 → 263/900。语料库 MEAN pos 61.8、size 87.5，各站点无回退（bbc-news 曾因 `min-width: fit-content` 回退，改为 min-width 上的 fit-content 以 min-content 为下界后恢复）。
 
@@ -469,3 +472,15 @@ WPT check-layout 总数 110 → 283/900。语料库 MEAN pos 61.8 → 78.5、siz
 - table、fieldset、multicol、line-clamp 的基线（各自格式化上下文的步骤里做）；
 - react-dev 的差异来自 `content-visibility: auto`（css-contain-2），不是 flex；
 - 块级对齐（css-align/blocks 0/28）、abs 定位方程、margin strut、InlineItems、table 算法（D2）、subgrid。
+
+### 2026-11-22 第五轮：P5 失效与匹配（主 session）
+
+| 步骤 | 提交 | 结果 |
+|---|---|---|
+| 表单状态伪类（02-M03、M08 读侧、M09、M12） | qui 9efcf4b，q-browser 88dfce1 | `formstate.go` 按 HTML 定义实现 actually disabled（optgroup、fieldset 与首个 legend）、option 选中性（单选 select 的默认首项、实时选择）、`:default`、`:indeterminate`、约束校验候选与 valueMissing / typeMismatch（email、url）/ number 的上下溢与 step、form / fieldset 的有效性、`:in-range`、`:dir()`（dir=auto 取首个强字符；bdi、文本类 input 的值、textarea；type=tel 为 ltr）。值从实时控件读，`:placeholder-shown` 跟随输入。样式表记录 `HasFormState`，值、勾选或表单属性变化时重算 form owner、fieldset / select 祖先、同组 radio 和 dir=auto 祖先。`CompileSelectors` 改用 selectors-4 解析器判断有效性。默认值模式的 input 设 `.value` 写属性；type 切出 value 模式时保留值。表单控件的 backing 在每次重算前恢复原生装饰（此前 radio 离开 `:checked` 后边框残留） |
+
+q-browser WPT：selectors/invalidation 2763 → 2830/2991；css/selectors 顶层新基线 580/961（`:dir` 相关 24 → 49/51）。语料库、WPT 布局不变（83.5 / 94.2，283/900）。
+
+不做的部分：`pattern`（要编译页面提供的正则）、tooLong / tooShort（只在用户编辑后生效）、badInput、setCustomValidity；`:user-valid` / `:user-invalid` 在没有用户交互模型之前一律不匹配。M08 的写侧（交互时不再反写 `checked` 属性）留在 P5 第 1 项。
+
+已知、早于本轮的 q-browser 基线回退（HEAD 同样复现，非本轮引入）：css-cascade `layer-cssom-order-reverse` 的 @font-face 失效 2 项、container-queries `percentage-padding-orthogonal` 1 项、cssom-view `scrollWidthHeight-flex-column-padding-001` 2 项；css-values 的 `url-request-modifiers-serialize` 子测试名带随机端口，每次都显示为回退。
