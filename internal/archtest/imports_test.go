@@ -62,8 +62,11 @@ var allowed = map[string][]string{
 	// RFC 0006 selector parser: a leaf; minitok is its test-only tokenizer.
 	"htmlcss/internal/selector":         {},
 	"htmlcss/internal/selector/minitok": {"htmlcss/internal/selector"},
-	"agent":                             {"", "agent/internal/..."},
-	"agent/...":                         {"agent/internal/..."},
+	// htmlcss's other engine layers (css-syntax tokenizer/parser, …): pure
+	// leaves under htmlcss, importing nothing from the module.
+	"htmlcss/internal/...": {},
+	"agent":                {"", "agent/internal/..."},
+	"agent/...":            {"agent/internal/..."},
 	// Our maintained copy of github.com/go-text/typesetting (ORIGIN.md):
 	// self-contained, imported only by the text layers above.
 	"third_party/typesetting/...": {"third_party/typesetting/..."},
