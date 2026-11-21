@@ -39,3 +39,20 @@ func TestTransformInterpolation(t *testing.T) {
 		t.Errorf("matrix rotate 0 → 90deg at 50%% = %+v, want %+v", half, want)
 	}
 }
+
+// Colors interpolate premultiplied; shadow lists pad with transparent
+// zero shadows.
+func TestTypedInterpolation(t *testing.T) {
+	c := lerpColorPremul(qui.Color{R: 1, A: 1}, qui.Color{}, 0.5)
+	if !nearF(c.R, 1) || !nearF(c.A, 0.5) {
+		t.Errorf("red → transparent at 50%% = %+v, want rgba(255,0,0,.5)", c)
+	}
+	sh := lerpShadows([]qui.ShadowStyle{{X: 10, Y: 10, Blur: 4, Color: qui.Color{A: 1}}}, nil, 0.5)
+	if len(sh) != 1 || !nearF(sh[0].X, 5) || !nearF(sh[0].Blur, 2) || !nearF(sh[0].Color.A, 0.5) {
+		t.Errorf("shadow → none at 50%% = %+v", sh)
+	}
+	v := lerpVal("border-color", animVal{c: qui.Color{B: 1, A: 1}}, animVal{c: qui.Color{R: 1, A: 1}}, 0.5)
+	if !nearF(v.c.R, 0.5) || !nearF(v.c.B, 0.5) {
+		t.Errorf("border-color blue → red at 50%% = %+v", v.c)
+	}
+}

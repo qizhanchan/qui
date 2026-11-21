@@ -315,7 +315,7 @@ func (cs *ComputedStyle) animations() []animSpec {
 // --- animated values ---
 
 // animatedProps are the properties animations drive frame by frame.
-var animatedProps = []string{"opacity", "transform", "background-color"}
+var animatedProps = []string{"opacity", "transform", "background-color", "border-color", "box-shadow"}
 
 // transitionProps are the properties whose change is detected to start a
 // transition (and, for the non-animated ones, to report transitionend).
@@ -337,7 +337,47 @@ func isAnimated(prop string) bool {
 type animVal struct {
 	f   float32
 	c   qui.Color
-	ops []transformOp // nil = none (identity)
+	ops []transformOp     // nil = none (identity)
+	sh  []qui.ShadowStyle // box-shadow layers; nil = none
+}
+
+// lerpColorPremul interpolates in premultiplied sRGB (css-color-4
+// §interpolation-alpha), so fading to transparent does not darken.
+func lerpColorPremul(a, b qui.Color, t float64) qui.Color {
+	al := lerp32(a.A, b.A, t)
+	if al <= 0 {
+		return qui.Color{}
+	}
+	ch := func(x, y float32) float32 { return lerp32(x*a.A, y*b.A, t) / al }
+	return qui.Color{R: ch(a.R, b.R), G: ch(a.G, b.G), B: ch(a.B, b.B), A: al}
+}
+
+// lerpShadows interpolates shadow lists (css-backgrounds-3
+// §box-shadow animation): the shorter list is padded with transparent
+// zero shadows; lists whose inset keywords differ switch discretely.
+func lerpShadows(a, b []qui.ShadowStyle, t float64) []qui.ShadowStyle {
+	n := max(len(a), len(b))
+	pad := func(l []qui.ShadowStyle, other []qui.ShadowStyle) []qui.ShadowStyle {
+		out := append([]qui.ShadowStyle(nil), l...)
+		for i := len(l); i < n; i++ {
+			out = append(out, qui.ShadowStyle{Inset: other[i].Inset})
+		}
+		return out
+	}
+	a, b = pad(a, b), pad(b, a)
+	out := make([]qui.ShadowStyle, n)
+	for i := range out {
+		x, y := a[i], b[i]
+		if x.Inset != y.Inset {
+			if t < 0.5 {
+				return a
+			}
+			return b
+		}
+		out[i] = qui.ShadowStyle{X: lerp32(x.X, y.X, t), Y: lerp32(x.Y, y.Y, t), Blur: max(0, lerp32(x.Blur, y.Blur, t)),
+			Spread: lerp32(x.Spread, y.Spread, t), Inset: x.Inset, Color: lerpColorPremul(x.Color, y.Color, t)}
+	}
+	return out
 }
 
 func lerp32(a, b float32, t float64) float32 { return a + (b-a)*float32(t) }
@@ -346,8 +386,10 @@ func lerpVal(prop string, a, b animVal, t float64) animVal {
 	switch prop {
 	case "opacity":
 		return animVal{f: lerp32(a.f, b.f, t)}
-	case "background-color":
-		return animVal{c: qui.Color{R: lerp32(a.c.R, b.c.R, t), G: lerp32(a.c.G, b.c.G, t), B: lerp32(a.c.B, b.c.B, t), A: lerp32(a.c.A, b.c.A, t)}}
+	case "background-color", "border-color":
+		return animVal{c: lerpColorPremul(a.c, b.c, t)}
+	case "box-shadow":
+		return animVal{sh: lerpShadows(a.sh, b.sh, t)}
 	case "transform":
 		return animVal{ops: interpTransformOps(a.ops, b.ops, t)}
 	}
@@ -414,6 +456,12 @@ func valueOf(prop string, cs *ComputedStyle) animVal {
 		return animVal{f: 1}
 	case "background-color":
 		return animVal{c: cs.Background}
+	case "border-color":
+		return animVal{c: cs.BorderColor}
+	case "box-shadow":
+		if cs.HasShadow {
+			return animVal{sh: append([]qui.ShadowStyle{cs.Shadow}, cs.ExtraShadows...)}
+		}
 	case "transform":
 		if cs.Transform != nil {
 			return animVal{ops: cs.Transform.ops}
@@ -433,9 +481,16 @@ func valueFromDecl(prop string, decls map[string]string, fs float32) (animVal, b
 		if o, ok := parseOpacity(v); ok {
 			return animVal{f: o}, true
 		}
-	case "background-color":
+	case "background-color", "border-color":
 		if c, ok := parseColor(v); ok {
 			return animVal{c: c}, true
+		}
+	case "box-shadow":
+		if strings.EqualFold(strings.TrimSpace(v), "none") {
+			return animVal{}, true
+		}
+		if sh := parseBoxShadowsColor(v, fs, qui.Color{A: 1}); len(sh) > 0 {
+			return animVal{sh: sh}, true
 		}
 	case "transform":
 		if t, ok := parseTransform(v, fs); ok {
@@ -1041,6 +1096,18 @@ func (e *El) applyAnimated(over map[string]animVal) {
 		case "background-color":
 			if e.Box.BackgroundShader == nil {
 				e.Style().Background = v.c
+			}
+		case "border-color":
+			st := e.Style()
+			st.Border = v.c
+			if cs.HasSideBorders {
+				st.BorderColors = qui.SideColors{Top: v.c, Right: v.c, Bottom: v.c, Left: v.c}
+			}
+		case "box-shadow":
+			st := e.Style()
+			st.Shadow, st.ExtraShadows = qui.ShadowStyle{}, nil
+			if len(v.sh) > 0 {
+				st.Shadow, st.ExtraShadows = v.sh[0], v.sh[1:]
 			}
 		case "transform":
 			if len(v.ops) == 0 {
