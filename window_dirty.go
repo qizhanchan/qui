@@ -74,6 +74,7 @@ func (w *Window) resetDirty() {
 	}
 	w.contentPainted = false
 	w.dirtyRegion = Rect{}
+	w.damageEpoch++ // the damage is consumed: InvalidateLayout damages anew
 	w.dirtyRects = w.dirtyRects[:0]
 	w.dirtyRectsOverflow = false
 	w.contentDirty = w.contentDirty[:0]

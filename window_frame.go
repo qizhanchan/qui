@@ -321,6 +321,7 @@ func (w *Window) Step() {
 	if w.plat == nil || w.inStep {
 		return
 	}
+	w.damageEpoch++
 	defer w.reportPanic("frame")
 	w.inStep = true
 	defer func() {
@@ -643,6 +644,7 @@ func (w *Window) layoutPass() {
 			w.root.Layout(Rect{X: 0, Y: 0, W: w.lastSize.W, H: w.lastSize.H})
 			w.root.ClearLayoutDirty()
 			w.inLayoutPass = false
+			w.damageEpoch++
 			if widgetDebugEnabled.Load() {
 				debugCheckTree(w.root)
 			}
@@ -693,6 +695,7 @@ func (w *Window) FlushLayout() {
 	w.root.Layout(Rect{X: 0, Y: 0, W: w.lastSize.W, H: w.lastSize.H})
 	w.root.ClearLayoutDirty()
 	w.inLayoutPass = false
+	w.damageEpoch++
 	// Paint what moved on the next frame.
 	w.Invalidate()
 }

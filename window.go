@@ -13,6 +13,10 @@ import (
 // lives behind the platform seam (see platform.go), so nothing here knows
 // which windowing backend is in use.
 type Window struct {
+	// damageEpoch advances with every frame and layout; a widget whose
+	// InvalidateLayout already damaged its paint bounds in the current
+	// epoch has nothing new to damage (BaseWidget.InvalidateLayout).
+	damageEpoch uint64
 	// docNodeID / targetSeq are lazily allocated identities for the agent
 	// protocol: the DOM #document node and the window's target ID. See
 	// inspect_nodeid.go.

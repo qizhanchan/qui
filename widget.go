@@ -265,6 +265,9 @@ func ancestorsToWindow(w Widget, r Rect) Rect {
 // should call SetSelf(outer) right after construction. Unset self is
 // treated as "not a subclass, return the embedded widget as-is".
 type BaseWidget struct {
+	// damagedIn is the window damage epoch (+1) in which InvalidateLayout
+	// last damaged this widget's paint bounds.
+	damagedIn uint64
 	// nodeID is the lazily-allocated process-wide identity (see inspect_nodeid.go);
 	// accessed atomically. synthIDs holds the IDs of non-widget nodes this
 	// widget publishes (self-drawn accessible children).
@@ -1035,11 +1038,17 @@ func (b *BaseWidget) InvalidateLayout() {
 	b.assertUIThread("BaseWidget.InvalidateLayout")
 	if b.window != nil {
 		b.window.assertNotPainting("InvalidateLayout")
-		self := Widget(b)
-		if b.self != nil {
-			self = b.self
+		// Paint bounds only move in a layout, and a frame consumes the
+		// damage: a repeat before either adds nothing (25,000 appends to
+		// one parent in a script would each re-union its children).
+		if epoch := b.window.damageEpoch + 1; b.damagedIn != epoch {
+			b.damagedIn = epoch
+			self := Widget(b)
+			if b.self != nil {
+				self = b.self
+			}
+			b.window.InvalidateRect(PaintBoundsInWindow(self))
 		}
-		b.window.InvalidateRect(PaintBoundsInWindow(self))
 	}
 	b.markLayoutDirty()
 }

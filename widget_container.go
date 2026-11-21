@@ -171,6 +171,9 @@ func (c *Container) SetChildren(children ...Widget) {
 		return
 	}
 	c.assertUIThread("Container.SetChildren")
+	if c.appendChildren(children) {
+		return
+	}
 	// Membership goes through a set: a linear scan per child made this
 	// O(n²), ~13 ms for a 1,350-row list on every append.
 	next := make([]Widget, 0, len(children))
@@ -226,6 +229,52 @@ func (c *Container) SetChildren(children ...Widget) {
 	if !unchanged {
 		c.InvalidateLayout()
 	}
+}
+
+// appendChildren is SetChildren's fast path for an unchanged list and an
+// append (a DOM appendChild): children is the current list, possibly
+// followed by new widgets not yet children here. Only those are attached —
+// no sets. false when children is anything else.
+func (c *Container) appendChildren(children []Widget) bool {
+	n := len(c.children)
+	if len(children) == n {
+		// The same list again (a re-sync): keep it, only repairing
+		// parent / window links as the slow path would.
+		for i := 0; i < n; i++ {
+			if children[i] != c.children[i] || children[i] == nil {
+				return false
+			}
+		}
+		for _, w := range c.children {
+			c.repairChild(w)
+		}
+		return true
+	}
+	if len(children) < n {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		if children[i] != c.children[i] {
+			return false
+		}
+	}
+	extra := children[n:]
+	for i, w := range extra {
+		if w == nil || w.Parent() == c.parentWidget() {
+			return false
+		}
+		for _, v := range extra[:i] {
+			if v == w {
+				return false
+			}
+		}
+	}
+	for _, w := range extra {
+		c.attachChild(w) // the list keeps it either way, as SetChildren does
+		c.children = append(c.children, w)
+	}
+	c.InvalidateLayout()
+	return true
 }
 
 // ClearChildren detaches every child subtree.
