@@ -55,11 +55,11 @@ func TestSVGBackgroundPositionRepeatAndOrigin(t *testing.T) {
 		points    []qui.Point
 		painted   []bool
 	}{
-		{"longhands", `background-image:url("` + src + `");background-size:10px auto;background-position:right bottom;background-repeat:no-repeat;background-origin:content-box`, []qui.Point{{129, 234}, {120, 234}, {129, 229}}, []bool{true, false, false}},
-		{"shorthand", `background:url("` + src + `") right bottom / 10px auto no-repeat content-box`, []qui.Point{{129, 234}, {120, 234}, {129, 229}}, []bool{true, false, false}},
-		{"repeat-x", `background:url("` + src + `") right bottom / 10px auto repeat-x content-box`, []qui.Point{{109, 234}, {119, 234}, {129, 229}}, []bool{true, true, false}},
-		{"repeat-y", `background:url("` + src + `") right bottom / 10px auto repeat-y content-box`, []qui.Point{{129, 209}, {129, 219}, {119, 234}}, []bool{true, true, false}},
-		{"initial-position", `background-image:url("` + src + `");background-size:10px auto;background-repeat:no-repeat`, []qui.Point{{103, 203}, {103, 208}, {113, 203}}, []bool{true, false, false}},
+		{"longhands", `background-image:url("` + src + `");background-size:10px auto;background-position:right bottom;background-repeat:no-repeat;background-origin:content-box`, []qui.Point{{X: 129, Y: 234}, {X: 120, Y: 234}, {X: 129, Y: 229}}, []bool{true, false, false}},
+		{"shorthand", `background:url("` + src + `") right bottom / 10px auto no-repeat content-box`, []qui.Point{{X: 129, Y: 234}, {X: 120, Y: 234}, {X: 129, Y: 229}}, []bool{true, false, false}},
+		{"repeat-x", `background:url("` + src + `") right bottom / 10px auto repeat-x content-box`, []qui.Point{{X: 109, Y: 234}, {X: 119, Y: 234}, {X: 129, Y: 229}}, []bool{true, true, false}},
+		{"repeat-y", `background:url("` + src + `") right bottom / 10px auto repeat-y content-box`, []qui.Point{{X: 129, Y: 209}, {X: 129, Y: 219}, {X: 119, Y: 234}}, []bool{true, true, false}},
+		{"initial-position", `background-image:url("` + src + `");background-size:10px auto;background-repeat:no-repeat`, []qui.Point{{X: 103, Y: 203}, {X: 103, Y: 208}, {X: 113, Y: 203}}, []bool{true, false, false}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := RenderDoc(`<div id="image"></div>`, `#image{border:2px solid black;padding:3px;`+tc.css+`}`, Options{})
