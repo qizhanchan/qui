@@ -1049,6 +1049,7 @@ func fontFrom(cs *ComputedStyle) qui.Font {
 	}
 	return qui.Font{
 		Family:        cs.FontFamily,
+		Fallbacks:     cs.fallbackList(),
 		Size:          size,
 		Weight:        cs.FontWeight,
 		Italic:        cs.Italic,

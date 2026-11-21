@@ -61,6 +61,11 @@ type ComputedStyle struct {
 	// script's font (Chrome's per-script font settings). "" when an
 	// author family matched.
 	FontGeneric string
+	// FontFallbacks are the registered families after FontFamily in the
+	// author's font-family list, comma-joined (css-fonts-4 §5.2: a
+	// character the first face lacks is taken from the next family that
+	// has it, before the system fallbacks). Inherited with FontFamily.
+	FontFallbacks string
 	// FontSizeKeyword is the absolute-size keyword the font size comes
 	// from (1 xx-small … 4 medium … 8 xxx-large; 0 = a length), and
 	// FontMonoOnly marks a font-family of just the generic `monospace`.
@@ -1113,6 +1118,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		cs.Italic = parent.Italic
 		cs.FontFamily = parent.FontFamily
 		cs.FontGeneric = parent.FontGeneric
+		cs.FontFallbacks = parent.FontFallbacks
 		cs.FontSizeKeyword = parent.FontSizeKeyword
 		cs.FontMonoOnly = parent.FontMonoOnly
 		cs.LineHeight = parent.LineHeight
@@ -1361,6 +1367,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	}
 	if v, ok := m["font-family"]; ok {
 		cs.FontFamily, cs.FontGeneric = firstFontFamilyGeneric(v, aliases...)
+		cs.FontFallbacks = fontFallbackFamilies(v, cs.FontFamily, aliases...)
 	} else if parent == nil {
 		cs.FontGeneric = "standard"
 	}
@@ -2828,6 +2835,42 @@ func firstFontFamilyGeneric(v string, aliases ...map[string]string) (string, str
 	return first, ""
 }
 
+// fontFallbackFamilies lists, comma-joined, the registered families of
+// the font-family list v other than chosen (the primary), in order; a
+// generic keyword contributes its mapped family.
+func fontFallbackFamilies(v, chosen string, aliases ...map[string]string) string {
+	if !strings.Contains(v, ",") {
+		return ""
+	}
+	var out []string
+	seen := map[string]bool{strings.ToLower(chosen): true}
+	add := func(f string) {
+		if f == "" || seen[strings.ToLower(f)] || !qui.FontFamilyRegistered(f) {
+			return
+		}
+		seen[strings.ToLower(f)] = true
+		out = append(out, f)
+	}
+	for _, p := range strings.Split(v, ",") {
+		name := UnescapeCSS(strings.Trim(strings.TrimSpace(p), "'\""))
+		if name == "" {
+			continue
+		}
+		if len(aliases) > 0 {
+			if scoped := aliases[0][strings.ToLower(name)]; scoped != "" {
+				add(scoped)
+				continue
+			}
+		}
+		if isGenericFontFamily(name) {
+			add(genericFontFamilies[strings.ToLower(name)])
+			continue
+		}
+		add(name)
+	}
+	return strings.Join(out, ",")
+}
+
 // scriptGenericFonts maps a script (Hans, Hant, Jpan, Kore) to its
 // generic families' fonts (SetScriptGenericFontFamilies).
 var scriptGenericFonts = map[string]map[string]string{}
@@ -3333,7 +3376,15 @@ var initialRootUnits = func() func() *rootUnitInfo {
 
 // styleFont is the font a computed style selects.
 func styleFont(cs *ComputedStyle) qui.Font {
-	return qui.Font{Family: cs.FontFamily, Size: max(cs.FontSize, zeroFontSize), Weight: cs.FontWeight, Italic: cs.Italic}
+	return qui.Font{Family: cs.FontFamily, Fallbacks: cs.fallbackList(), Size: max(cs.FontSize, zeroFontSize), Weight: cs.FontWeight, Italic: cs.Italic}
+}
+
+// fallbackList splits FontFallbacks for qui.Font.Fallbacks.
+func (cs *ComputedStyle) fallbackList() []string {
+	if cs.FontFallbacks == "" {
+		return nil
+	}
+	return strings.Split(cs.FontFallbacks, ",")
 }
 
 // parentUnitContext is the conversion data an element's font-size reads:

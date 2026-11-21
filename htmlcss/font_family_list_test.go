@@ -38,3 +38,27 @@ func TestFontFamilyListPicksFirstInstalled(t *testing.T) {
 		t.Errorf("font shorthand family = %q, want %q", cs.FontFamily, fam)
 	}
 }
+
+// TestFontFamilyListFallbacks: the registered families after the primary
+// in the author's list become per-character fallbacks, ahead of the user
+// and system fallbacks in the font's face chain (css-fonts-4 §5.2).
+func TestFontFamilyListFallbacks(t *testing.T) {
+	const a, b = "QUI Test Fallback A", "QUI Test Fallback B"
+	if err := qui.LoadFontVariantFromBytes(a, qui.FontWeightNormal, false, jetbrainsmono.Regular()); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if err := qui.LoadFontVariantFromBytes(b, qui.FontWeightNormal, false, jetbrainsmono.Bold()); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	cs := computeFor(`<body><p class="x">hi <b>x</b></p></body>`,
+		`.x { font-family: Nope, '`+a+`', Missing, "`+b+`", sans-serif }`,
+		func(r *Node) *Node { return nthOfTag(r, "b", 0) })
+	if cs.FontFamily != a || cs.FontFallbacks != b {
+		t.Fatalf("family %q fallbacks %q, want %q / %q", cs.FontFamily, cs.FontFallbacks, a, b)
+	}
+	plain := qui.GetFontFacesFor(qui.Font{Family: a, Size: 13})
+	chain := qui.GetFontFacesFor(fontFrom(cs))
+	if len(chain) != len(plain)+1 {
+		t.Fatalf("chain has %d faces, want %d (one author fallback)", len(chain), len(plain)+1)
+	}
+}

@@ -225,6 +225,9 @@ func GetFontFacesFor(spec gfx.Font) []font.Face {
 		}
 		chain = append(chain, yieldingFace(fallback, parsed))
 	}
+	for _, parsed := range authorFallbacksUnlocked(spec) {
+		appendFallback(parsed)
+	}
 	for _, parsed := range FontFallbacks {
 		appendFallback(parsed)
 	}
@@ -435,7 +438,7 @@ func makeFontCacheKey(spec gfx.Font) fontCacheKey {
 		size:     spec.Size,
 		weight:   spec.EffectiveWeight(),
 		italic:   spec.Italic,
-		features: canonicalFeatureKey(spec.Features),
+		features: canonicalFeatureKey(spec.Features) + "|" + strings.ToLower(strings.Join(spec.Fallbacks, ",")),
 		variants: canonicalVariationKey(spec.Variations),
 	}
 }
@@ -502,6 +505,9 @@ func FontChainForSpec(spec gfx.Font) []*opentype.Font {
 		chain = append(chain, f)
 	}
 	add(primary)
+	for _, f := range authorFallbacksUnlocked(spec) {
+		add(f)
+	}
 	for _, f := range FontFallbacks {
 		add(f)
 	}
@@ -566,4 +572,22 @@ func GlyphAdvanceUnits(f *opentype.Font, gid sfnt.GlyphIndex, buf *sfnt.Buffer) 
 		return 0
 	}
 	return adv.Round()
+}
+
+// authorFallbacksUnlocked resolves spec.Fallbacks to their faces at the
+// spec's weight and style, skipping unregistered families. Caller holds
+// FontCacheMu.
+func authorFallbacksUnlocked(spec gfx.Font) []*opentype.Font {
+	var out []*opentype.Font
+	for _, fam := range spec.Fallbacks {
+		if _, ok := fontFamilyNames[strings.ToLower(strings.TrimSpace(fam))]; !ok {
+			continue
+		}
+		s := spec
+		s.Family, s.Fallbacks = fam, nil
+		if f := SelectPrimaryFontUnlocked(s); f != nil {
+			out = append(out, f)
+		}
+	}
+	return out
 }

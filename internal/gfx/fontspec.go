@@ -22,6 +22,11 @@ const (
 // Font represents font styling; actual rasterization is delegated to renderer.
 type Font struct {
 	Family string
+	// Fallbacks are the families after Family in the author's list (CSS
+	// font-family): a character Family lacks is looked up in them, in
+	// order, before the user and system fallbacks (css-fonts-4 §5.2
+	// per-character fallback). Unregistered names are skipped.
+	Fallbacks []string
 	Size   float32
 	// Bold is kept for backward compatibility. When Weight is 0, Bold
 	// maps to Weight=700 (else Weight=400).
