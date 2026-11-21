@@ -518,3 +518,6 @@ q-browser WPT：cascade 82 → 165/865，cssom 1837 → 2721/3923，cssom-view 5
 | 步骤 | 提交 | 结果 |
 |---|---|---|
 | 逐属性规范形式（05 S8/S9） | qui 6ceea6a，q-browser a716572 | text-decoration-line 关键字顺序；scale 百分比转数字、z 为 1 时省略、y 等于 x 时省略；rotate 轴在角度前、单位轴写作 x / y（z 省略），计算值角度转 deg；transform 中 translate* / rotate* / matrix3d 保持驼峰，scale* / skew* 小写且百分比转数字、0 写作 0deg；transform-origin / perspective-origin 指定值补全为水平在前的形式，计算值按边框盒解析为 px；text-decoration-inset / border-spacing 等值对折叠。css-transforms/parsing 205 → 343/389，css-text-decor/parsing 202 → 258/314 |
+| 变换插值（05 S9，P7 第 4 项的变换部分） | f391006 | 动画和过渡不再逐元素插值矩阵：`none` 视为对方函数列表的恒等函数；函数类型一一对应时逐参数插值（spinner 在 25% 时为 rotate(90deg)）；否则对分解后的 2D 矩阵（平移、缩放、取短路径的旋转、剩余 2×2）插值再重组，仍按盒尺寸解析 |
+
+P7 未做：按类型注册的插值（长度、阴影、滤镜、预乘颜色）、过渡改为比较计算值与 reversing、@starting-style；字体子系统 5a–5d；背景层与边框 painter；文本装饰向量；绘制分组；UA 样式表 CSS 化。
