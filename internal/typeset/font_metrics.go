@@ -140,8 +140,19 @@ func FallbackNormalExtents(spec gfx.Font, text string) (above, below float32, ok
 	key := makeFontCacheKey(spec)
 	gen := FontRegistryGeneration()
 	var faces []font.Face
+	emojiDone := false
 	for _, r := range text {
 		if r < 0x80 || r == 0x3000 || r == 0xa0 {
+			continue
+		}
+		if !emojiDone && runtime.GOOS == "darwin" && IsEmojiRune(r) && CurrentEmojiProvider() != nil {
+			// Colour emoji come from Apple Color Emoji, whose CoreText
+			// ascent / descent (what Chrome reads) are 1.25× its hhea
+			// values: 1.25 em above, 0.390625 em below, no line gap.
+			emojiDone = true
+			a := float32(math.Round(float64(spec.Size) * 1.25))
+			d := float32(math.Round(float64(spec.Size) * 0.390625))
+			above, below, ok = max(above, a), max(below, d), true
 			continue
 		}
 		e, have := usedFontCache.Load(usedFontKey{key, r})
