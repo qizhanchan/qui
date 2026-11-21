@@ -2899,7 +2899,10 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		// is available, including when white-space changes dynamically.
 		e.text = collapseFor(e.domText, cs)
 	}
-	e.node.queryContainer, e.node.containerNames = queryContainerStyle(cs)
+	e.node.queryContainer, e.node.containerSize, e.node.containerNames = queryContainerStyle(cs)
+	if e.node.containerSize {
+		e.node.containerHeight = containerContentHeight(cs)
+	}
 	cs = e.viewportPropagated(cs)
 	defer e.runStyleHooks(cs)
 

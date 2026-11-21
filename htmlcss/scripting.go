@@ -184,10 +184,5 @@ func MediaMatches(query string, viewportW float32) bool {
 
 // MediaMatchesSize is MediaMatches for a document's whole viewport.
 func MediaMatchesSize(query string, viewportW, viewportH float32) bool {
-	for _, q := range strings.Split(query, ",") {
-		if mediaQueryMatches(strings.TrimSpace(strings.ToLower(q)), viewportW, viewportH) {
-			return true
-		}
-	}
-	return false
+	return mediaMatchesSize(query, viewportW, viewportH)
 }

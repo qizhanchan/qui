@@ -58,6 +58,11 @@ type Node struct {
 	queryContainer bool
 	containerNames string
 	containerWidth float32
+	// containerSize: container-type size — the block axis answers queries
+	// too, with containerHeight, the content height size containment
+	// gives it (its definite height, else 0).
+	containerSize   bool
+	containerHeight float32
 	// containerUnitsUsed: a descendant's declaration resolved cq* units
 	// against this container (a width change must restyle).
 	containerUnitsUsed bool

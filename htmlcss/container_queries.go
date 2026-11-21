@@ -2,6 +2,7 @@ package htmlcss
 
 import (
 	"fmt"
+	"github.com/qizhanchan/qui/htmlcss/internal/csssyntax"
 	"os"
 	"strconv"
 	"strings"
@@ -10,16 +11,49 @@ import (
 	"github.com/qizhanchan/qui"
 )
 
-func queryContainerStyle(cs *ComputedStyle) (bool, string) {
+// queryContainerStyle reads container-type / container-name (or the
+// container shorthand): whether the element is a size query container,
+// whether for both axes, and its names.
+func queryContainerStyle(cs *ComputedStyle) (container, size bool, names string) {
 	kind, name := cs.raw["container-type"], cs.raw["container-name"]
 	if value, ok := cs.raw["container"]; ok {
 		parts := strings.SplitN(value, "/", 2)
 		name = strings.TrimSpace(parts[0])
+		kind = "normal"
 		if len(parts) == 2 {
 			kind = strings.TrimSpace(parts[1])
 		}
 	}
-	return kind == "inline-size" || kind == "size", name
+	for _, k := range strings.Fields(strings.ToLower(kind)) {
+		switch k {
+		case "size":
+			container, size = true, true
+		case "inline-size":
+			container = true
+		}
+	}
+	if strings.EqualFold(name, "none") {
+		name = ""
+	}
+	return container, size, name
+}
+
+// containerContentHeight is a size container's content height: size
+// containment makes it independent of the content — its definite height
+// (clamped by min / max-height), else 0.
+func containerContentHeight(cs *ComputedStyle) float32 {
+	h := float32(0)
+	if cs.HasHeight {
+		h = cs.Height
+		if cs.BoxSizing == "border-box" {
+			h -= cs.Padding.Vertical() + cs.borderExtentV()
+		}
+	}
+	if cs.MaxHeight > 0 {
+		h = min(h, cs.MaxHeight)
+	}
+	h = max(h, cs.MinHeight)
+	return max(h, 0)
 }
 
 func matchesContainers(n *Node, conditions []string) bool {
@@ -47,7 +81,7 @@ func matchesContainers(n *Node, conditions []string) bool {
 			container = p
 			break
 		}
-		if container == nil || !containerMatches(condition, container.containerWidth) {
+		if container == nil || !containerNodeMatches(condition, container) {
 			return false
 		}
 	}
@@ -260,4 +294,59 @@ func containerUnitContext(n *Node, mark bool) *unitContext {
 		}
 	}
 	return c
+}
+
+// containerNodeMatches evaluates a container condition against a query
+// container: its width, and its height when it has size containment.
+func containerNodeMatches(condition string, c *Node) bool {
+	env := containerEnv(c.containerWidth)
+	if c.containerSize {
+		env.height, env.hasHeight = float64(c.containerHeight), true
+	}
+	env.style = containerStyleQuery(c)
+	return evalContainerCondition(condition, env)
+}
+
+// containerEnv is a query container's environment for its width.
+func containerEnv(width float32) mqEnv {
+	return mqEnv{width: float64(width), hasWidth: true, container: true, em: initialRemPx}
+}
+
+// containerStyleQuery answers style(--name: value) against the
+// container's computed custom properties (css-conditional-5 §style
+// queries; Chrome supports custom properties only).
+func containerStyleQuery(c *Node) func(name, value string, hasValue bool) mqResult {
+	return func(name, value string, hasValue bool) mqResult {
+		var props map[string]string
+		if c.live != nil && c.live.lastCS != nil {
+			props = c.live.lastCS.customProps
+		}
+		v, ok := props[name]
+		if !hasValue {
+			return mqBool(ok && strings.TrimSpace(v) != "")
+		}
+		return mqBool(ok && normalizeTokens(v) == normalizeTokens(value))
+	}
+}
+
+// evalContainerCondition evaluates a container prelude's query: an
+// optional container name, then a <container-query>.
+func evalContainerCondition(prelude string, env mqEnv) bool {
+	vs := trimCalcTokens(csssyntax.ParseComponentValues(prelude))
+	if len(vs) > 0 && vs[0].Type == csssyntax.Ident && !strings.EqualFold(vs[0].Value, "not") {
+		vs = trimCalcTokens(vs[1:]) // the container name (matched by the caller)
+	}
+	if len(vs) == 0 {
+		return true
+	}
+	s := &mqStream{v: vs}
+	r, ok := s.condition(env, true)
+	s.ws()
+	return ok && s.end() && r == mqTrue
+}
+
+// normalizeTokens re-serializes a value so token-equal values compare
+// equal.
+func normalizeTokens(v string) string {
+	return tokensText(trimCalcTokens(csssyntax.ParseComponentValues(v)))
 }
