@@ -1,11 +1,11 @@
 # WPT check-layout baseline for htmlcss (see README.md).
 # Regenerate: QUI_WPT_UPDATE=1 go test ./htmlcss -run TestWPTLayoutBaseline
 #
-# css/css-flexbox                  files  232  pass   53  fail  138  needs-js   41  (pass 53/191 runnable)
+# css/css-flexbox                  files  232  pass   80  fail  111  needs-js   41  (pass 80/191 runnable)
 # css/css-grid                     files  567  pass  118  fail  307  needs-js  142  (pass 118/425 runnable)
 # css/css-align                    files  107  pass    1  fail  100  needs-js    6  (pass 1/101 runnable)
 # css/css-position                 files    4  pass    1  fail    2  needs-js    1  (pass 1/3 runnable)
-# css/css-sizing                   files   97  pass   17  fail   56  needs-js   24  (pass 17/73 runnable)
+# css/css-sizing                   files   97  pass   18  fail   55  needs-js   24  (pass 18/73 runnable)
 # css/CSS2/normal-flow             files   12  pass    4  fail    0  needs-js    8  (pass 4/4 runnable)
 # css/CSS2/margin-padding-clear    files    0  pass    0  fail    0  needs-js    0  (pass 0/0 runnable)
 # css/css-tables                   files   45  pass    6  fail   35  needs-js    4  (pass 6/41 runnable)
@@ -18,8 +18,8 @@
 # css/css-text                     files    7  pass    1  fail    5  needs-js    1  (pass 1/6 runnable)
 # css/css-logical                  files    4  pass    0  fail    4  needs-js    0  (pass 0/4 runnable)
 # css/css-align/blocks             files   34  pass    0  fail   28  needs-js    6  (pass 0/28 runnable)
-# merged/03 §5 set                 files  255  pass   42  fail  169  needs-js   44  (pass 42/211 runnable)
-# total                            files 1127  pass  214  fail  686  needs-js  227  (pass 214/900 runnable)
+# merged/03 §5 set                 files  255  pass   43  fail  168  needs-js   44  (pass 43/211 runnable)
+# total                            files 1127  pass  242  fail  658  needs-js  227  (pass 242/900 runnable)
 #
 css/CSS2/floats/zero-space-between-floats-001.html	pass
 css/CSS2/floats/zero-space-between-floats-002.html	pass
@@ -156,17 +156,17 @@ css/css-box/margin-trim/block-container-block-end-self-collapsing-children-offse
 css/css-box/margin-trim/block-container-block-end-self-collapsing-children-offsets.html	fail	item.collapsed offsetTop: got 108 want 58
 css/css-flexbox/abspos/abspos-descendent-001.html	needs-js	script logic: { ; document.getElementById('to-hide').style.display = "none…
 css/css-flexbox/abspos/flex-abspos-staticpos-align-content-001.html	pass
-css/css-flexbox/abspos/flex-abspos-staticpos-align-self-001.html	fail	div offsetTop: got 1 want 5
-css/css-flexbox/abspos/flex-abspos-staticpos-align-self-002.html	fail	div offsetTop: got 5 want 1
-css/css-flexbox/abspos/flex-abspos-staticpos-align-self-003.html	fail	div offsetTop: got 1 want 5
-css/css-flexbox/abspos/flex-abspos-staticpos-align-self-004.html	fail	div offsetTop: got 5 want 1
-css/css-flexbox/abspos/flex-abspos-staticpos-align-self-005.html	fail	div offsetLeft: got 2 want 10
-css/css-flexbox/abspos/flex-abspos-staticpos-align-self-006.html	fail	div offsetLeft: got 10 want 2
-css/css-flexbox/abspos/flex-abspos-staticpos-align-self-007.html	fail	div offsetLeft: got 2 want 10
-css/css-flexbox/abspos/flex-abspos-staticpos-align-self-008.html	fail	div offsetLeft: got 10 want 2
-css/css-flexbox/abspos/flex-abspos-staticpos-align-self-rtl-001.html	fail	div offsetTop: got 1 want 5
-css/css-flexbox/abspos/flex-abspos-staticpos-align-self-rtl-002.html	fail	div offsetTop: got 1 want 5
-css/css-flexbox/abspos/flex-abspos-staticpos-align-self-rtl-003.html	fail	div offsetLeft: got 10 want 2
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-001.html	pass
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-002.html	pass
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-003.html	pass
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-004.html	pass
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-005.html	pass
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-006.html	pass
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-007.html	pass
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-008.html	pass
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-rtl-001.html	pass
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-rtl-002.html	pass
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-rtl-003.html	pass
 css/css-flexbox/abspos/flex-abspos-staticpos-align-self-rtl-004.html	fail	div offsetLeft: got 10 want 2
 css/css-flexbox/abspos/flex-abspos-staticpos-align-self-vertWM-001.html	fail	div offsetLeft: got 2 want 10
 css/css-flexbox/abspos/flex-abspos-staticpos-align-self-vertWM-002.html	fail	div offsetLeft: got 2 want 10
@@ -227,7 +227,7 @@ css/css-flexbox/align-self-baseline-with-flex-wrap.html	fail	span.small offsetTo
 css/css-flexbox/alignment/flex-align-baseline-001.html	fail	div offsetLeft: got 0 want 120
 css/css-flexbox/alignment/flex-align-baseline-002.html	fail	div offsetLeft: got 0 want 120
 css/css-flexbox/alignment/flex-align-baseline-003.html	fail	div offsetLeft: got 0 want 120
-css/css-flexbox/alignment/flex-align-baseline-004.html	fail	div offsetLeft: got 116 want 15
+css/css-flexbox/alignment/flex-align-baseline-004.html	fail	div offsetLeft: got 0 want 15
 css/css-flexbox/alignment/flex-align-baseline-005.html	fail	div offsetTop: got 0 want 20
 css/css-flexbox/alignment/flex-align-baseline-006.html	fail	div offsetTop: got 0 want 20
 css/css-flexbox/alignment/flex-align-baseline-007.html	fail	div offsetTop: got 0 want 20
@@ -268,7 +268,7 @@ css/css-flexbox/dynamic-grid-flex-abspos.html	needs-js	script logic: ; for (absp
 css/css-flexbox/fieldset-as-container-justify-center.tentative.html	fail	div.item offsetTop: got 50 want 0
 css/css-flexbox/flex-aspect-ratio-img-column-011.html	fail	img width: got 100 want 10
 css/css-flexbox/flex-aspect-ratio-img-column-017.html	fail	img height: got 0 want 150
-css/css-flexbox/flex-aspect-ratio-img-row-005.html	fail	img clientWidth: got 60 want 100
+css/css-flexbox/flex-aspect-ratio-img-row-005.html	pass
 css/css-flexbox/flex-aspect-ratio-img-row-013.html	fail	img width: got 200 want 100
 css/css-flexbox/flex-basis-009.html	fail	div height: got 205 want 225
 css/css-flexbox/flex-basis-013.html	needs-js	script logic: let canvas = document.createElement("canvas"); canvas.width …
@@ -296,7 +296,7 @@ css/css-flexbox/flex-minimum-size-002.html	pass
 css/css-flexbox/flex-minimum-size-003.html	fail	img width: got 0 want 8000
 css/css-flexbox/flex-minimum-size-single-axis-scroll-container.html	fail	div.item.y-scroller height: got 100 want 0
 css/css-flexbox/flex-minimum-width-flex-items-014.html	fail	div.min-content width: got 10 want 20
-css/css-flexbox/flex-one-sets-flex-basis-to-zero-px.html	fail	div.flex-zero-one-zero-px height: got 14 want 0
+css/css-flexbox/flex-one-sets-flex-basis-to-zero-px.html	fail	div.flex-zero width: got 784 want 14
 css/css-flexbox/flex-outer-flexbox-column-recalculate-height-on-resize-001.html	needs-js	script logic: { ; document.body.style.height = '50px'; ; document.body.sty…
 css/css-flexbox/flex-shorthand-flex-basis-middle.html	pass
 css/css-flexbox/flexbox-ignores-first-letter.html	pass
@@ -309,24 +309,24 @@ css/css-flexbox/flexbox_justifycontent-rtl-002.html	pass
 css/css-flexbox/flexbox_width-change-and-relayout-children.html	needs-js	script logic: { var container = document.getElementById('container'); cont…
 css/css-flexbox/flexbox_width-wrapping-column.html	needs-js	script logic: { var flex = document.getElementById("test"); flex.offsetWid…
 css/css-flexbox/flexitem-no-margin-collapsing.html	pass
-css/css-flexbox/flexitem-stretch-image.html	fail	img height: got 100 want 345
+css/css-flexbox/flexitem-stretch-image.html	fail	img display: got "inline-block" want "block"
 css/css-flexbox/gap-017.html	pass
 css/css-flexbox/gap-018.html	fail	button.button width: got 784 want 100
 css/css-flexbox/height-percentage-with-dynamic-container-size.html	needs-js	script logic: ; document.body.classList.add("changed"); ; ;
-css/css-flexbox/image-as-flexitem-size-001.html	fail	img height: got 16 want 30
-css/css-flexbox/image-as-flexitem-size-001v.html	fail	img height: got 16 want 30
-css/css-flexbox/image-as-flexitem-size-002.html	fail	img width: got 16 want 30
-css/css-flexbox/image-as-flexitem-size-002v.html	fail	img width: got 16 want 30
-css/css-flexbox/image-as-flexitem-size-003.html	fail	img width: got 16 want 40
-css/css-flexbox/image-as-flexitem-size-003v.html	fail	img width: got 16 want 40
-css/css-flexbox/image-as-flexitem-size-004.html	fail	img height: got 16 want 40
-css/css-flexbox/image-as-flexitem-size-004v.html	fail	img height: got 16 want 40
-css/css-flexbox/image-as-flexitem-size-005.html	fail	img height: got 16 want 40
-css/css-flexbox/image-as-flexitem-size-005v.html	fail	img height: got 16 want 40
-css/css-flexbox/image-as-flexitem-size-006.html	fail	img width: got 16 want 40
-css/css-flexbox/image-as-flexitem-size-006v.html	fail	img width: got 16 want 40
-css/css-flexbox/image-as-flexitem-size-007.html	fail	img height: got 20 want 28
-css/css-flexbox/image-as-flexitem-size-007v.html	fail	img height: got 20 want 28
+css/css-flexbox/image-as-flexitem-size-001.html	pass
+css/css-flexbox/image-as-flexitem-size-001v.html	pass
+css/css-flexbox/image-as-flexitem-size-002.html	pass
+css/css-flexbox/image-as-flexitem-size-002v.html	pass
+css/css-flexbox/image-as-flexitem-size-003.html	pass
+css/css-flexbox/image-as-flexitem-size-003v.html	pass
+css/css-flexbox/image-as-flexitem-size-004.html	pass
+css/css-flexbox/image-as-flexitem-size-004v.html	pass
+css/css-flexbox/image-as-flexitem-size-005.html	pass
+css/css-flexbox/image-as-flexitem-size-005v.html	pass
+css/css-flexbox/image-as-flexitem-size-006.html	pass
+css/css-flexbox/image-as-flexitem-size-006v.html	pass
+css/css-flexbox/image-as-flexitem-size-007.html	pass
+css/css-flexbox/image-as-flexitem-size-007v.html	pass
 css/css-flexbox/inline-flex.html	pass
 css/css-flexbox/inline-flexbox-wrap-vertically-width-calculation.html	fail	div.inline-flexbox.column.align-content-flex-start.wrap width: got 80 want 130
 css/css-flexbox/intrinsic-size/col-wrap-004.html	fail	div width: got 784 want 100
@@ -384,7 +384,7 @@ css/css-flexbox/svg-root-as-flex-item-006.html	pass
 css/css-flexbox/svg-root-as-flex-item-007.html	pass
 css/css-flexbox/table-as-item-cross-size.html	pass
 css/css-flexbox/table-with-percent-intrinsic-width.html	pass
-css/css-flexbox/text-as-flexitem-size-001.html	fail	div width: got 40 want 20
+css/css-flexbox/text-as-flexitem-size-001.html	pass
 css/css-flexbox/total-min-max-violation-zero.html	pass
 css/css-grid/abspos/absolute-positioning-definite-sizes-001.html	pass
 css/css-grid/abspos/absolute-positioning-grid-container-containing-block-001.html	fail	div.sizedToGridArea.absolute.thirdRowThirdColumnSpanning2Rows2Columns.offsetLeftMinus20.offsetRight50.offsetTopMinus60.offsetBottom100 width: got 320 want 350
@@ -1064,7 +1064,7 @@ css/css-sizing/stretch/grid-item-height-001.html	pass
 css/css-sizing/stretch/indefinite-1.html	pass
 css/css-sizing/stretch/indefinite-2.html	pass
 css/css-sizing/stretch/indefinite-3.html	pass
-css/css-sizing/stretch/indefinite-4.html	fail	div clientHeight: got 22 want 0
+css/css-sizing/stretch/indefinite-4.html	pass
 css/css-sizing/stretch/indefinite-5.html	pass
 css/css-sizing/stretch/indefinite-6.html	pass
 css/css-sizing/stretch/replaced-stretch-height-001.html	fail	canvas width: got 50 want 200

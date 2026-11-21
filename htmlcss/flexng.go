@@ -267,6 +267,17 @@ func (f cssFlex) minMaxMain(it *fItem, mainSize float32, mainDef bool) (lo, hi f
 	return
 }
 
+// autoMin reports a min main size of auto (absent or `auto`): only then
+// does the automatic minimum apply (§4.5).
+func (f cssFlex) autoMin(it *fItem) bool {
+	p := "min-width"
+	if f.column() {
+		p = "min-height"
+	}
+	v, ok := it.cs.raw[p]
+	return !ok || strings.EqualFold(strings.TrimSpace(v), "auto")
+}
+
 // pctMin reports a percentage min main size (which, resolved or not, is
 // not auto: no automatic minimum applies).
 func (f cssFlex) pctMin(it *fItem) bool {
@@ -311,11 +322,43 @@ func (f cssFlex) clampCross(it *fItem, v float32) float32 {
 	return v
 }
 
+// ratio is an item's preferred aspect ratio (width / height): its
+// aspect-ratio, else a replaced element's natural ratio; 0 for none.
+func (f cssFlex) ratio(it *fItem) float32 {
+	if it.st.AspectRatio > 0 {
+		return it.st.AspectRatio
+	}
+	if e, ok := it.w.(*El); ok && e.isImg() {
+		if sz, ok := e.naturalImageSize(); ok && sz.W > 0 && sz.H > 0 {
+			return sz.W / sz.H
+		}
+		if r, ok := e.naturalImageRatio(); ok {
+			return r
+		}
+	}
+	return 0
+}
+
+// transfer converts a border-box size on one axis to the other through
+// the aspect ratio (applied to the content box).
+func (f cssFlex) transfer(it *fItem, v float32, fromWidth bool) float32 {
+	r := f.ratio(it)
+	ins := it.st.ContentInsets()
+	if fromWidth {
+		return max(v-ins.Horizontal(), 0)/r + ins.Vertical()
+	}
+	return max(v-ins.Vertical(), 0)*r + ins.Horizontal()
+}
+
 // crossForMain lays an item out at a main size and returns its cross size
 // (a row item's height at its width; a column item's width is its own).
 func (f cssFlex) crossForMain(it *fItem, main, crossSize float32, crossDef bool) float32 {
 	if v, ok := f.definiteCross(it, crossSize, crossDef); ok {
 		return f.clampCross(it, v)
+	}
+	if f.ratio(it) > 0 && !(f.alignSelf(it) == "stretch" && crossDef && !f.wraps()) {
+		// The cross size follows the used main size through the ratio.
+		return f.clampCross(it, f.transfer(it, main, !f.column()))
 	}
 	if f.column() {
 		return f.clampCross(it, f.columnItemWidth(it, crossSize, crossDef))
@@ -342,6 +385,37 @@ func (f cssFlex) columnItemWidth(it *fItem, crossSize float32, crossDef bool) fl
 
 // contentMain is an item's max-content main size.
 func (f cssFlex) contentMain(it *fItem, crossSize float32, crossDef bool) float32 {
+	if f.ratio(it) > 0 {
+		// A definite cross size transfers through the ratio (§9.2 3B); a
+		// stretched item in a single-line container with a definite cross
+		// size has one too.
+		if v, ok := f.definiteCross(it, crossSize, crossDef); ok {
+			return f.transfer(it, f.clampCross(it, v), f.column())
+		}
+		if f.alignSelf(it) == "stretch" && crossDef && !f.wraps() && !it.autoM[2] && !it.autoM[3] {
+			return f.transfer(it, f.clampCross(it, crossSize-it.m[2]-it.m[3]), f.column())
+		}
+		// Otherwise the natural size, clamped by the cross min / max sizes
+		// transferred through the ratio.
+		var natural float32
+		if f.column() {
+			natural = qui.MeasureChild(it.w, qui.Size{}).H
+		} else {
+			natural = qui.MaxContentWidth(it.w)
+		}
+		st := it.st
+		lo, hi := st.MinHeight, st.MaxHeight
+		if f.column() {
+			lo, hi = st.MinWidth, st.MaxWidth
+		}
+		if hi > 0 {
+			natural = min(natural, f.transfer(it, hi, f.column()))
+		}
+		if lo > 0 {
+			natural = max(natural, f.transfer(it, lo, f.column()))
+		}
+		return natural
+	}
 	if f.column() {
 		w := f.columnItemWidth(it, crossSize, crossDef)
 		return qui.MeasureChild(it.w, qui.Size{W: w}).H
@@ -415,8 +489,7 @@ func (f cssFlex) layout(children []qui.Widget, mainSize, crossSize float32, main
 			base = f.contentMain(it, crossSize, crossDef)
 		}
 		it.base = base
-		pctMin := f.pctMin(it)
-		if it.minMain == 0 && !pctMin && !it.cs.OverflowScroll && !strings.Contains(it.cs.raw["overflow"], "hidden") && it.cs.raw["overflow-x"] != "hidden" {
+		if it.minMain == 0 && f.autoMin(it) && !it.cs.OverflowScroll && !strings.Contains(it.cs.raw["overflow"], "hidden") && it.cs.raw["overflow-x"] != "hidden" {
 			// Content-based minimum: the min-content size, capped by a
 			// definite specified size and the max size.
 			auto := f.minContentMain(it, crossSize, crossDef)
@@ -802,30 +875,38 @@ func (f cssFlex) alignCross(ln *fLine) {
 		case it.autoM[3]:
 			off = 0
 		default:
-			a := f.alignSelf(it)
-			a = strings.TrimPrefix(strings.TrimPrefix(a, "unsafe "), "safe ")
-			switch a {
-			case "center":
-				off = free / 2
-			case "flex-end":
-				off = free
-				if wrapRev {
-					off = 0
-				}
-			case "end", "self-end":
-				off = free
-			case "flex-start":
-				if wrapRev {
-					off = free
-				}
-			case "stretch", "baseline", "first baseline", "last baseline":
-				if wrapRev {
-					off = free
-				}
-			}
+			off = crossAlignOffset(f.alignSelf(it), free, wrapRev)
 		}
 		it.crossPos = off + it.m[2]
 	}
+}
+
+// crossAlignOffset is an item's cross-axis offset for an align-self value
+// in a line with free space (css-align-3 §6.1 with the flexbox mappings):
+// stretch / normal fall back to flex-start; flex-start / flex-end follow
+// the cross direction (flipped by wrap-reverse); start / end, self-start /
+// self-end and the baselines (approximated: first → start, last → end)
+// follow the writing mode.
+func crossAlignOffset(a string, free float32, wrapRev bool) float32 {
+	a = strings.TrimPrefix(strings.TrimPrefix(a, "unsafe "), "safe ")
+	switch a {
+	case "center":
+		return free / 2
+	case "end", "self-end", "last baseline":
+		return free
+	case "start", "self-start", "baseline", "first baseline":
+		return 0
+	case "flex-end":
+		if wrapRev {
+			return 0
+		}
+		return free
+	}
+	// flex-start, stretch, normal
+	if wrapRev {
+		return free
+	}
+	return 0
 }
 
 // --- qui.Layout ---
@@ -979,17 +1060,7 @@ func (f cssFlex) StaticPosition(child qui.Widget, content qui.Rect) (qui.Point, 
 		mainOff = mainFree - mainOff // measured from main-start
 	}
 	it := &fItem{w: child, cs: e.lastCS, st: st}
-	a := f.alignSelf(it)
-	var crossOff float32
-	switch a {
-	case "center":
-		crossOff = crossFree / 2
-	case "flex-end", "end", "self-end":
-		crossOff = crossFree
-	}
-	if f.wrapMode() == "wrap-reverse" {
-		crossOff = crossFree - crossOff
-	}
+	crossOff := crossAlignOffset(f.alignSelf(it), crossFree, f.wrapMode() == "wrap-reverse")
 	var x, y float32
 	if f.column() {
 		x, y = crossOff, mainOff
