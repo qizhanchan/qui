@@ -487,4 +487,4 @@ q-browser WPT：selectors/invalidation 2763 → 2831/2991；css/selectors 顶层
 
 已知、早于本轮的 q-browser 基线回退（HEAD 同样复现，非本轮引入）：css-cascade `layer-cssom-order-reverse` 的 @font-face 失效 2 项、container-queries `percentage-padding-orthogonal` 1 项、cssom-view `scrollWidthHeight-flex-column-padding-001` 2 项；css-values 的 `url-request-modifiers-serialize` 子测试名带随机端口，每次都显示为回退。
 
-另发现、早于本轮：`background: inherit` 在全量重算下也不取父元素的背景（P3 的 inherit 只覆盖了部分非继承属性），留给 P3 收尾。
+另修：`background: inherit` 此前在全量重算下也取不到父元素的背景（父元素只有简写，背景简写无法拆分；继承键在展开后残留），qui 提交见 git log（P3 收尾）。
