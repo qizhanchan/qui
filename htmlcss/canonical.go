@@ -1,0 +1,249 @@
+package htmlcss
+
+import (
+	"math"
+	"strconv"
+	"strings"
+)
+
+// Per-property canonical forms (Chrome's CSS value serializers) applied
+// after the generic normalization, for specified and computed values.
+
+// transformFuncNames restores the camel case of transform functions.
+var transformFuncNames = func() map[string]string {
+	m := map[string]string{}
+	// Chrome keeps the camel case of translate* / rotate*; scale* and
+	// skew* serialize lowercase (they are rewritten: percentages, angles).
+	for _, n := range []string{"translateX", "translateY", "translateZ", "translate3d",
+		"rotateX", "rotateY", "rotateZ", "rotate3d", "matrix3d"} {
+		m[strings.ToLower(n)] = n
+	}
+	return m
+}()
+
+// canonicalForProp rewrites a normalized value of prop into Chrome's
+// canonical form for that property.
+func canonicalForProp(prop, v string, specified bool) string {
+	switch prop {
+	case "text-decoration-line":
+		return orderedKeywords(v, []string{"underline", "overline", "line-through", "blink", "spelling-error", "grammar-error"})
+	case "scale":
+		return canonicalScale(v)
+	case "rotate":
+		return canonicalRotate(v, specified)
+	case "transform":
+		return canonicalTransform(v)
+	case "transform-origin", "perspective-origin":
+		if specified {
+			return canonicalOrigin(v, prop == "transform-origin")
+		}
+	case "text-decoration-inset", "border-spacing":
+		f := strings.Fields(v)
+		if len(f) == 2 && f[0] == f[1] {
+			v = f[0]
+		}
+		if v == "0" {
+			return "0px"
+		}
+	}
+	return v
+}
+
+// orderedKeywords reorders a set of keywords into canonical order.
+func orderedKeywords(v string, order []string) string {
+	have := map[string]bool{}
+	for _, f := range strings.Fields(strings.ToLower(v)) {
+		have[f] = true
+	}
+	var out []string
+	for _, k := range order {
+		if have[k] {
+			out = append(out, k)
+			delete(have, k)
+		}
+	}
+	if len(have) > 0 || len(out) == 0 {
+		return v
+	}
+	return strings.Join(out, " ")
+}
+
+// scaleNumber turns a scale component into a number (percentages divide
+// by 100).
+func scaleNumber(t string) string {
+	if strings.HasSuffix(t, "%") {
+		if f, err := strconv.ParseFloat(strings.TrimSuffix(t, "%"), 64); err == nil {
+			return fmtNum(f / 100)
+		}
+	}
+	return t
+}
+
+// canonicalScale: numbers, the z component dropped when 1, y when it
+// repeats x.
+func canonicalScale(v string) string {
+	f := strings.Fields(v)
+	if len(f) == 0 || len(f) > 3 || f[0] == "none" {
+		return v
+	}
+	for i := range f {
+		f[i] = scaleNumber(f[i])
+	}
+	if len(f) == 3 && f[2] == "1" {
+		f = f[:2]
+	}
+	if len(f) == 2 && f[0] == f[1] {
+		f = f[:1]
+	}
+	return strings.Join(f, " ")
+}
+
+// canonicalRotate: the axis before the angle, a unit axis as its
+// keyword, z implied; computed angles in degrees.
+func canonicalRotate(v string, specified bool) string {
+	f := strings.Fields(v)
+	if len(f) == 0 || f[0] == "none" {
+		return v
+	}
+	angle, axis := "", []string{}
+	for _, t := range f {
+		if isAngleToken(t) {
+			angle = t
+		} else {
+			axis = append(axis, t)
+		}
+	}
+	if angle == "" {
+		return v
+	}
+	if !specified {
+		if d, ok := angleDegrees(angle); ok {
+			angle = fmtNum(d) + "deg"
+		}
+	}
+	if len(axis) == 3 {
+		x, ex := strconv.ParseFloat(axis[0], 64)
+		y, ey := strconv.ParseFloat(axis[1], 64)
+		z, ez := strconv.ParseFloat(axis[2], 64)
+		if ex == nil && ey == nil && ez == nil {
+			switch {
+			case y == 0 && z == 0 && x > 0:
+				axis = []string{"x"}
+			case x == 0 && z == 0 && y > 0:
+				axis = []string{"y"}
+			case x == 0 && y == 0 && z > 0:
+				axis = nil
+			}
+		}
+	}
+	if len(axis) == 1 && axis[0] == "z" {
+		axis = nil
+	}
+	return strings.TrimSpace(strings.Join(append(axis, angle), " "))
+}
+
+func isAngleToken(t string) bool {
+	for _, u := range []string{"deg", "grad", "rad", "turn"} {
+		if strings.HasSuffix(strings.ToLower(t), u) {
+			if _, err := strconv.ParseFloat(t[:len(t)-len(u)], 64); err == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func angleDegrees(t string) (float64, bool) {
+	t = strings.ToLower(t)
+	for u, k := range map[string]float64{"deg": 1, "grad": 0.9, "rad": 180 / math.Pi, "turn": 360} {
+		if strings.HasSuffix(t, u) && !(u == "rad" && strings.HasSuffix(t, "grad")) {
+			if f, err := strconv.ParseFloat(strings.TrimSuffix(t, u), 64); err == nil {
+				return f * k, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// canonicalTransform restores function name case and writes scale
+// functions' percentages as numbers.
+func canonicalTransform(v string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(v) {
+		j := strings.IndexByte(v[i:], '(')
+		if j < 0 {
+			b.WriteString(v[i:])
+			break
+		}
+		start := i + j
+		k := start
+		for k > i && (v[k-1] >= 'a' && v[k-1] <= 'z' || v[k-1] >= '0' && v[k-1] <= '9' || v[k-1] >= 'A' && v[k-1] <= 'Z') {
+			k--
+		}
+		name := v[k:start]
+		b.WriteString(v[i:k])
+		if c, ok := transformFuncNames[strings.ToLower(name)]; ok {
+			name = c
+		}
+		end := strings.IndexByte(v[start:], ')')
+		if end < 0 {
+			b.WriteString(name + v[start:])
+			break
+		}
+		args := v[start+1 : start+end]
+		if strings.HasPrefix(strings.ToLower(name), "skew") {
+			parts := strings.Split(args, ",")
+			for p := range parts {
+				if strings.TrimSpace(parts[p]) == "0" {
+					parts[p] = "0deg"
+				}
+			}
+			args = strings.Join(parts, ",")
+		}
+		if strings.HasPrefix(strings.ToLower(name), "scale") {
+			parts := strings.Split(args, ",")
+			for p := range parts {
+				parts[p] = scaleNumber(strings.TrimSpace(parts[p]))
+			}
+			args = strings.Join(parts, ", ")
+		}
+		b.WriteString(name + "(" + args + ")")
+		i = start + end + 1
+	}
+	return b.String()
+}
+
+// canonicalOrigin completes a specified transform/perspective-origin to
+// its horizontal-then-vertical form.
+func canonicalOrigin(v string, threeD bool) string {
+	f := strings.Fields(v)
+	isV := func(t string) bool { return t == "top" || t == "bottom" }
+	isH := func(t string) bool { return t == "left" || t == "right" }
+	switch len(f) {
+	case 1:
+		if isV(f[0]) {
+			return "center " + f[0]
+		}
+		return f[0] + " center"
+	case 2:
+		if isV(f[0]) || isH(f[1]) {
+			f[0], f[1] = f[1], f[0]
+		}
+		return f[0] + " " + f[1]
+	case 3:
+		if isV(f[0]) || isH(f[1]) {
+			f[0], f[1] = f[1], f[0]
+		}
+		if f[2] == "0px" || f[2] == "0" {
+			return f[0] + " " + f[1]
+		}
+		return strings.Join(f, " ")
+	case 4:
+		if isV(f[0]) {
+			f = []string{f[2], f[3], f[0], f[1]}
+		}
+		return strings.Join(f, " ")
+	}
+	return v
+}

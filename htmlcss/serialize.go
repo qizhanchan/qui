@@ -28,7 +28,7 @@ func SerializeSpecified(prop, value string) string {
 	if !ok {
 		return v
 	}
-	return out
+	return canonicalForProp(prop, out, true)
 }
 
 // legacyColor reports a color written in a legacy sRGB syntax (named, hex,

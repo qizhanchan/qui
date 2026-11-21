@@ -138,7 +138,7 @@ func computeValue(prop, v string, cs, parent *ComputedStyle) string {
 	if !ok {
 		return v
 	}
-	return out
+	return canonicalForProp(prop, out, false)
 }
 
 // colorish reports a property whose value can hold colors.
