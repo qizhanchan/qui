@@ -82,6 +82,7 @@ const (
 	pseudoAlways                             // pseudo-classes that always hold here (:defined, :valid, :dir(ltr))
 	pseudoHost
 	pseudoHostContext
+	pseudoScope       // :scope — the scoping root, else the document element
 	pseudoUnsupported // parsed but not evaluable → never matches
 )
 
@@ -156,10 +157,15 @@ type Rule struct {
 //     answering "does exactly this set of hovered/focused/pressed elements
 //     activate the rule?" — the per-trigger variants (El.ancestorStateVariant).
 type selectorState struct {
-	scope  *El
-	hover  bool
-	focus  bool
-	active bool
+	scope *El
+	// scopeRoot is the scoping root :scope represents (selectors-4
+	// §the-scope-pseudo): the element querySelector*/matches/closest were
+	// called on. nil means there is none — style rules — and :scope then
+	// matches the document element, like :root.
+	scopeRoot *Node
+	hover     bool
+	focus     bool
+	active    bool
 	// focusVisible narrows focus to keyboard focus (:focus-visible).
 	focusVisible bool
 	// noFocusWithin keeps :focus-within from matching (FocusOptIn: only a
@@ -746,49 +752,87 @@ func (s *Stylesheet) StructuralRelevant(n *Node) bool {
 	return s != nil && s.HasStructural && s.structKeys.relevant(n)
 }
 
+// isStructuralPseudo reports whether kind depends on the element's
+// position among its siblings or on its children: the child-indexed and
+// typed-child-indexed pseudo-classes and :empty (selectors-4 §structural
+// pseudos, §typed-child-index). It is the one table both the dependency
+// extraction below and the sheet flags use.
+func isStructuralPseudo(kind pseudoKind) bool {
+	switch kind {
+	case pseudoFirstChild, pseudoLastChild, pseudoOnlyChild, pseudoNthChild, pseudoNthLastChild,
+		pseudoFirstOfType, pseudoLastOfType, pseudoOnlyOfType, pseudoNthOfType, pseudoNthLastOfType,
+		pseudoEmpty:
+		return true
+	}
+	return false
+}
+
+// isSiblingComb reports whether c relates an element to its siblings.
+func isSiblingComb(c combinator) bool { return c == combAdjacent || c == combSibling }
+
 // addStructKeys records the compounds of s a structural change can reach:
-// those with a structural pseudo, and both sides of each "+" / "~".
+// those with a structural pseudo, and both sides of each "+" / "~" — at
+// any depth, since a logical combinator's arguments (selectors-4
+// §logical-combination) match against the same tree: `:is(.a ~ .b)`
+// makes .a's siblings depend on it exactly as `.a ~ .b` does. A compound
+// whose dependency lies only inside its arguments is covered by the keys
+// those arguments add (the element matches their subject compound), so it
+// adds its own keys only when it has some. In a :has() argument the
+// leading combinator is real too (`:has(+ .x)`): .x and the anchor's own
+// keys are recorded; a keyless anchor is left to the :has() invalidation
+// (hasScope), which already looks at the anchor's siblings.
 func (s Selector) addStructKeys(k *structKeys) {
 	for i, part := range s.parts {
-		structural := false
+		structural, nested := false, false
 		for _, ps := range part.sel.pseudos {
-			switch ps.kind {
-			case pseudoFirstChild, pseudoLastChild, pseudoOnlyChild, pseudoNthChild,
-				pseudoNthOfType, pseudoNthLastChild, pseudoEmpty:
+			if isStructuralPseudo(ps.kind) {
 				structural = true
 			}
 			for _, a := range ps.args {
-				if a.hasStructuralPseudo() {
-					structural = true
+				lead := ps.kind == pseudoHas && len(a.parts) > 0 && isSiblingComb(a.parts[0].comb)
+				if lead || a.hasStructuralPseudo() || a.hasSiblingCombinator() {
+					a.addStructKeys(k)
+					nested = true
+				}
+				if lead {
+					k.add(a.parts[0].sel)
 				}
 			}
 		}
-		if structural {
+		if structural || nested && (len(part.sel.classes) > 0 || part.sel.id != "" || part.sel.tag != "" && part.sel.tag != "*") {
 			k.add(part.sel)
 		}
-		if i > 0 && (part.comb == combAdjacent || part.comb == combSibling) {
+		if i > 0 && isSiblingComb(part.comb) {
 			k.add(part.sel)
 			k.add(s.parts[i-1].sel)
 		}
 	}
 }
 
-// hasSiblingCombinator reports whether s joins compounds with "+" or "~".
+// hasSiblingCombinator reports whether s joins compounds with "+" or "~",
+// directly or inside a logical combinator's argument (`:is(.a ~ .b)`,
+// `:not(.a + *)`, `:has(+ .x)`, whose leading combinator counts).
 func (s Selector) hasSiblingCombinator() bool {
 	for i, part := range s.parts {
-		if i > 0 && (part.comb == combAdjacent || part.comb == combSibling) {
+		if i > 0 && isSiblingComb(part.comb) {
 			return true
+		}
+		for _, ps := range part.sel.pseudos {
+			for _, a := range ps.args {
+				if a.hasSiblingCombinator() || ps.kind == pseudoHas && len(a.parts) > 0 && isSiblingComb(a.parts[0].comb) {
+					return true
+				}
+			}
 		}
 	}
 	return false
 }
 
 // hasStructuralPseudo reports whether s uses a pseudo-class that depends on
-// the element's siblings or children.
+// the element's siblings or children, at any argument depth.
 func (s Selector) hasStructuralPseudo() bool {
-	for _, k := range []pseudoKind{pseudoFirstChild, pseudoLastChild, pseudoOnlyChild,
-		pseudoNthChild, pseudoNthOfType, pseudoNthLastChild, pseudoEmpty} {
-		if s.hasPseudo(k) {
+	for _, part := range s.parts {
+		if simpleHasPseudoFunc(part.sel, isStructuralPseudo) {
 			return true
 		}
 	}
@@ -807,13 +851,18 @@ func (s Selector) hasPseudo(kind pseudoKind) bool {
 // simpleHasPseudo reports whether one compound carries kind, directly or
 // inside a pseudo-class argument (:is(.a:has(b)), :not(:has(b))).
 func simpleHasPseudo(simple simpleSelector, kind pseudoKind) bool {
+	return simpleHasPseudoFunc(simple, func(k pseudoKind) bool { return k == kind })
+}
+
+// simpleHasPseudoFunc is simpleHasPseudo for any kind pred accepts.
+func simpleHasPseudoFunc(simple simpleSelector, pred func(pseudoKind) bool) bool {
 	for _, ps := range simple.pseudos {
-		if ps.kind == kind {
+		if pred(ps.kind) {
 			return true
 		}
 		for _, a := range ps.args {
 			for _, part := range a.parts {
-				if simpleHasPseudo(part.sel, kind) {
+				if simpleHasPseudoFunc(part.sel, pred) {
 					return true
 				}
 			}
@@ -1327,7 +1376,9 @@ func classifyPseudo(name, arg string) pseudoSelector {
 		ps.kind = pseudoPlaceholderShown
 	case "lang":
 		ps.kind, ps.raw = pseudoLang, strings.ToLower(strings.Trim(strings.TrimSpace(arg), `"'`))
-	case "defined", "valid", "in-range", "user-valid", "scope":
+	case "scope":
+		ps.kind = pseudoScope
+	case "defined", "valid", "in-range", "user-valid":
 		ps.kind = pseudoAlways
 	case "dir":
 		ps.kind = pseudoUnsupported
@@ -1842,6 +1893,11 @@ func (ps pseudoSelector) matches(n *Node, st selectorState) bool {
 	case pseudoActive:
 		return st.active
 	case pseudoRoot:
+		return isRootElement(n)
+	case pseudoScope:
+		if st.scopeRoot != nil {
+			return n == st.scopeRoot
+		}
 		return isRootElement(n)
 	case pseudoFirstChild:
 		return elementIndex(n) == 0

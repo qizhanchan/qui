@@ -43,11 +43,23 @@ func (e *El) AttrNames() []string {
 func (e *El) Engine() *StyleEngine { return e.engine }
 
 // CompileSelectors parses a selector list for Matches; ok is false when it
-// does not parse (DOM APIs then throw a SyntaxError).
+// does not parse (DOM APIs then throw a SyntaxError). A <selector-list> is
+// invalid as a whole when any of its complex selectors is (selectors-4
+// §parse-selector, §invalid): `a, b>` or `a,,b` fail, they do not reduce
+// to `a`. Only :is() / :where() arguments are forgiving, and they keep
+// their own parse.
 func CompileSelectors(sel string) (SelectorList, bool) {
-	list := parseSelectorList(sel)
-	if len(list) == 0 && strings.TrimSpace(sel) != "" {
-		return nil, false
+	var list SelectorList
+	for _, group := range splitTopLevel(sel, ',') {
+		group = strings.TrimSpace(group)
+		if group == "" {
+			return nil, false
+		}
+		s, ok := parseComplexSelector(group)
+		if !ok {
+			return nil, false
+		}
+		list = append(list, s)
 	}
 	return list, len(list) > 0
 }
@@ -56,18 +68,32 @@ func CompileSelectors(sel string) (SelectorList, bool) {
 type SelectorList []Selector
 
 // Matches reports whether e (an element, not a text segment) matches any
-// selector of the list, with its current interactive state.
+// selector of the list, with its current interactive state. e is also the
+// scoping root (Element.matches: `:scope` is e itself).
 func (l SelectorList) Matches(e *El) bool {
 	return l.MatchesForState(e, nil, nil)
 }
 
 // MatchesForState includes DOM pointer and focus targets, even when an inline
-// element is folded into text and has no retained widget state.
+// element is folded into text and has no retained widget state. e is the
+// scoping root, as for Element.matches.
 func (l SelectorList) MatchesForState(e, hover, focus *El) bool {
+	return l.MatchesInScope(e, e, hover, focus)
+}
+
+// MatchesInScope is MatchesForState with an explicit scoping root for
+// `:scope` (selectors-4 §the-scope-pseudo): Element.closest passes the
+// element it was called on while testing each ancestor. A nil scope, or
+// one that is not an element (a shadow root), leaves :scope matching the
+// document element only, as in Chrome.
+func (l SelectorList) MatchesInScope(e, scope, hover, focus *El) bool {
 	if e == nil || e.isTextSeg() || e.tag == "#comment" || e.node == nil {
 		return false
 	}
 	st := selectorState{hover: e.Hovering(), focus: e.Focused(), active: e.Pressed(), focusVisible: e.FocusVisibleNow()}
+	if scope != nil && scope.node != nil && scope.node.Tag != "#shadow-root" && !scope.isTextSeg() {
+		st.scopeRoot = scope.node
+	}
 	for p := hover; p != nil; p = p.elParent {
 		st.hoverNodes = append(st.hoverNodes, p.node)
 	}
@@ -91,6 +117,7 @@ func (l SelectorList) QueryAll(root *El, limit int) []*El {
 }
 
 // QueryAllForState queries with the host's current DOM interactive targets.
+// root is the scoping root: `:scope > li` finds root's li children.
 func (l SelectorList) QueryAllForState(root *El, limit int, hover, focus *El) []*El {
 	var out []*El
 	var walk func(e *El) bool
@@ -100,7 +127,7 @@ func (l SelectorList) QueryAllForState(root *El, limit int, hover, focus *El) []
 			if !ok || ke.isTextSeg() {
 				continue
 			}
-			if l.MatchesForState(ke, hover, focus) {
+			if l.MatchesInScope(ke, root, hover, focus) {
 				out = append(out, ke)
 				if limit > 0 && len(out) >= limit {
 					return false
