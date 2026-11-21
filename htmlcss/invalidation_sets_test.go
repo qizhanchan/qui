@@ -46,6 +46,9 @@ func TestInvalidationSetsCutoff(t *testing.T) {
 	if eng.stats.Skipped != before {
 		t.Error("children skipped although a rule inherits the background")
 	}
+	if s1 := body.elementKids[0].(*El); !s1.lastCS.HasBackground || s1.lastCS.Background.R < 0.9 {
+		t.Errorf("section { background: inherit } = %+v, want the parent's red", s1.lastCS.Background)
+	}
 
 	// :is() / :not() arguments in the subject depend on ancestors too.
 	_, body, _, _, p1, _, _, _ = scopedFixture(t, `p:not(.on *) { color: #0000ff }`)

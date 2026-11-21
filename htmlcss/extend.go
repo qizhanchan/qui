@@ -451,9 +451,32 @@ var builtinInitial = map[string]string{
 // declaration invalid, so it is dropped — the browser behavior.
 func resolveCSSWideKeywords(m map[string]string, parent *ComputedStyle) {
 	for prop, v := range m {
+		if cssWideKeyword(v) == "inherit" && parent != nil {
+			// The parent set this very shorthand: inherit its value (and
+			// any longhand it set on top) rather than splitting it, which
+			// only some shorthands support (background does not).
+			if pv, ok := parent.raw[prop]; ok && cssWideKeyword(pv) == "" && len(shorthandLonghands[prop]) > 0 {
+				m[prop] = absolutizeLengths(pv, unitsEm, &unitContext{em: parent.FontSize})
+				for _, lh := range shorthandLonghands[prop] {
+					if lv, ok := parent.raw[lh]; ok && cssWideKeyword(lv) == "" {
+						if cur, set := m[lh]; !set || cur == v {
+							m[lh] = absolutizeLengths(lv, unitsEm, &unitContext{em: parent.FontSize})
+						}
+					}
+				}
+				continue
+			}
+		}
 		if cssWideKeyword(v) != "" {
-			for _, lh := range shorthandLonghands[prop] {
-				setIfAbsent(m, lh, v)
+			if lhs := shorthandLonghands[prop]; len(lhs) > 0 {
+				for _, lh := range lhs {
+					setIfAbsent(m, lh, v)
+				}
+				// The longhands carry it now; a shorthand left in place
+				// would resolve on its own (`background: inherit` → the
+				// initial background when the parent set longhands) and
+				// override them.
+				delete(m, prop)
 			}
 		}
 	}
