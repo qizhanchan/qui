@@ -1,0 +1,19 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: GoRegular; src: url("../../../widgets/scripts/web/go-regular.ttf"); }
+/* css-sizing-3 §preferred-size-properties / css-position-3 §abspos-layout
+   (03 rows 14, 16): an explicit width/height of 0 is a size, not auto — a
+   flow block does not fill its line, an abspos box is not measured. */
+body { margin: 0; padding: 0; font: 16px/20px GoRegular; }
+.case { position: relative; height: 60px; border-top: 1px solid #ccc; }
+.ab { position: absolute; background: #ddd; }
+</style></head><body>
+<div class="case"><div id="z1" style="width: 0; height: 20px; background: #ccc"></div></div>
+<div class="case"><div id="z2" style="width: 0">abc def</div></div>
+<div class="case"><div id="z3" style="width: 0">abc <b>def</b></div></div>
+<div class="case"><div id="z4" style="width: 0; padding: 0 5px"><div id="z4c" style="height: 10px"></div></div></div>
+<div class="case"><div id="a1" class="ab" style="top: 0; left: 0; width: 0; height: 0">abc</div></div>
+<div class="case"><div id="a2" class="ab" style="top: 5px; left: 10px; height: 0">abc</div></div>
+<div class="case"><div id="a3" class="ab" style="right: 0; bottom: 0; width: 0; height: 30px">abc</div></div>
+<div class="case"><div id="a4" class="ab" style="width: 0; height: 0"><div id="a4c" style="height: 10px"></div></div></div>
+</body></html>

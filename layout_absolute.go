@@ -158,6 +158,10 @@ func resolveAnchorAxisStatic(anchor, startBit, endBit AnchorSide,
 
 	start := anchor&startBit != 0
 	end := anchor&endBit != 0
+	// An explicit 0 (width: 0 / height: 0) is a size, not auto: it is used
+	// as is instead of measuring the content (css-position-3
+	// §abspos-layout).
+	zero := explicit <= 0 && (widthAxis && explicitZeroWidth(child) || !widthAxis && explicitZeroHeight(child))
 	min := widgetMinSize(child)
 	minAxis := min.H
 	if widthAxis {
@@ -189,7 +193,7 @@ func resolveAnchorAxisStatic(anchor, startBit, endBit AnchorSide,
 	case start:
 		pos = parentStart + startDist
 		size = explicit
-		if size <= 0 {
+		if size <= 0 && !zero {
 			size = anchorMeasure(child, parentExtent, widthAxis, usedW)
 		}
 		if size < minAxis {
@@ -197,7 +201,7 @@ func resolveAnchorAxisStatic(anchor, startBit, endBit AnchorSide,
 		}
 	case end:
 		size = explicit
-		if size <= 0 {
+		if size <= 0 && !zero {
 			size = anchorMeasure(child, parentExtent, widthAxis, usedW)
 		}
 		if size < minAxis {
@@ -209,7 +213,7 @@ func resolveAnchorAxisStatic(anchor, startBit, endBit AnchorSide,
 		// none was recorded) at the natural size.
 		pos = static
 		size = explicit
-		if size <= 0 {
+		if size <= 0 && !zero {
 			size = anchorMeasure(child, parentExtent, widthAxis, usedW)
 		}
 		if size < minAxis {

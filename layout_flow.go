@@ -139,7 +139,9 @@ func resolveFlowBlockSize(child Widget, cb Size, availW float32) (layoutW, heigh
 	pref := flowPreferredSize(child, cb)
 
 	layoutW = availW
-	explicitW := pref.W > 0
+	// width: 0 is an explicit size like any other (css-sizing-3
+	// §preferred-size-properties), not auto: the block does not fill.
+	explicitW := pref.W > 0 || explicitZeroWidth(child)
 	switch {
 	case explicitW:
 		layoutW = pref.W
@@ -157,7 +159,13 @@ func resolveFlowBlockSize(child Widget, cb Size, availW float32) (layoutW, heigh
 		layoutW = max.W
 	}
 
-	sz := MeasureChild(child, Size{W: layoutW, H: availH})
+	measureW := layoutW
+	if measureW <= 0 && explicitW {
+		// An available width of 0 reads as "unconstrained" to Measure; a
+		// zero-width block's content wraps at every opportunity instead.
+		measureW = zeroWidthProbe
+	}
+	sz := MeasureChild(child, Size{W: measureW, H: availH})
 	height = sz.H
 	if pref.H > 0 {
 		height = pref.H
@@ -570,3 +578,8 @@ func (f FlowLayout) Measure(children []Widget, avail Size) Size {
 func (f FlowLayout) Apply(children []Widget, bounds Rect) {
 	f.run(children, bounds, true)
 }
+
+// zeroWidthProbe is the width a zero-width box's content is measured at:
+// one 1/64 px layout unit, the smallest non-zero width, since 0 means
+// "unconstrained" to Measure.
+const zeroWidthProbe = 1.0 / 64
