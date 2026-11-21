@@ -2,6 +2,8 @@ package htmlcss
 
 import (
 	"math"
+	"sort"
+	"sync"
 	"strconv"
 	"strings"
 
@@ -547,3 +549,29 @@ func (e *El) DisplayNone() bool {
 	}
 	return false
 }
+
+// ComputedPropertyNames lists the longhands a computed declaration block
+// enumerates (cssom-1: every longhand the UA supports): the Chrome-supported
+// longhands, standard names alphabetically, then the vendor-prefixed ones.
+func ComputedPropertyNames() []string {
+	computedNamesOnce.Do(func() {
+		for _, n := range cssprops.AllLonghands() {
+			if cssprops.Supported(n) && !strings.HasPrefix(n, "--") {
+				computedNames = append(computedNames, n)
+			}
+		}
+		sort.Slice(computedNames, func(i, j int) bool {
+			a, b := computedNames[i], computedNames[j]
+			if pa, pb := strings.HasPrefix(a, "-"), strings.HasPrefix(b, "-"); pa != pb {
+				return !pa
+			}
+			return a < b
+		})
+	})
+	return computedNames
+}
+
+var (
+	computedNamesOnce sync.Once
+	computedNames     []string
+)
