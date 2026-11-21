@@ -1259,9 +1259,23 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	// --- color ---
 	cs.ColorOwn = colorInherited
 	if v, ok := m["color"]; ok {
-		if c, ok := parseColor(v); ok {
+		// In `color` itself currentcolor is the inherited color
+		// (css-color-4 §currentcolor-color).
+		if c, ok := parseColorCurrent(v, cs.Color); ok {
 			cs.Color, cs.HasColor = c, true
 			cs.ColorOwn = true
+		}
+	}
+	// An inherited color property keeps currentcolor as a keyword, so each
+	// descendant resolves it against its own color (css-color-4
+	// §currentcolor-color, Blink StyleColor); its specified text inherits.
+	if parent != nil {
+		for _, k := range inheritedColorProps {
+			if _, own := m[k]; !own {
+				if pv, ok := parent.raw[k]; ok {
+					m[k] = pv
+				}
+			}
 		}
 	}
 	// currentColor in any other property is the used `color` (CSS Color 4).
@@ -1271,7 +1285,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	if v, ok := m["accent-color"]; ok {
 		if strings.EqualFold(strings.TrimSpace(v), "auto") {
 			cs.HasAccentColor = false
-		} else if c, ok := parseColor(v); ok {
+		} else if c, ok := parseColorCurrent(v, cs.Color); ok {
 			cs.AccentColor, cs.HasAccentColor = c, true
 		}
 	}

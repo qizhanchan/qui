@@ -277,7 +277,7 @@ func parseTextShadows(v string, fs float32, cur qui.Color) []qui.ShadowStyle {
 func resolveCurrentColor(m map[string]string, c qui.Color) map[string]string {
 	var out map[string]string
 	for k, v := range m {
-		if k == "color" || len(v) < 12 || !strings.Contains(strings.ToLower(v), "currentcolor") {
+		if k == "color" || len(v) < 12 || !strings.Contains(strings.ToLower(v), "currentcolor") || isInheritedColorProp(k) {
 			continue
 		}
 		if out == nil {
@@ -316,4 +316,17 @@ func replaceFold(s, old, new string) string {
 		b.WriteString(new)
 		i += j + len(old)
 	}
+}
+
+// inheritedColorProps are the inherited properties whose value is a
+// <color>: currentcolor in them resolves on each element that uses them.
+var inheritedColorProps = []string{"accent-color", "caret-color", "-webkit-text-fill-color", "-webkit-text-stroke-color", "text-emphasis-color"}
+
+func isInheritedColorProp(k string) bool {
+	for _, p := range inheritedColorProps {
+		if p == k {
+			return true
+		}
+	}
+	return false
 }

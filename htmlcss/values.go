@@ -27,6 +27,16 @@ func parseColor(s string) (qui.Color, bool) {
 	return sRGBColor(v.Resolve(csscolor.Context{CurrentColor: csscolor.Color{Space: csscolor.SRGB, Alpha: 1}})), true
 }
 
+// parseColorCurrent parses a <color> whose currentcolor is cur.
+func parseColorCurrent(s string, cur qui.Color) (qui.Color, bool) {
+	v, ok := csscolor.ParseString(strings.TrimSpace(s))
+	if !ok {
+		return qui.Color{}, false
+	}
+	cc := csscolor.Color{Space: csscolor.SRGB, C: [3]float64{float64(cur.R), float64(cur.G), float64(cur.B)}, Alpha: float64(cur.A)}
+	return sRGBColor(v.Resolve(csscolor.Context{CurrentColor: cc})), true
+}
+
 // sRGBColor converts a resolved color to a qui.Color.
 func sRGBColor(c csscolor.Color) qui.Color {
 	r, g, b, a := c.SRGBA()

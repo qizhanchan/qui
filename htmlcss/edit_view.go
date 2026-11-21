@@ -483,7 +483,7 @@ func (e *El) drawEditing(canvas qui.Canvas) {
 	if e.lastCS != nil {
 		color = e.lastCS.Color
 		if c, ok := e.lastCS.raw["caret-color"]; ok && c != "auto" && c != "" {
-			if cc, ok := parseColor(c); ok {
+			if cc, ok := parseColorCurrent(c, e.lastCS.Color); ok {
 				color = cc
 			}
 		}

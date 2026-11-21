@@ -267,3 +267,20 @@ func TestRuleIndexOrderAndGrowth(t *testing.T) {
 		t.Fatalf("margin = %q after appending a rule, want 3px", got)
 	}
 }
+
+// currentcolor in an inherited property resolves on each element against
+// its own color; in `color` itself it is the inherited color (css-color-4
+// §currentcolor-color, 05:M49).
+func TestCurrentColorInherited(t *testing.T) {
+	dom := ParseHTML(`<div class="p"><div class="c">x</div><div class="d">y</div></div>`)
+	styles := resolveStyles(dom, ParseCSS(`.p { color: red; accent-color: currentcolor } .c { color: blue } .d { color: currentcolor }`))
+	c, d := styles[nthOfTag(dom, "div", 1)], styles[nthOfTag(dom, "div", 2)]
+	blue, _ := parseColor("blue")
+	red, _ := parseColor("red")
+	if c.AccentColor != blue {
+		t.Errorf("child accent-color = %+v, want its own color blue", c.AccentColor)
+	}
+	if d.Color != red {
+		t.Errorf("color: currentcolor = %+v, want the inherited red", d.Color)
+	}
+}
