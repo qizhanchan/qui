@@ -1,0 +1,46 @@
+# restyled/op baseline (RFC 0006 P0): BenchmarkRestyleMatrix, one row per
+# "变更类型 × 重算范围" row of docs/audit/merged/02-selectors-invalidation.md §4.
+# Recorded 2026-11-21 on dev ef9de5b plus the P0 counters, before any P1–P5 change.
+#
+#   go test -run '^$' -bench RestyleMatrix -benchtime 200x ./htmlcss
+#
+# Document: body > 300 × div.card(span.title, a, input) = 1,201 elements.
+# The counts are deterministic and are what later phases are judged on;
+# ns/op is informative only (other agents shared the machine).
+#
+#   row               §4 row                                 target (Blink column)
+#   LeafClass         leaf class, no :has / structural       0–1 restyled
+#   LeafClassWithHas  same, sheet has an unrelated :has      0–1 (today: parent subtree)
+#   HasArgClass       class in a :has argument               subject + hit descendants (today: document)
+#   ContainerClass    body.dark with `.dark .card`           .card count + inherit path (today: subtree)
+#   UnrelatedAttr     data-* no selector reads, no :has      0 (today: own subtree)
+#   Text              text change                            usually 0
+#   InsertStructural  insert/remove, nth-child rule          affected siblings (today: parent subtree)
+#   InsertWithHas     insert/remove, sheet has :has          flagged subjects only (today: document)
+#   HoverColor        a:hover { color }                      hover chain (today: 0, paint-time variant)
+#   HoverLayout       .card:hover .title { padding }         affected elements
+#   FocusInput        focus moves between inputs             focus chain (today: every focusDep, M26)
+#
+# Counters (RestyleStats): invalidations = dirty marks; restyled = elements a
+# restyle walk reached; cascades = selector match + cascade runs (includes the
+# parent's inline-flow child lookups); applied = widget re-applies (incl.
+# inline-flow rebuilds); relayouts = cached layouts dropped; full = full
+# Restyle passes.
+
+goos: darwin
+goarch: arm64
+pkg: github.com/qizhanchan/qui/htmlcss
+cpu: Apple M5
+BenchmarkRestyleMatrix/LeafClass-10         	     200	     56233 ns/op	         2.000 applied/op	         3.000 cascades/op	         0 full/op	         1.000 invalidations/op	         1.000 relayouts/op	         1.000 restyled/op	   16634 B/op	      94 allocs/op
+BenchmarkRestyleMatrix/LeafClassWithHas-10  	     200	     93328 ns/op	         2.000 applied/op	         4.000 cascades/op	         0 full/op	         1.000 invalidations/op	         0 relayouts/op	         4.000 restyled/op	   21792 B/op	     114 allocs/op
+BenchmarkRestyleMatrix/HasArgClass-10       	     200	  32961465 ns/op	       301.0 applied/op	      1201 cascades/op	         0 full/op	         1.000 invalidations/op	         0 relayouts/op	      1201 restyled/op	 5767706 B/op	   24075 allocs/op
+BenchmarkRestyleMatrix/ContainerClass-10    	     200	  17108259 ns/op	       301.0 applied/op	      1201 cascades/op	         0 full/op	         1.000 invalidations/op	         0 relayouts/op	      1201 restyled/op	 5427952 B/op	   27518 allocs/op
+BenchmarkRestyleMatrix/UnrelatedAttr-10     	     200	     51221 ns/op	         1.000 applied/op	         4.000 cascades/op	         0 full/op	         1.000 invalidations/op	         0 relayouts/op	         4.000 restyled/op	   15312 B/op	      92 allocs/op
+BenchmarkRestyleMatrix/Text-10              	     200	     53690 ns/op	         2.000 applied/op	         3.000 cascades/op	         0 full/op	         1.000 invalidations/op	         1.000 relayouts/op	         1.000 restyled/op	   16536 B/op	      94 allocs/op
+BenchmarkRestyleMatrix/InsertStructural-10  	     200	  18365290 ns/op	       303.0 applied/op	      1205 cascades/op	         0 full/op	         1.500 invalidations/op	         0 relayouts/op	      1205 restyled/op	 5517180 B/op	   27713 allocs/op
+BenchmarkRestyleMatrix/InsertWithHas-10     	     200	  35641318 ns/op	         3.000 applied/op	      1205 cascades/op	         0 full/op	         1.500 invalidations/op	         0 relayouts/op	      1205 restyled/op	 3195250 B/op	   18563 allocs/op
+BenchmarkRestyleMatrix/HoverColor-10        	     200	       354.2 ns/op	         0 applied/op	         0 cascades/op	         0 full/op	         0 invalidations/op	         0 relayouts/op	         0 restyled/op	      80 B/op	       1 allocs/op
+BenchmarkRestyleMatrix/HoverLayout-10       	     200	     44338 ns/op	         1.000 applied/op	         1.000 cascades/op	         0 full/op	         1.000 invalidations/op	         1.000 relayouts/op	         1.000 restyled/op	   27328 B/op	      83 allocs/op
+BenchmarkRestyleMatrix/FocusInput-10        	     200	  17915619 ns/op	       300.0 applied/op	       300.0 cascades/op	         0 full/op	       300.0 invalidations/op	         2.000 relayouts/op	       300.0 restyled/op	 7622280 B/op	   22818 allocs/op
+PASS
+ok  	github.com/qizhanchan/qui/htmlcss	27.321s
