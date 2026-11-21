@@ -579,6 +579,20 @@ func (e *El) keywordWidth(kw string) float32 {
 	return qui.ContentMaxWidth(e)
 }
 
+// FlowJustify is a block-level box's justify-self in a block container
+// (qui.FlowJustifier, css-align-3 §6.1); start / end follow the parent's
+// direction, which also puts a definite-width normal block at the right in
+// an rtl parent.
+func (e *El) FlowJustify() qui.FlowJustify {
+	cs := e.lastCS
+	if cs == nil || !e.web() {
+		return qui.FlowJustify{}
+	}
+	rtl := cs.ParentDirection == "rtl"
+	a, ov := absSelfAlign(cs.JustifySelfValue, true, rtl, cs.Direction == "rtl")
+	return qui.FlowJustify{Align: a, Overflow: ov, RTL: rtl}
+}
+
 // ContributesMinContent: a table caption adds only its min-content width
 // to its table's max-content width (qui.MinContentContributor).
 func (e *El) ContributesMinContent() bool {

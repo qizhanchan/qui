@@ -45,6 +45,10 @@ type FlowLayout struct {
 	// measured size.
 	ContentAlign float32
 	ContentShift float32
+	// ContentAlignUnsafe lets ContentAlign move content that overflows the
+	// box upward past its top (`align-content: unsafe end`); by default the
+	// alignment is safe.
+	ContentAlignUnsafe bool
 }
 
 // FlowLevel selects how a child participates in a FlowLayout.
@@ -74,6 +78,33 @@ func flowLevelOf(w Widget) FlowLevel {
 // rather than filling the available inline width like a normal block.
 type ShrinkToFitWidth interface {
 	ShrinkToFitWidth() bool
+}
+
+// FlowJustifier is implemented by block-level boxes with a justify-self
+// (css-align-3 §6.1, block containers): a value other than normal /
+// stretch makes an auto-width block fit-content and places it in its
+// band. RTL puts a definite-width normal block at the right edge (CSS 2.1
+// §10.3.3 over-constrained case in an rtl containing block).
+type FlowJustifier interface {
+	FlowJustify() FlowJustify
+}
+
+// FlowJustify is a block's inline-axis self-alignment in a flow.
+type FlowJustify struct {
+	Align    SelfAlign
+	Overflow OverflowAlign
+	RTL      bool
+}
+
+func flowJustifyOf(w Widget) FlowJustify {
+	if j, ok := w.(FlowJustifier); ok {
+		return j.FlowJustify()
+	}
+	return FlowJustify{}
+}
+
+func (j FlowJustify) fits() bool {
+	return j.Align != SelfAlignNormal && j.Align != SelfAlignStretch
 }
 
 func shrinkToFitWidth(w Widget) bool {
@@ -153,6 +184,8 @@ func resolveFlowBlockSize(child Widget, cb Size, availW float32) (layoutW, heigh
 	switch {
 	case explicitW:
 		layoutW = pref.W
+	case flowJustifyOf(child).fits():
+		layoutW = ShrinkToFit(child, availW) // fit-content (css-align-3 §6.1)
 	case shrinkToFitWidth(child):
 		// A shrink-to-fit block (CSS display:table without a width) is only
 		// as wide as its content, not the full available width.
@@ -521,14 +554,38 @@ func (f FlowLayout) run(children []Widget, bounds Rect, apply bool) (contentH, m
 			// centers the block (`margin: 0 auto`), left-only pushes it to
 			// the right edge. Auto sides carry no numeric margin.
 			cx := left + m.Left
-			if free := w - bw; free > 0 {
-				s := child.Style()
-				switch {
-				case s.MarginLeftAuto && s.MarginRightAuto:
-					cx += free / 2
-				case s.MarginLeftAuto:
-					cx += free
+			s := child.Style()
+			free := w - bw
+			switch {
+			case s.MarginLeftAuto || s.MarginRightAuto:
+				if free > 0 {
+					switch {
+					case s.MarginLeftAuto && s.MarginRightAuto:
+						cx += free / 2
+					case s.MarginLeftAuto:
+						cx += free
+					}
 				}
+			default:
+				// justify-self (css-align-3 §6.1); normal in an rtl
+				// containing block keeps the box at the right.
+				j := flowJustifyOf(child)
+				var off float32
+				switch {
+				case j.Align == SelfAlignCenter:
+					off = free / 2
+				case j.Align == SelfAlignEnd, !j.fits() && j.RTL:
+					off = free
+				}
+				if free < 0 && j.Overflow != OverflowAlignUnsafe && j.fits() {
+					// safe: overflow on the end side only — the right
+					// side in ltr, the left in rtl.
+					off = 0
+					if j.RTL {
+						off = free
+					}
+				}
+				cx += off
 			}
 			if apply {
 				child.Layout(Rect{X: cx, Y: y + pending.value(), W: bw, H: h})
@@ -590,7 +647,7 @@ func (f FlowLayout) Apply(children []Widget, bounds Rect) {
 			h, _ := f.run(children, bounds, false)
 			off += (bounds.H - h) * f.ContentAlign
 		}
-		if off > 0 {
+		if off > 0 || off < 0 && f.ContentAlignUnsafe {
 			bounds.Y += off
 			bounds.H -= off
 		}

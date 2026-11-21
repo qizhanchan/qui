@@ -200,6 +200,9 @@ type ComputedStyle struct {
 	// box resolves start / end and its over-constrained case against its
 	// containing block's (approximated by the parent's).
 	ParentDirection string
+	// JustifySelfValue is justify-self with auto resolved to the parent's
+	// justify-items, lowercased ("" or normal for the default).
+	JustifySelfValue string
 	// MinWidthKeyword / MaxWidthKeyword: the same keywords on min-width /
 	// max-width.
 	MinWidthKeyword string
@@ -1069,6 +1072,17 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		cs.Direction = parent.Direction
 	}
 	cs.ParentDirection = cs.Direction
+	// justify-self: auto takes the parent's justify-items (css-align-3
+	// §6.1); legacy keywords only matter to legacy HTML alignment.
+	cs.JustifySelfValue = strings.ToLower(strings.TrimSpace(m["justify-self"]))
+	if (cs.JustifySelfValue == "" || cs.JustifySelfValue == "auto") && parent != nil {
+		ji := strings.ToLower(strings.TrimSpace(parent.raw["justify-items"]))
+		ji = strings.TrimSpace(strings.TrimPrefix(strings.TrimSuffix(ji, " legacy"), "legacy "))
+		if ji == "legacy" {
+			ji = ""
+		}
+		cs.JustifySelfValue = ji
+	}
 	if dir, ok := n.Attr("dir"); ok && (dir == "rtl" || dir == "ltr") {
 		cs.Direction = dir
 	}
@@ -2832,6 +2846,13 @@ func (cs *ComputedStyle) newFormattingContext() bool {
 	}
 	if v := strings.TrimSpace(cs.raw["contain"]); v == "layout" || v == "content" || v == "strict" || v == "paint" {
 		return true
+	}
+	// align-content other than normal makes a block container an
+	// independent formatting context (css-align-3 §5.1, as Chrome ships).
+	if cs.web && (cs.Display == "block" || cs.Display == "list-item") {
+		if v := strings.ToLower(strings.TrimSpace(cs.raw["align-content"])); v != "" && v != "normal" {
+			return true
+		}
 	}
 	// A multicol container establishes an independent formatting context,
 	// including when its available width fits only one column. Its child

@@ -31,43 +31,44 @@ type AbsolutePosition struct {
 	// inset-modified containing block (css-align-3 §6, css-position-3 §4),
 	// resolved to physical sides; they apply on an axis with both insets
 	// set. *Overflow is the safe / unsafe overflow mode.
-	JustifySelf, AlignSelf         AbsAlign
-	JustifyOverflow, AlignOverflow AbsOverflow
+	JustifySelf, AlignSelf         SelfAlign
+	JustifyOverflow, AlignOverflow OverflowAlign
 	// RTL: the containing block's inline direction is right to left — a
 	// box of definite width with normal alignment and no auto margins sits
 	// at the right (CSS 2.1 §10.3.7 over-constrained case).
 	RTL bool
 }
 
-// AbsAlign is an absolutely positioned box's self-alignment along one
-// axis, in physical terms.
-type AbsAlign uint8
+// SelfAlign is a box's self-alignment along one axis in physical terms
+// (css-align-3 §6): justify-self / align-self of an absolutely positioned
+// box, justify-self of a block-level box in normal flow.
+type SelfAlign uint8
 
 const (
-	AbsAlignNormal  AbsAlign = iota // stretch an auto size; else the CB's start
-	AbsAlignStretch                 // stretch an auto size; else the CB's start
-	AbsAlignStart                   // left / top
-	AbsAlignCenter
-	AbsAlignEnd // right / bottom
+	SelfAlignNormal  SelfAlign = iota // stretch an auto size; else the CB's start
+	SelfAlignStretch                 // stretch an auto size; else the CB's start
+	SelfAlignStart                   // left / top
+	SelfAlignCenter
+	SelfAlignEnd // right / bottom
 )
 
-// AbsOverflow is the overflow alignment mode of an AbsAlign
+// OverflowAlign is the overflow alignment mode of a SelfAlign
 // (css-align-3 §4.4).
-type AbsOverflow uint8
+type OverflowAlign uint8
 
 const (
-	// AbsOverflowDefault: a box that overflows its inset-modified
-	// containing block is shifted to stay inside the containing block,
-	// start edge first.
-	AbsOverflowDefault AbsOverflow = iota
-	AbsOverflowSafe                // overflowing: align to the start
-	AbsOverflowUnsafe              // align as asked
+	// OverflowAlignDefault: an absolutely positioned box that overflows
+	// its inset-modified containing block is shifted to stay inside the
+	// containing block, start edge first; a block in flow aligns safely.
+	OverflowAlignDefault OverflowAlign = iota
+	OverflowAlignSafe                // overflowing: align to the start
+	OverflowAlignUnsafe              // align as asked
 )
 
 // absAxis carries one axis's alignment inputs into resolveAnchorAxisStatic.
 type absAxis struct {
-	align              AbsAlign
-	overflow           AbsOverflow
+	align              SelfAlign
+	overflow           OverflowAlign
 	endIsNormal        bool // normal / stretch alignment of a definite size goes to the end (rtl inline axis)
 	autoStart, autoEnd bool
 	mStart, mEnd       float32 // resolved margins (already inside the distances)
@@ -292,7 +293,7 @@ func resolveInsetModified(startDist, endDist, explicit float32, zero bool, paren
 	if widthAxis {
 		lo, hi = widgetMinSize(child).W, widgetMaxSize(child).W
 	}
-	stretch := al.align == AbsAlignNormal || al.align == AbsAlignStretch
+	stretch := al.align == SelfAlignNormal || al.align == SelfAlignStretch
 	autoSize := explicit <= 0 && !zero
 	switch {
 	case !autoSize:
@@ -328,20 +329,23 @@ func resolveInsetModified(startDist, endDist, explicit float32, zero bool, paren
 	}
 	var off float32
 	switch al.align {
-	case AbsAlignCenter:
+	case SelfAlignCenter:
 		off = free / 2
-	case AbsAlignEnd:
+	case SelfAlignEnd:
 		off = free
-	case AbsAlignNormal, AbsAlignStretch:
+	case SelfAlignNormal, SelfAlignStretch:
 		if al.endIsNormal {
 			off = free
 		}
 	}
 	if free < 0 {
 		switch al.overflow {
-		case AbsOverflowSafe:
-			off = 0
-		case AbsOverflowDefault:
+		case OverflowAlignSafe:
+			off = 0 // the start edge: left / top, right in an rtl inline axis
+			if al.endIsNormal {
+				off = free
+			}
+		case OverflowAlignDefault:
 			// Keep the margin box inside the containing block, its start
 			// edge winning (css-align-3 §4.4 for absolutely positioned
 			// boxes).

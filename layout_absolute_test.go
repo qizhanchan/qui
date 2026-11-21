@@ -168,14 +168,14 @@ func TestAbsoluteInsetModifiedContainingBlock(t *testing.T) {
 	}); r.X != 80 || r.Y != 40 {
 		t.Errorf("auto margins: %v, want centered at 80,40", r)
 	}
-	if r := place(AbsolutePosition{Width: 40, Height: 20, JustifySelf: AbsAlignEnd, AlignSelf: AbsAlignCenter}, nil); r.X != 160 || r.Y != 40 {
+	if r := place(AbsolutePosition{Width: 40, Height: 20, JustifySelf: SelfAlignEnd, AlignSelf: SelfAlignCenter}, nil); r.X != 160 || r.Y != 40 {
 		t.Errorf("end / center: %v, want 160,40", r)
 	}
 	// Overflowing the IMCB by default stays inside the containing block.
-	if r := place(AbsolutePosition{Top: 20, Bottom: 10, Height: 120, AlignSelf: AbsAlignCenter}, nil); r.Y != 0 {
+	if r := place(AbsolutePosition{Top: 20, Bottom: 10, Height: 120, AlignSelf: SelfAlignCenter}, nil); r.Y != 0 {
 		t.Errorf("default overflow: Y = %v, want 0", r.Y)
 	}
-	if r := place(AbsolutePosition{Top: 20, Bottom: 10, Height: 120, AlignSelf: AbsAlignCenter, AlignOverflow: AbsOverflowUnsafe}, nil); r.Y != -5 {
+	if r := place(AbsolutePosition{Top: 20, Bottom: 10, Height: 120, AlignSelf: SelfAlignCenter, AlignOverflow: OverflowAlignUnsafe}, nil); r.Y != -5 {
 		t.Errorf("unsafe overflow: Y = %v, want -5", r.Y)
 	}
 }

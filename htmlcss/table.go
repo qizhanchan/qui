@@ -205,7 +205,7 @@ func (e *El) applyCellVAlign(cs *ComputedStyle) {
 	if !ok {
 		return
 	}
-	fl.ContentAlign, fl.ContentShift = 0, 0
+	fl.ContentAlign, fl.ContentShift, fl.ContentAlignUnsafe = 0, 0, false
 	if cs.Display == "table-cell" {
 		switch strings.ToLower(strings.TrimSpace(cs.raw["vertical-align"])) {
 		case "top":
@@ -215,6 +215,20 @@ func (e *El) applyCellVAlign(cs *ComputedStyle) {
 			fl.ContentAlign = 1
 		default:
 			e.cellBaseline = true
+		}
+	} else if e.web() {
+		// align-content on a block container (css-align-3 §5.1): its
+		// content as a whole moves inside a taller box; overflow stays
+		// safe (the start edge). The baselines fall back to start / end.
+		v := strings.ToLower(strings.TrimSpace(cs.raw["align-content"]))
+		if rest, ok := strings.CutPrefix(v, "unsafe "); ok {
+			v, fl.ContentAlignUnsafe = strings.TrimSpace(rest), true
+		}
+		switch strings.TrimSpace(strings.TrimPrefix(v, "safe ")) {
+		case "center", "space-around", "space-evenly":
+			fl.ContentAlign = 0.5
+		case "end", "flex-end", "last baseline":
+			fl.ContentAlign = 1
 		}
 	}
 	e.LayoutEngine = fl
