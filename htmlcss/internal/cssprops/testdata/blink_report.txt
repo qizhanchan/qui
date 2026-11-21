@@ -1,0 +1,780 @@
+cssprops generator report
+spec properties: 745, productions: 578, descriptors: 54, Blink entries: 804
+
+== Blink properties with no spec propdef (84)
+  -alternative-line-clamp-shorthand [flag CSSLineClampAsShorthand: test]
+  -alternative-webkit-line-clamp-longhand [flag CSSLineClamp: experimental]
+  -alternative-webkit-line-clamp-shorthand [flag CSSLineClampAsShorthand: test]
+  -webkit-border-horizontal-spacing
+  -webkit-border-image
+  -webkit-border-vertical-spacing
+  -webkit-box-align
+  -webkit-box-decoration-break
+  -webkit-box-direction
+  -webkit-box-flex
+  -webkit-box-ordinal-group
+  -webkit-box-orient
+  -webkit-box-pack
+  -webkit-box-reflect
+  -webkit-column-break-after
+  -webkit-column-break-before
+  -webkit-column-break-inside
+  -webkit-font-smoothing
+  -webkit-line-break
+  -webkit-locale
+  -webkit-mask-box-image
+  -webkit-mask-box-image-outset
+  -webkit-mask-box-image-repeat
+  -webkit-mask-box-image-slice
+  -webkit-mask-box-image-source
+  -webkit-mask-box-image-width
+  -webkit-mask-position-x
+  -webkit-mask-position-y
+  -webkit-perspective-origin-x
+  -webkit-perspective-origin-y
+  -webkit-rtl-ordering
+  -webkit-ruby-position
+  -webkit-tap-highlight-color
+  -webkit-text-combine
+  -webkit-text-decorations-in-effect
+  -webkit-text-fill-color
+  -webkit-text-orientation
+  -webkit-text-security
+  -webkit-text-stroke
+  -webkit-text-stroke-color
+  -webkit-text-stroke-width
+  -webkit-transform-origin-x
+  -webkit-transform-origin-y
+  -webkit-transform-origin-z
+  -webkit-user-drag
+  -webkit-user-modify
+  -webkit-writing-mode
+  animation-navigation-behavior [flag CSSAnimationNavigationBehavior: experimental]
+  app-region
+  buffered-rendering
+  color-interpolation
+  color-rendering
+  cx
+  cy
+  d
+  font-stretch
+  grid-lanes [flag CSSGridLanesLayout: experimental]
+  grid-lanes-direction [flag CSSGridLanesLayout: experimental]
+  grid-lanes-pack [flag CSSGridLanesLayout: experimental]
+  marker
+  marker-end
+  marker-mid
+  marker-start
+  math-depth
+  math-shift
+  math-style
+  max-content-sizing [flag CssMaxContentSizing: test]
+  origin-trial-test-property [flag OriginTrialsSampleAPI: off]
+  page-margin-safety [flag CSSSafePrintableInset: stable]
+  page-orientation
+  paint-order
+  path-length [flag SvgPathLengthCssProperty: experimental]
+  r
+  rx
+  ry
+  shape-rendering
+  stop-color
+  stop-opacity
+  text-anchor
+  text-rendering
+  touch-action
+  vector-effect
+  x
+  y
+
+== Blink aliases (exposed as Aliases) (119)
+  -epub-caption-side -> caption-side
+  -epub-text-combine -> -webkit-text-combine
+  -epub-text-emphasis -> text-emphasis
+  -epub-text-emphasis-color -> text-emphasis-color
+  -epub-text-emphasis-style -> text-emphasis-style
+  -epub-text-orientation -> -webkit-text-orientation
+  -epub-text-transform -> text-transform
+  -epub-word-break -> word-break
+  -epub-writing-mode -> -webkit-writing-mode
+  -webkit-align-content -> align-content
+  -webkit-align-items -> align-items
+  -webkit-align-self -> align-self
+  -webkit-animation -> animation
+  -webkit-animation-delay -> animation-delay
+  -webkit-animation-direction -> animation-direction
+  -webkit-animation-duration -> animation-duration
+  -webkit-animation-fill-mode -> animation-fill-mode
+  -webkit-animation-iteration-count -> animation-iteration-count
+  -webkit-animation-name -> animation-name
+  -webkit-animation-play-state -> animation-play-state
+  -webkit-animation-timing-function -> animation-timing-function
+  -webkit-app-region -> app-region
+  -webkit-appearance -> appearance
+  -webkit-backface-visibility -> backface-visibility
+  -webkit-background-clip -> background-clip
+  -webkit-background-origin -> background-origin
+  -webkit-background-size -> background-size
+  -webkit-border-after -> border-block-end
+  -webkit-border-after-color -> border-block-end-color
+  -webkit-border-after-style -> border-block-end-style
+  -webkit-border-after-width -> border-block-end-width
+  -webkit-border-before -> border-block-start
+  -webkit-border-before-color -> border-block-start-color
+  -webkit-border-before-style -> border-block-start-style
+  -webkit-border-before-width -> border-block-start-width
+  -webkit-border-bottom-left-radius -> border-bottom-left-radius
+  -webkit-border-bottom-right-radius -> border-bottom-right-radius
+  -webkit-border-end -> border-inline-end
+  -webkit-border-end-color -> border-inline-end-color
+  -webkit-border-end-style -> border-inline-end-style
+  -webkit-border-end-width -> border-inline-end-width
+  -webkit-border-radius -> border-radius
+  -webkit-border-start -> border-inline-start
+  -webkit-border-start-color -> border-inline-start-color
+  -webkit-border-start-style -> border-inline-start-style
+  -webkit-border-start-width -> border-inline-start-width
+  -webkit-border-top-left-radius -> border-top-left-radius
+  -webkit-border-top-right-radius -> border-top-right-radius
+  -webkit-box-shadow -> box-shadow
+  -webkit-box-sizing -> box-sizing
+  -webkit-clip-path -> clip-path
+  -webkit-column-count -> column-count
+  -webkit-column-gap -> column-gap
+  -webkit-column-rule -> column-rule
+  -webkit-column-rule-color -> column-rule-color
+  -webkit-column-rule-style -> column-rule-style
+  -webkit-column-rule-width -> column-rule-width
+  -webkit-column-span -> column-span
+  -webkit-column-width -> column-width
+  -webkit-columns -> columns
+  -webkit-filter -> filter
+  -webkit-flex -> flex
+  -webkit-flex-basis -> flex-basis
+  -webkit-flex-direction -> flex-direction
+  -webkit-flex-flow -> flex-flow
+  -webkit-flex-grow -> flex-grow
+  -webkit-flex-shrink -> flex-shrink
+  -webkit-flex-wrap -> flex-wrap
+  -webkit-font-feature-settings -> font-feature-settings
+  -webkit-hyphenate-character -> hyphenate-character
+  -webkit-justify-content -> justify-content
+  -webkit-logical-height -> block-size
+  -webkit-logical-width -> inline-size
+  -webkit-margin-after -> margin-block-end
+  -webkit-margin-before -> margin-block-start
+  -webkit-margin-end -> margin-inline-end
+  -webkit-margin-start -> margin-inline-start
+  -webkit-mask -> mask
+  -webkit-mask-clip -> mask-clip
+  -webkit-mask-composite -> mask-composite
+  -webkit-mask-image -> mask-image
+  -webkit-mask-origin -> mask-origin
+  -webkit-mask-position -> mask-position
+  -webkit-mask-repeat -> mask-repeat
+  -webkit-mask-size -> mask-size
+  -webkit-max-logical-height -> max-block-size
+  -webkit-max-logical-width -> max-inline-size
+  -webkit-min-logical-height -> min-block-size
+  -webkit-min-logical-width -> min-inline-size
+  -webkit-opacity -> opacity
+  -webkit-order -> order
+  -webkit-padding-after -> padding-block-end
+  -webkit-padding-before -> padding-block-start
+  -webkit-padding-end -> padding-inline-end
+  -webkit-padding-start -> padding-inline-start
+  -webkit-perspective -> perspective
+  -webkit-perspective-origin -> perspective-origin
+  -webkit-print-color-adjust -> print-color-adjust
+  -webkit-shape-image-threshold -> shape-image-threshold
+  -webkit-shape-margin -> shape-margin
+  -webkit-shape-outside -> shape-outside
+  -webkit-text-emphasis -> text-emphasis
+  -webkit-text-emphasis-color -> text-emphasis-color
+  -webkit-text-emphasis-position -> text-emphasis-position
+  -webkit-text-emphasis-style -> text-emphasis-style
+  -webkit-text-size-adjust -> text-size-adjust
+  -webkit-transform -> transform
+  -webkit-transform-origin -> transform-origin
+  -webkit-transform-style -> transform-style
+  -webkit-transition -> transition
+  -webkit-transition-delay -> transition-delay
+  -webkit-transition-duration -> transition-duration
+  -webkit-transition-property -> transition-property
+  -webkit-transition-timing-function -> transition-timing-function
+  -webkit-user-select -> user-select
+  grid-column-gap -> column-gap
+  grid-gap -> gap
+  grid-row-gap -> row-gap
+  word-wrap -> overflow-wrap
+
+== Spec legacy name aliases (18) that differ from Blink (1)
+  font-stretch -> font-width (css-fonts-4): Blink has it as its own property
+
+== Inherited flag mismatches (3)
+  interest-delay-end: spec "yes" (css-ui-4), blink inherited=false
+  interest-delay-start: spec "yes" (css-ui-4), blink inherited=false
+  user-select: spec "no" (css-ui-4), blink inherited=true
+
+== Shorthand/longhand kind mismatches (19)
+  -webkit-line-clamp: spec shorthand=true (css-overflow-4), blink longhands=[]
+  all: spec shorthand=true (css-cascade-5), blink longhands=[]
+  background-position: spec shorthand=false (css-backgrounds-3), blink longhands=[background-position-x background-position-y]
+  border-spacing: spec shorthand=false (css2), blink longhands=[-webkit-border-horizontal-spacing -webkit-border-vertical-spacing]
+  fill: spec shorthand=true (fill-stroke-3), blink longhands=[]
+  font-synthesis: spec shorthand=false (css-fonts-4), blink longhands=[font-synthesis-weight font-synthesis-style font-synthesis-small-caps]
+  font-variant: spec shorthand=false (css-fonts-4), blink longhands=[font-variant-ligatures font-variant-caps font-variant-alternates font-variant-numeric font-variant-east-asian font-variant-position font-variant-emoji]
+  line-clamp: spec shorthand=true (css-overflow-4), blink longhands=[]
+  mask-position: spec shorthand=false (css-masking-1), blink longhands=[-webkit-mask-position-x -webkit-mask-position-y]
+  overflow-clip-margin: spec shorthand=true (css-overflow-4), blink longhands=[]
+  page-break-after: spec shorthand=false (css2), blink longhands=[break-after]
+  page-break-before: spec shorthand=false (css2), blink longhands=[break-before]
+  page-break-inside: spec shorthand=false (css2), blink longhands=[break-inside]
+  scroll-margin: spec shorthand=false (css-scroll-snap-1), blink longhands=[scroll-margin-top scroll-margin-right scroll-margin-bottom scroll-margin-left]
+  size: spec shorthand=true (css-sizing-4), blink longhands=[]
+  stroke: spec shorthand=true (fill-stroke-3), blink longhands=[]
+  text-align: spec shorthand=true (css-text-4), blink longhands=[]
+  text-box: spec shorthand=false (css-inline-3), blink longhands=[text-box-trim text-box-edge]
+  vertical-align: spec shorthand=true (css-inline-3), blink longhands=[]
+
+== Shorthand longhand-list mismatches (spec list is a grammar+prose heuristic) (85)
+  animation (css-animations-1): spec mentions not in blink []; blink longhands not in spec text [animation-timing-function animation-iteration-count animation-direction animation-play-state animation-timeline animation-range-start animation-range-end]
+  border-block-color (css-logical-1): spec mentions not in blink [border-top-color]; blink longhands not in spec text [border-block-start-color border-block-end-color]
+  border-block-end (css-logical-1): spec mentions not in blink [border-top-style border-top-width]; blink longhands not in spec text [border-block-end-width border-block-end-style border-block-end-color]
+  border-block-end-radius (css-borders-4): spec mentions not in blink [border-block-start-radius border-bottom-radius border-left-radius border-right-radius border-top-radius]; blink longhands not in spec text []
+  border-block-start (css-logical-1): spec mentions not in blink [border-top-style border-top-width]; blink longhands not in spec text [border-block-start-width border-block-start-style border-block-start-color]
+  border-block-start-radius (css-borders-4): spec mentions not in blink [border-block-end-radius border-bottom-radius border-left-radius border-right-radius border-top-radius]; blink longhands not in spec text []
+  border-block-style (css-logical-1): spec mentions not in blink [border-top-style]; blink longhands not in spec text [border-block-start-style border-block-end-style]
+  border-block-width (css-logical-1): spec mentions not in blink [border-top-width]; blink longhands not in spec text [border-block-start-width border-block-end-width]
+  border-bottom-radius (css-borders-4): spec mentions not in blink [border-block-end-radius border-block-start-radius border-inline-end-radius border-inline-start-radius border-top-radius]; blink longhands not in spec text []
+  border-color (css-backgrounds-3): spec mentions not in blink [border-style]; blink longhands not in spec text []
+  border-inline (css-logical-1): spec mentions not in blink [border-block-start]; blink longhands not in spec text []
+  border-inline-color (css-logical-1): spec mentions not in blink [border-top-color]; blink longhands not in spec text [border-inline-start-color border-inline-end-color]
+  border-inline-end (css-logical-1): spec mentions not in blink [border-top-style border-top-width]; blink longhands not in spec text [border-inline-end-width border-inline-end-style border-inline-end-color]
+  border-inline-end-radius (css-borders-4): spec mentions not in blink [border-bottom-radius border-inline-start-radius border-left-radius border-right-radius border-top-radius]; blink longhands not in spec text []
+  border-inline-start (css-logical-1): spec mentions not in blink [border-top-style border-top-width]; blink longhands not in spec text [border-inline-start-width border-inline-start-style border-inline-start-color]
+  border-inline-start-radius (css-borders-4): spec mentions not in blink [border-bottom-radius border-inline-end-radius border-left-radius border-right-radius border-top-radius]; blink longhands not in spec text []
+  border-inline-style (css-logical-1): spec mentions not in blink [border-top-style]; blink longhands not in spec text [border-inline-start-style border-inline-end-style]
+  border-inline-width (css-logical-1): spec mentions not in blink [border-top-width]; blink longhands not in spec text [border-inline-start-width border-inline-end-width]
+  border-left-radius (css-borders-4): spec mentions not in blink [border-block-end-radius border-block-start-radius border-inline-end-radius border-inline-start-radius border-right-radius]; blink longhands not in spec text []
+  border-radius (css-backgrounds-3): spec mentions not in blink []; blink longhands not in spec text [border-top-left-radius border-top-right-radius border-bottom-right-radius border-bottom-left-radius]
+  border-right-radius (css-borders-4): spec mentions not in blink [border-block-end-radius border-block-start-radius border-inline-end-radius border-inline-start-radius border-left-radius]; blink longhands not in spec text []
+  border-top-radius (css-borders-4): spec mentions not in blink [border-block-end-radius border-block-start-radius border-bottom-radius border-inline-end-radius border-inline-start-radius]; blink longhands not in spec text []
+  border-width (css-backgrounds-3): spec mentions not in blink []; blink longhands not in spec text [border-top-width border-right-width border-bottom-width border-left-width]
+  column-rule (css-gaps-1): spec mentions not in blink []; blink longhands not in spec text [column-rule-width column-rule-style column-rule-color]
+  column-rule-inset-end (css-gaps-1): spec mentions not in blink [column-rule-inset-cap-start column-rule-inset-junction-start column-rule-inset-start]; blink longhands not in spec text [column-rule-inset-cap-end column-rule-inset-junction-end]
+  column-rule-inset-junction (css-gaps-1): spec mentions not in blink [column-rule-inset-cap column-rule-inset-cap-end column-rule-inset-cap-start]; blink longhands not in spec text [column-rule-inset-junction-start column-rule-inset-junction-end]
+  columns (css-multicol-2): spec mentions not in blink []; blink longhands not in spec text [column-wrap]
+  corner-block-end (css-borders-4): spec mentions not in blink [border-top-radius corner-top-shape]; blink longhands not in spec text [border-end-start-radius corner-end-start-shape border-end-end-radius corner-end-end-shape]
+  corner-block-end-shape (css-borders-4): spec mentions not in blink [corner-top-left-shape]; blink longhands not in spec text [corner-end-start-shape corner-end-end-shape]
+  corner-block-start (css-borders-4): spec mentions not in blink [border-top-radius corner-top-shape]; blink longhands not in spec text [border-start-start-radius corner-start-start-shape border-start-end-radius corner-start-end-shape]
+  corner-block-start-shape (css-borders-4): spec mentions not in blink [corner-top-left-shape]; blink longhands not in spec text [corner-start-start-shape corner-start-end-shape]
+  corner-bottom (css-borders-4): spec mentions not in blink [border-top-radius corner-top-shape]; blink longhands not in spec text [border-bottom-left-radius corner-bottom-left-shape border-bottom-right-radius corner-bottom-right-shape]
+  corner-bottom-left (css-borders-4): spec mentions not in blink [border-top-left-radius corner-top-left-shape]; blink longhands not in spec text [border-bottom-left-radius corner-bottom-left-shape]
+  corner-bottom-right (css-borders-4): spec mentions not in blink [border-top-left-radius corner-top-left-shape]; blink longhands not in spec text [border-bottom-right-radius corner-bottom-right-shape]
+  corner-bottom-shape (css-borders-4): spec mentions not in blink [corner-top-left-shape]; blink longhands not in spec text [corner-bottom-left-shape corner-bottom-right-shape]
+  corner-end-end (css-borders-4): spec mentions not in blink [border-top-left-radius corner-top-left-shape]; blink longhands not in spec text [border-end-end-radius corner-end-end-shape]
+  corner-end-start (css-borders-4): spec mentions not in blink [border-top-left-radius corner-top-left-shape]; blink longhands not in spec text [border-end-start-radius corner-end-start-shape]
+  corner-inline-end (css-borders-4): spec mentions not in blink [border-top-radius corner-top-shape]; blink longhands not in spec text [border-start-end-radius corner-start-end-shape border-end-end-radius corner-end-end-shape]
+  corner-inline-end-shape (css-borders-4): spec mentions not in blink [corner-top-left-shape]; blink longhands not in spec text [corner-start-end-shape corner-end-end-shape]
+  corner-inline-start (css-borders-4): spec mentions not in blink [border-top-radius corner-top-shape]; blink longhands not in spec text [border-start-start-radius corner-start-start-shape border-end-start-radius corner-end-start-shape]
+  corner-inline-start-shape (css-borders-4): spec mentions not in blink [corner-top-left-shape]; blink longhands not in spec text [corner-start-start-shape corner-end-start-shape]
+  corner-left (css-borders-4): spec mentions not in blink []; blink longhands not in spec text [border-bottom-left-radius corner-bottom-left-shape]
+  corner-left-shape (css-borders-4): spec mentions not in blink []; blink longhands not in spec text [corner-bottom-left-shape]
+  corner-right (css-borders-4): spec mentions not in blink []; blink longhands not in spec text [border-bottom-right-radius corner-bottom-right-shape]
+  corner-right-shape (css-borders-4): spec mentions not in blink [corner-top-left-shape]; blink longhands not in spec text [corner-top-right-shape corner-bottom-right-shape]
+  corner-shape (css-borders-4): spec mentions not in blink []; blink longhands not in spec text [corner-top-right-shape corner-bottom-right-shape corner-bottom-left-shape]
+  corner-start-end (css-borders-4): spec mentions not in blink [border-top-left-radius corner-top-left-shape]; blink longhands not in spec text [border-start-end-radius corner-start-end-shape]
+  corner-start-start (css-borders-4): spec mentions not in blink [border-top-left-radius corner-top-left-shape]; blink longhands not in spec text [border-start-start-radius corner-start-start-shape]
+  corner-top-right (css-borders-4): spec mentions not in blink [border-top-left-radius corner-top-left-shape]; blink longhands not in spec text [border-top-right-radius corner-top-right-shape]
+  corner-top-shape (css-borders-4): spec mentions not in blink []; blink longhands not in spec text [corner-top-right-shape]
+  font (css-fonts-4): spec mentions not in blink []; blink longhands not in spec text [font-variant-ligatures font-variant-caps font-variant-numeric font-variant-east-asian font-variant-alternates font-variant-position font-variant-emoji font-stretch font-optical-sizing font-size-adjust font-kerning font-feature-settings font-variation-settings font-language-override]
+  grid-area (css-grid-2): spec mentions not in blink [margin]; blink longhands not in spec text []
+  inset (css-position-3): spec mentions not in blink []; blink longhands not in spec text [right bottom left]
+  inset-block (css-position-3): spec mentions not in blink [top]; blink longhands not in spec text []
+  inset-inline (css-position-3): spec mentions not in blink [top]; blink longhands not in spec text []
+  margin-block (css-logical-1): spec mentions not in blink [margin-top]; blink longhands not in spec text []
+  margin-inline (css-logical-1): spec mentions not in blink [margin-top]; blink longhands not in spec text []
+  mask (css-masking-1): spec mentions not in blink []; blink longhands not in spec text [mask-image -webkit-mask-position-x -webkit-mask-position-y mask-size mask-repeat mask-origin mask-clip mask-composite mask-mode]
+  outline (css-ui-4): spec mentions not in blink [outline-offset]; blink longhands not in spec text []
+  overflow (css-overflow-3): spec mentions not in blink [overflow-block]; blink longhands not in spec text []
+  padding-block (css-logical-1): spec mentions not in blink [padding-top]; blink longhands not in spec text []
+  padding-inline (css-logical-1): spec mentions not in blink [padding-top]; blink longhands not in spec text []
+  row-rule (css-gaps-1): spec mentions not in blink []; blink longhands not in spec text [row-rule-width row-rule-style row-rule-color]
+  row-rule-inset (css-gaps-1): spec mentions not in blink [column-rule-inset-cap column-rule-inset-junction]; blink longhands not in spec text [row-rule-inset-cap-start row-rule-inset-cap-end row-rule-inset-junction-start row-rule-inset-junction-end]
+  row-rule-inset-cap (css-gaps-1): spec mentions not in blink [column-rule-inset-cap column-rule-inset-cap-end column-rule-inset-cap-start]; blink longhands not in spec text [row-rule-inset-cap-start row-rule-inset-cap-end]
+  row-rule-inset-end (css-gaps-1): spec mentions not in blink [column-rule-inset-cap-start column-rule-inset-junction-start column-rule-inset-start]; blink longhands not in spec text [row-rule-inset-cap-end row-rule-inset-junction-end]
+  row-rule-inset-junction (css-gaps-1): spec mentions not in blink [column-rule-inset-cap column-rule-inset-cap-end column-rule-inset-cap-start]; blink longhands not in spec text [row-rule-inset-junction-start row-rule-inset-junction-end]
+  row-rule-inset-start (css-gaps-1): spec mentions not in blink [column-rule-inset-cap-start column-rule-inset-junction-start column-rule-inset-start]; blink longhands not in spec text [row-rule-inset-cap-start row-rule-inset-junction-start]
+  rule (css-gaps-1): spec mentions not in blink []; blink longhands not in spec text [row-rule-width row-rule-style row-rule-color]
+  rule-break (css-gaps-1): spec mentions not in blink []; blink longhands not in spec text [row-rule-break]
+  rule-color (css-gaps-1): spec mentions not in blink []; blink longhands not in spec text [row-rule-color]
+  rule-inset (css-gaps-1): spec mentions not in blink []; blink longhands not in spec text [row-rule-inset-cap-start row-rule-inset-cap-end row-rule-inset-junction-start row-rule-inset-junction-end]
+  rule-inset-cap (css-gaps-1): spec mentions not in blink []; blink longhands not in spec text [row-rule-inset-cap-start row-rule-inset-cap-end]
+  rule-inset-end (css-gaps-1): spec mentions not in blink []; blink longhands not in spec text [row-rule-inset-cap-end row-rule-inset-junction-end]
+  rule-inset-junction (css-gaps-1): spec mentions not in blink []; blink longhands not in spec text [row-rule-inset-junction-start row-rule-inset-junction-end]
+  rule-inset-start (css-gaps-1): spec mentions not in blink []; blink longhands not in spec text [row-rule-inset-cap-start row-rule-inset-junction-start]
+  rule-style (css-gaps-1): spec mentions not in blink []; blink longhands not in spec text [row-rule-style]
+  rule-visibility-items (css-gaps-1): spec mentions not in blink []; blink longhands not in spec text [row-rule-visibility-items]
+  rule-width (css-gaps-1): spec mentions not in blink []; blink longhands not in spec text [row-rule-width]
+  scroll-padding (css-scroll-snap-1): spec mentions not in blink [padding]; blink longhands not in spec text [scroll-padding-top scroll-padding-right scroll-padding-bottom scroll-padding-left]
+  text-emphasis (css-text-decor-3): spec mentions not in blink [text-emphasis-position]; blink longhands not in spec text []
+  text-spacing (css-text-4): spec mentions not in blink []; blink longhands not in spec text [text-autospace]
+  timeline-trigger (animation-triggers-1): spec mentions not in blink [timeline-trigger-range]; blink longhands not in spec text []
+  transition (css-transitions-1): spec mentions not in blink []; blink longhands not in spec text [transition-property transition-duration transition-timing-function transition-delay transition-behavior]
+  white-space (css-text-4): spec mentions not in blink [white-space-trim]; blink longhands not in spec text []
+
+== Spec properties Blink does not have (176)
+  animation-delay-end (css-animations-2)
+  animation-delay-start (css-animations-2)
+  animation-range-center (pointer-animations-1)
+  background-position-block (css-backgrounds-4)
+  background-position-inline (css-backgrounds-4)
+  background-repeat-block (css-backgrounds-4)
+  background-repeat-inline (css-backgrounds-4)
+  background-repeat-x (css-backgrounds-4)
+  background-repeat-y (css-backgrounds-4)
+  background-tbd (css-backgrounds-4)
+  block-step (css-rhythm-1)
+  block-step-align (css-rhythm-1)
+  block-step-insert (css-rhythm-1)
+  block-step-round (css-rhythm-1)
+  block-step-size (css-rhythm-1)
+  bookmark-label (css-content-3)
+  bookmark-level (css-content-3)
+  bookmark-state (css-content-3)
+  border-block-clip (css-borders-4)
+  border-block-end-clip (css-borders-4)
+  border-block-start-clip (css-borders-4)
+  border-bottom-clip (css-borders-4)
+  border-boundary (css-round-display-1)
+  border-clip (css-borders-4)
+  border-inline-clip (css-borders-4)
+  border-inline-end-clip (css-borders-4)
+  border-inline-start-clip (css-borders-4)
+  border-left-clip (css-borders-4)
+  border-limit (css-borders-4)
+  border-right-clip (css-borders-4)
+  border-top-clip (css-borders-4)
+  box-shadow-blur (css-borders-4)
+  box-shadow-color (css-borders-4)
+  box-shadow-offset (css-borders-4)
+  box-shadow-position (css-borders-4)
+  box-shadow-spread (css-borders-4)
+  box-snap (css-line-grid-1)
+  caret (css-ui-4)
+  color-adjust (css-color-adjust-1)
+  copy-into (css-gcpm-4)
+  cue (css-speech-1)
+  cue-after (css-speech-1)
+  cue-before (css-speech-1)
+  display-or-not (css-display-4)
+  environment (css-spatial-1)
+  environment-intensity (css-spatial-1)
+  environment-map (css-spatial-1)
+  environment-rotate (css-spatial-1)
+  event-trigger (animation-triggers-1)
+  event-trigger-name (animation-triggers-1)
+  event-trigger-source (animation-triggers-1)
+  fill-break (fill-stroke-3)
+  fill-color (fill-stroke-3)
+  fill-image (fill-stroke-3)
+  fill-origin (fill-stroke-3)
+  fill-position (fill-stroke-3)
+  fill-repeat (fill-stroke-3)
+  fill-size (fill-stroke-3)
+  float-defer (css-page-floats-3)
+  float-offset (css-page-floats-3)
+  float-reference (css-page-floats-3)
+  flow-from (css-regions-1)
+  flow-into (css-regions-1)
+  font-synthesis-position (css-fonts-4)
+  font-width (css-fonts-4)
+  footnote-display (css-gcpm-3)
+  footnote-policy (css-gcpm-3)
+  front-limit (css-spatial-1)
+  glyph-orientation-vertical (css-writing-modes-4)
+  hyphenate-limit-last (css-text-4)
+  hyphenate-limit-lines (css-text-4)
+  hyphenate-limit-zone (css-text-4)
+  image-resolution (css-images-4)
+  initial-letter-align (css-inline-3)
+  initial-letter-wrap (css-inline-3)
+  inline-sizing (css-inline-3)
+  input-security (css-forms-1)
+  inset-back (css-spatial-1)
+  inset-bottom (css-spatial-1)
+  inset-front (css-spatial-1)
+  inset-left (css-spatial-1)
+  inset-right (css-spatial-1)
+  inset-top (css-spatial-1)
+  line-fit-edge (css-inline-3)
+  line-grid (css-line-grid-1)
+  line-height-step (css-rhythm-1)
+  line-padding (css-text-4)
+  line-snap (css-line-grid-1)
+  margin-break (css-break-4)
+  marker-side (css-lists-3)
+  mask-border (css-masking-1)
+  mask-border-mode (css-masking-1)
+  mask-border-outset (css-masking-1)
+  mask-border-repeat (css-masking-1)
+  mask-border-slice (css-masking-1)
+  mask-border-source (css-masking-1)
+  mask-border-width (css-masking-1)
+  max-size (css-sizing-4)
+  min-intrinsic-sizing (css-sizing-4)
+  min-size (css-sizing-4)
+  nav-down (css-ui-4)
+  nav-left (css-ui-4)
+  nav-right (css-ui-4)
+  nav-up (css-ui-4)
+  overflow-clip-margin-block (css-overflow-4)
+  overflow-clip-margin-block-end (css-overflow-4)
+  overflow-clip-margin-block-start (css-overflow-4)
+  overflow-clip-margin-bottom (css-overflow-4)
+  overflow-clip-margin-inline (css-overflow-4)
+  overflow-clip-margin-inline-end (css-overflow-4)
+  overflow-clip-margin-inline-start (css-overflow-4)
+  overflow-clip-margin-left (css-overflow-4)
+  overflow-clip-margin-right (css-overflow-4)
+  overflow-clip-margin-top (css-overflow-4)
+  pause (css-speech-1)
+  pause-after (css-speech-1)
+  pause-before (css-speech-1)
+  pointer-timeline (pointer-animations-1)
+  pointer-timeline-axis (pointer-animations-1)
+  pointer-timeline-name (pointer-animations-1)
+  portal-action (css-spatial-1)
+  portal-stage (css-spatial-1)
+  portal-transform (css-spatial-1)
+  position-animation (css-anchor-position-1)
+  position-context (css-spatial-1)
+  position-try-final (css-anchor-position-1)
+  region-fragment (css-regions-1)
+  rest (css-speech-1)
+  rest-after (css-speech-1)
+  rest-before (css-speech-1)
+  ruby-merge (css-ruby-1)
+  ruby-span (css-ruby-1)
+  running (css-gcpm-3)
+  shape-inside (css-shapes-2)
+  shape-padding (css-shapes-2)
+  slider-orientation (css-forms-1)
+  spatial (css-spatial-1)
+  spatial-navigation-action (css-spatial-nav-1)
+  spatial-navigation-contain (css-spatial-nav-1)
+  spatial-navigation-function (css-spatial-nav-1)
+  string-set (css-content-3)
+  stroke-align (fill-stroke-3)
+  stroke-break (fill-stroke-3)
+  stroke-color (fill-stroke-3)
+  stroke-dash-corner (fill-stroke-3)
+  stroke-dash-justify (fill-stroke-3)
+  stroke-image (fill-stroke-3)
+  stroke-origin (fill-stroke-3)
+  stroke-position (fill-stroke-3)
+  stroke-repeat (fill-stroke-3)
+  stroke-size (fill-stroke-3)
+  text-align-all (css-text-4)
+  text-autospace-size (css-text-4)
+  text-decoration-skip (css-text-decor-4)
+  text-decoration-skip-box (css-text-decor-4)
+  text-decoration-skip-self (css-text-decor-4)
+  text-emphasis-skip (css-text-decor-4)
+  text-group-align (css-text-4)
+  timeline-trigger-range (animation-triggers-1)
+  voice-balance (css-speech-1)
+  voice-duration (css-speech-1)
+  voice-family (css-speech-1)
+  voice-pitch (css-speech-1)
+  voice-range (css-speech-1)
+  voice-rate (css-speech-1)
+  voice-stress (css-speech-1)
+  voice-volume (css-speech-1)
+  white-space-trim (css-text-4)
+  word-space-transform (css-text-4)
+  wrap-after (css-text-4)
+  wrap-before (css-text-4)
+  wrap-flow (css-exclusions-1)
+  wrap-inside (css-text-4)
+  wrap-through (css-exclusions-1)
+  z-align-items (css-spatial-1)
+  z-align-self (css-spatial-1)
+
+== Properties defined in several modules (winner first) (235)
+  align-content: css-align-3 wins over [css-flexbox-1 css-flexbox-2]
+  align-items: css-align-3 wins over [css-flexbox-1 css-flexbox-2]
+  align-self: css-align-3 wins over [css-flexbox-1 css-flexbox-2]
+  all: css-cascade-5 wins over [css-cascade-3 css-cascade-4]
+  animation-delay: css-animations-1 wins over [css-animations-2]
+  animation-duration: css-animations-1 wins over [css-animations-2]
+  background: css-backgrounds-3 wins over [css-backgrounds-4 css2]
+  background-attachment: css-backgrounds-3 wins over [css-backgrounds-4 css2]
+  background-blend-mode: compositing-1 wins over [compositing-2]
+  background-clip: css-backgrounds-4 wins over [css-backgrounds-3]
+  background-color: css-backgrounds-3 wins over [css-backgrounds-4 css2]
+  background-image: css-backgrounds-3 wins over [css-backgrounds-4 css2]
+  background-origin: css-backgrounds-3 wins over [css-backgrounds-4]
+  background-position: css-backgrounds-3 wins over [css-backgrounds-4 css2]
+  background-repeat: css-backgrounds-3 wins over [css-backgrounds-4 css2]
+  background-size: css-backgrounds-3 wins over [css-backgrounds-4]
+  block-size: css-sizing-3 wins over [css-logical-1]
+  border: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-block: css-logical-1 wins over [css-borders-4]
+  border-block-color: css-logical-1 wins over [css-borders-4]
+  border-block-end: css-logical-1 wins over [css-borders-4]
+  border-block-end-color: css-logical-1 wins over [css-borders-4]
+  border-block-end-style: css-logical-1 wins over [css-borders-4]
+  border-block-end-width: css-logical-1 wins over [css-borders-4]
+  border-block-start: css-logical-1 wins over [css-borders-4]
+  border-block-start-color: css-logical-1 wins over [css-borders-4]
+  border-block-start-style: css-logical-1 wins over [css-borders-4]
+  border-block-start-width: css-logical-1 wins over [css-borders-4]
+  border-block-style: css-logical-1 wins over [css-borders-4]
+  border-block-width: css-logical-1 wins over [css-borders-4]
+  border-bottom: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-bottom-color: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-bottom-left-radius: css-backgrounds-3 wins over [css-borders-4]
+  border-bottom-right-radius: css-backgrounds-3 wins over [css-borders-4]
+  border-bottom-style: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-bottom-width: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-collapse: css2 wins over [css-tables-3]
+  border-color: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-end-end-radius: css-logical-1 wins over [css-borders-4]
+  border-end-start-radius: css-logical-1 wins over [css-borders-4]
+  border-image: css-backgrounds-3 wins over [css-borders-4]
+  border-image-outset: css-backgrounds-3 wins over [css-borders-4]
+  border-image-repeat: css-backgrounds-3 wins over [css-borders-4]
+  border-image-slice: css-backgrounds-3 wins over [css-borders-4]
+  border-image-source: css-backgrounds-3 wins over [css-borders-4]
+  border-image-width: css-backgrounds-3 wins over [css-borders-4]
+  border-inline: css-logical-1 wins over [css-borders-4]
+  border-inline-color: css-logical-1 wins over [css-borders-4]
+  border-inline-end: css-logical-1 wins over [css-borders-4]
+  border-inline-end-color: css-logical-1 wins over [css-borders-4]
+  border-inline-end-style: css-logical-1 wins over [css-borders-4]
+  border-inline-end-width: css-logical-1 wins over [css-borders-4]
+  border-inline-start: css-logical-1 wins over [css-borders-4]
+  border-inline-start-color: css-logical-1 wins over [css-borders-4]
+  border-inline-start-style: css-logical-1 wins over [css-borders-4]
+  border-inline-start-width: css-logical-1 wins over [css-borders-4]
+  border-inline-style: css-logical-1 wins over [css-borders-4]
+  border-inline-width: css-logical-1 wins over [css-borders-4]
+  border-left: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-left-color: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-left-style: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-left-width: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-radius: css-backgrounds-3 wins over [css-borders-4]
+  border-right: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-right-color: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-right-style: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-right-width: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-spacing: css2 wins over [css-tables-3]
+  border-start-end-radius: css-logical-1 wins over [css-borders-4]
+  border-start-start-radius: css-logical-1 wins over [css-borders-4]
+  border-style: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-top: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-top-color: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-top-left-radius: css-backgrounds-3 wins over [css-borders-4]
+  border-top-right-radius: css-backgrounds-3 wins over [css-borders-4]
+  border-top-style: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-top-width: css-backgrounds-3 wins over [css-borders-4 css2]
+  border-width: css-backgrounds-3 wins over [css-borders-4 css2]
+  bottom: css-position-3 wins over [css2]
+  box-decoration-break: css-break-3 wins over [css-break-4]
+  box-shadow: css-backgrounds-3 wins over [css-borders-4]
+  box-sizing: css-sizing-3 wins over [css-ui-3]
+  break-after: css-break-3 wins over [css-break-4]
+  break-before: css-break-3 wins over [css-break-4]
+  break-inside: css-break-3 wins over [css-break-4]
+  caption-side: css2 wins over [css-tables-3]
+  caret-color: css-ui-4 wins over [css-ui-3]
+  clear: css2 wins over [css-page-floats-3]
+  clip: css-masking-1 wins over [css2]
+  color: css-color-4 wins over [css2]
+  column-count: css-multicol-1 wins over [css-multicol-2]
+  column-fill: css-multicol-1 wins over [css-multicol-2]
+  column-rule: css-gaps-1 wins over [css-multicol-1]
+  column-rule-color: css-gaps-1 wins over [css-multicol-1]
+  column-rule-style: css-gaps-1 wins over [css-multicol-1]
+  column-rule-width: css-gaps-1 wins over [css-multicol-1]
+  column-span: css-multicol-1 wins over [css-multicol-2]
+  column-width: css-multicol-1 wins over [css-multicol-2]
+  columns: css-multicol-2 wins over [css-multicol-1]
+  contain: css-contain-2 wins over [css-contain-1]
+  content: css-content-3 wins over [css2]
+  counter-increment: css-lists-3 wins over [css2]
+  counter-reset: css-lists-3 wins over [css2]
+  cursor: css-ui-4 wins over [css-ui-3 css2]
+  direction: css-writing-modes-4 wins over [css-writing-modes-3 css2]
+  display: css-display-4 wins over [css-display-3 css2]
+  display-or-not: css-display-4 wins over [css-display-3]
+  empty-cells: css2 wins over [css-tables-3]
+  flex: css-flexbox-1 wins over [css-flexbox-2]
+  flex-basis: css-flexbox-1 wins over [css-flexbox-2]
+  flex-direction: css-flexbox-1 wins over [css-flexbox-2]
+  flex-flow: css-flexbox-1 wins over [css-flexbox-2]
+  flex-grow: css-flexbox-1 wins over [css-flexbox-2]
+  flex-shrink: css-flexbox-1 wins over [css-flexbox-2]
+  flex-wrap: css-flexbox-1 wins over [css-flexbox-2]
+  float: css2 wins over [css-page-floats-3]
+  font: css-fonts-4 wins over [css2]
+  font-family: css-fonts-4 wins over [css2]
+  font-size: css-fonts-4 wins over [css2]
+  font-size-adjust: css-fonts-5 wins over [css-fonts-4]
+  font-style: css-fonts-4 wins over [css2]
+  font-variant: css-fonts-4 wins over [css2]
+  font-weight: css-fonts-4 wins over [css2]
+  glyph-orientation-vertical: css-writing-modes-4 wins over [css-writing-modes-3]
+  grid: css-grid-2 wins over [css-grid-1]
+  grid-area: css-grid-2 wins over [css-grid-1]
+  grid-auto-columns: css-grid-2 wins over [css-grid-1]
+  grid-auto-flow: css-grid-2 wins over [css-grid-1]
+  grid-auto-rows: css-grid-2 wins over [css-grid-1]
+  grid-column: css-grid-2 wins over [css-grid-1]
+  grid-column-end: css-grid-2 wins over [css-grid-1]
+  grid-column-start: css-grid-2 wins over [css-grid-1]
+  grid-row: css-grid-2 wins over [css-grid-1]
+  grid-row-end: css-grid-2 wins over [css-grid-1]
+  grid-row-start: css-grid-2 wins over [css-grid-1]
+  grid-template: css-grid-2 wins over [css-grid-1]
+  grid-template-areas: css-grid-2 wins over [css-grid-1]
+  grid-template-columns: css-grid-2 wins over [css-grid-1]
+  grid-template-rows: css-grid-2 wins over [css-grid-1]
+  hanging-punctuation: css-text-4 wins over [css-text-3]
+  height: css-sizing-3 wins over [css2]
+  hyphens: css-text-4 wins over [css-text-3]
+  inline-size: css-sizing-3 wins over [css-logical-1]
+  inset: css-position-3 wins over [css-logical-1]
+  inset-block: css-position-3 wins over [css-logical-1]
+  inset-block-end: css-position-3 wins over [css-logical-1]
+  inset-block-start: css-position-3 wins over [css-logical-1]
+  inset-inline: css-position-3 wins over [css-logical-1]
+  inset-inline-end: css-position-3 wins over [css-logical-1]
+  inset-inline-start: css-position-3 wins over [css-logical-1]
+  isolation: compositing-1 wins over [compositing-2]
+  justify-content: css-align-3 wins over [css-flexbox-1 css-flexbox-2]
+  left: css-position-3 wins over [css2]
+  letter-spacing: css-text-4 wins over [css-text-3 css2]
+  line-break: css-text-4 wins over [css-text-3]
+  line-height: css-inline-3 wins over [css2]
+  list-style: css-lists-3 wins over [css2]
+  list-style-image: css-lists-3 wins over [css2]
+  list-style-position: css-lists-3 wins over [css2]
+  list-style-type: css-lists-3 wins over [css2]
+  margin: css-box-3 wins over [css-box-4 css2]
+  margin-bottom: css-box-3 wins over [css-box-4 css2]
+  margin-left: css-box-3 wins over [css-box-4 css2]
+  margin-right: css-box-3 wins over [css-box-4 css2]
+  margin-top: css-box-3 wins over [css-box-4 css2]
+  max-block-size: css-sizing-3 wins over [css-logical-1]
+  max-height: css-sizing-3 wins over [css2]
+  max-inline-size: css-sizing-3 wins over [css-logical-1]
+  max-width: css-sizing-3 wins over [css2]
+  min-block-size: css-sizing-3 wins over [css-logical-1]
+  min-height: css-sizing-3 wins over [css2]
+  min-inline-size: css-sizing-3 wins over [css-logical-1]
+  min-width: css-sizing-3 wins over [css2]
+  mix-blend-mode: compositing-1 wins over [compositing-2]
+  object-fit: css-images-3 wins over [css-images-4]
+  order: css-display-4 wins over [css-display-3]
+  orphans: css-break-3 wins over [css-break-4 css2]
+  outline: css-ui-4 wins over [css-ui-3 css2]
+  outline-color: css-ui-4 wins over [css-ui-3 css2]
+  outline-offset: css-ui-4 wins over [css-ui-3]
+  outline-style: css-ui-4 wins over [css-ui-3 css2]
+  outline-width: css-ui-4 wins over [css-ui-3 css2]
+  overflow: css-overflow-3 wins over [css2]
+  overflow-clip-margin: css-overflow-4 wins over [css-overflow-3]
+  overflow-wrap: css-text-4 wins over [css-text-3]
+  overscroll-behavior: css-overscroll-2 wins over [css-overscroll-1]
+  overscroll-behavior-block: css-overscroll-2 wins over [css-overscroll-1]
+  overscroll-behavior-inline: css-overscroll-2 wins over [css-overscroll-1]
+  overscroll-behavior-x: css-overscroll-2 wins over [css-overscroll-1]
+  overscroll-behavior-y: css-overscroll-2 wins over [css-overscroll-1]
+  padding: css-box-3 wins over [css-box-4 css2]
+  padding-bottom: css-box-3 wins over [css-box-4 css2]
+  padding-left: css-box-3 wins over [css-box-4 css2]
+  padding-right: css-box-3 wins over [css-box-4 css2]
+  padding-top: css-box-3 wins over [css-box-4 css2]
+  place-items: css-align-3 wins over [css-spatial-1]
+  place-self: css-align-3 wins over [css-spatial-1]
+  position: css-position-3 wins over [css2]
+  quotes: css-content-3 wins over [css2]
+  resize: css-ui-4 wins over [css-ui-3]
+  right: css-position-3 wins over [css2]
+  shape-inside: css-shapes-2 wins over [css-round-display-1]
+  string-set: css-content-3 wins over [css-gcpm-3]
+  tab-size: css-text-4 wins over [css-text-3]
+  table-layout: css2 wins over [css-tables-3]
+  text-align: css-text-4 wins over [css-text-3 css2]
+  text-align-all: css-text-4 wins over [css-text-3]
+  text-align-last: css-text-4 wins over [css-text-3]
+  text-combine-upright: css-writing-modes-4 wins over [css-writing-modes-3]
+  text-decoration: css-text-decor-4 wins over [css-text-decor-3 css2]
+  text-decoration-color: css-text-decor-3 wins over [css-text-decor-4]
+  text-decoration-line: css-text-decor-4 wins over [css-text-decor-3]
+  text-decoration-style: css-text-decor-3 wins over [css-text-decor-4]
+  text-emphasis: css-text-decor-3 wins over [css-text-decor-4]
+  text-emphasis-color: css-text-decor-3 wins over [css-text-decor-4]
+  text-emphasis-position: css-text-decor-4 wins over [css-text-decor-3]
+  text-emphasis-style: css-text-decor-3 wins over [css-text-decor-4]
+  text-indent: css-text-4 wins over [css-text-3 css2]
+  text-justify: css-text-4 wins over [css-text-3]
+  text-orientation: css-writing-modes-4 wins over [css-writing-modes-3]
+  text-overflow: css-overflow-4 wins over [css-overflow-3 css-ui-3]
+  text-shadow: css-text-decor-3 wins over [css-text-decor-4]
+  text-transform: css-text-4 wins over [css-text-3 css2]
+  text-underline-position: css-text-decor-4 wins over [css-text-decor-3]
+  top: css-position-3 wins over [css2]
+  unicode-bidi: css-writing-modes-4 wins over [css-writing-modes-3 css2]
+  vertical-align: css-inline-3 wins over [css2]
+  view-transition-name: css-view-transitions-2 wins over [css-view-transitions-1]
+  visibility: css-display-4 wins over [css-display-3 css2]
+  white-space: css-text-4 wins over [css-text-3 css2]
+  widows: css-break-3 wins over [css-break-4 css2]
+  width: css-sizing-3 wins over [css2]
+  word-break: css-text-4 wins over [css-text-3]
+  word-spacing: css-text-4 wins over [css-text-3 css2]
+  writing-mode: css-writing-modes-4 wins over [css-writing-modes-3]
+
+== Partial propdefs merged into the grammar (37)
+  align-self += css-anchor-position-1: anchor-center
+  block-size += css-anchor-position-1: <anchor-size()>
+  bottom += css-anchor-position-1: <anchor()>
+  bottom += css-anchor-position-1: <anchor-size()>
+  caption-side += css-logical-1: inline-start | inline-end
+  clear += css-logical-1: inline-start | inline-end
+  column-width += css-sizing-4: auto | <box-size>
+  continue += css-overflow-5: overflow | paginate | fragments
+  display += css-flexbox-1: flex | inline-flex
+  display += css-grid-1: grid | inline-grid
+  display += css-grid-3: grid-lanes | inline-grid-lanes
+  display += css-ruby-1: ruby | ruby-base | ruby-text | ruby-base-container | ruby-text-container
+  float += css-logical-1: inline-start | inline-end
+  height += css-anchor-position-1: <anchor-size()>
+  inline-size += css-anchor-position-1: <anchor-size()>
+  justify-self += css-anchor-position-1: anchor-center
+  left += css-anchor-position-1: <anchor()>
+  left += css-anchor-position-1: <anchor-size()>
+  margin-bottom += css-anchor-position-1: <anchor-size()>
+  margin-left += css-anchor-position-1: <anchor-size()>
+  margin-right += css-anchor-position-1: <anchor-size()>
+  margin-top += css-anchor-position-1: <anchor-size()>
+  max-block-size += css-anchor-position-1: <anchor-size()>
+  max-height += css-anchor-position-1: <anchor-size()>
+  max-inline-size += css-anchor-position-1: <anchor-size()>
+  max-width += css-anchor-position-1: <anchor-size()>
+  min-block-size += css-anchor-position-1: <anchor-size()>
+  min-height += css-anchor-position-1: <anchor-size()>
+  min-inline-size += css-anchor-position-1: <anchor-size()>
+  min-width += css-anchor-position-1: <anchor-size()>
+  right += css-anchor-position-1: <anchor()>
+  right += css-anchor-position-1: <anchor-size()>
+  scrollbar-gutter += css-overflow-4: auto | [ [ stable | always ] && both-edges? ] || match-parent
+  text-align += css-logical-1: start | end
+  top += css-anchor-position-1: <anchor()>
+  top += css-anchor-position-1: <anchor-size()>
+  width += css-anchor-position-1: <anchor-size()>
+
