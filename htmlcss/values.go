@@ -319,20 +319,71 @@ const initialRemPx = 16
 
 var reRemUnit = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)rem\b`)
 
-// resolveRemUnits rewrites rem lengths in a declared value to px. Strings
-// and url() are left alone.
+// resolveRemUnits rewrites rem lengths in a declared value to px. Quoted
+// strings and url() are left alone — only those, not the whole value, so
+// `font: 1rem "Inter"` still resolves its size (css-values-4 §6.1.1: rem
+// is the root element's font-size wherever it appears).
 func resolveRemUnits(v string, rem float32) string {
-	if strings.ContainsAny(v, `"'`) || strings.Contains(v, "url(") || !reRemUnit.MatchString(v) {
+	if !reRemUnit.MatchString(v) {
 		return v
 	}
-	return reRemUnit.ReplaceAllStringFunc(v, func(m string) string {
-		sub := reRemUnit.FindStringSubmatch(m)
-		n, err := strconv.ParseFloat(sub[2], 32)
-		if err != nil {
-			return m
-		}
-		return sub[1] + strconv.FormatFloat(float64(float32(n)*rem), 'f', -1, 32) + "px"
+	return mapOutsideStrings(v, func(seg string) string {
+		return reRemUnit.ReplaceAllStringFunc(seg, func(m string) string {
+			sub := reRemUnit.FindStringSubmatch(m)
+			n, err := strconv.ParseFloat(sub[2], 32)
+			if err != nil {
+				return m
+			}
+			return sub[1] + strconv.FormatFloat(float64(float32(n)*rem), 'f', -1, 32) + "px"
+		})
 	})
+}
+
+// mapOutsideStrings applies fn to the parts of a declared value outside
+// quoted strings and url(...) (css-syntax-3 §4: each is one token, never a
+// dimension), keeping those verbatim.
+func mapOutsideStrings(v string, fn func(string) string) string {
+	if !strings.ContainsAny(v, `"'`) && !strings.Contains(strings.ToLower(v), "url(") {
+		return fn(v)
+	}
+	var b strings.Builder
+	start := 0
+	for i := 0; i < len(v); {
+		c := v[i]
+		end := -1
+		switch {
+		case c == '"' || c == '\'':
+			end = skipToByte(v, i+1, c)
+		case (c == 'u' || c == 'U') && i+4 <= len(v) && strings.EqualFold(v[i:i+4], "url(") &&
+			(i == 0 || !isIdentByte(v[i-1])):
+			end = skipToByte(v, i+4, ')')
+		}
+		if end < 0 {
+			i++
+			continue
+		}
+		if i > start {
+			b.WriteString(fn(v[start:i]))
+		}
+		b.WriteString(v[i:end])
+		start, i = end, end
+	}
+	if start < len(v) {
+		b.WriteString(fn(v[start:]))
+	}
+	return b.String()
+}
+
+// skipToByte returns the index just past the first unescaped c at or after
+// i (len(v) when there is none).
+func skipToByte(v string, i int, c byte) int {
+	for i < len(v) && v[i] != c {
+		if v[i] == '\\' {
+			i++
+		}
+		i++
+	}
+	return min(i+1, len(v))
 }
 
 // parseLength converts a CSS length to logical pixels. em is relative to
@@ -364,26 +415,57 @@ func parseLength(s string, fontSize, pctRef float32) (float32, bool) {
 		if v, ok := parseFloat(strings.TrimSuffix(s, "rem")); ok {
 			return v * initialRemPx, true
 		}
+		return 0, false
 	case strings.HasSuffix(s, "em"):
 		if v, ok := parseFloat(strings.TrimSuffix(s, "em")); ok {
-			if fontSize <= 0 {
-				fontSize = 16
+			// font-size: 0 is a real size (css-fonts-4 §2.5), so 1em of it
+			// is 0. Only a caller with no font at all (negative) gets 16.
+			if fontSize < 0 {
+				fontSize = initialRemPx
 			}
 			return v * fontSize, true
 		}
-	case strings.HasSuffix(s, "pt"):
-		if v, ok := parseFloat(strings.TrimSuffix(s, "pt")); ok {
-			return v * 96 / 72, true
-		}
+		return 0, false
 	case strings.HasSuffix(s, "%"):
 		if v, ok := parseFloat(strings.TrimSuffix(s, "%")); ok {
 			return v / 100 * pctRef, true
 		}
-	default:
-		// Unitless number → treat as px.
-		return parseFloat(s)
+		return 0, false
+	}
+	for _, u := range cssPxPerUnit {
+		if strings.HasSuffix(s, u.unit) {
+			if v, ok := parseFloat(strings.TrimSuffix(s, u.unit)); ok {
+				return v * u.px, true
+			}
+			return 0, false
+		}
+	}
+	// A bare number is a <length> only when it is zero (css-values-4 §6:
+	// "for zero lengths the unit identifier is optional"); the unitless
+	// quirky length is quirks-mode only (§deprecated-quirky-length).
+	if v, ok := parseFloat(s); ok && v == 0 {
+		return 0, true
 	}
 	return 0, false
+}
+
+// cssPxPerUnit is the px size of the absolute length units (css-values-4
+// §6.2.1: 1in = 2.54cm = 96px, 1pt = 1/72in, 1pc = 12pt, 1Q = 1/4mm).
+var cssPxPerUnit = [...]struct {
+	unit string
+	px   float32
+}{
+	{"cm", 96 / 2.54}, {"mm", 96 / 25.4}, {"q", 96 / 101.6},
+	{"in", 96}, {"pt", 96.0 / 72}, {"pc", 16},
+}
+
+// parseLengthOrNumber is parseLength that also takes a bare number: a
+// calc() operand (`calc(2 * 8px)`), whose type checking is not modeled.
+func parseLengthOrNumber(s string, fontSize, pctRef float32) (float32, bool) {
+	if v, ok := parseLength(s, fontSize, pctRef); ok {
+		return v, true
+	}
+	return parseFloat(s)
 }
 
 // parseRound resolves CSS Values 4 round() with the optional rounding strategy.
@@ -532,14 +614,10 @@ func parseMinMaxClamp(s string, fontSize, pctRef float32) (float32, bool) {
 		if len(vals) != 3 {
 			return 0, false
 		}
+		// css-values-4 §10.3: clamp(MIN, VAL, MAX) is max(MIN, min(VAL,
+		// MAX)), so MIN wins when it exceeds MAX.
 		lo, val, hi := vals[0], vals[1], vals[2]
-		if val < lo {
-			val = lo
-		}
-		if val > hi {
-			val = hi
-		}
-		return val, true
+		return max(lo, min(val, hi)), true
 	}
 	return 0, false
 }
@@ -740,7 +818,7 @@ done:
 	if p.numbersOnly {
 		return parseFloat(tok)
 	}
-	return parseLength(tok, p.fontSize, p.pctRef)
+	return parseLengthOrNumber(tok, p.fontSize, p.pctRef)
 }
 
 // parseCSSURL extracts the target of a CSS `url(...)` value, stripping optional

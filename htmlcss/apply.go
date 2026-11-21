@@ -956,7 +956,7 @@ func applyTextStyle(lbl *widgets.Label, text string, cs *ComputedStyle, o textLa
 	if cs.LineHeight > 0 {
 		p.LineHeightScale = cs.LineHeight
 	}
-	p.FirstIndent = cs.TextIndent
+	p.FirstIndent, p.FirstIndentPct = cs.TextIndent, cs.TextIndentPct
 	if p == lbl.Paragraph {
 		return
 	}
@@ -964,7 +964,7 @@ func applyTextStyle(lbl *widgets.Label, text string, cs *ComputedStyle, o textLa
 	layoutChanged := p.Wrap != lbl.Paragraph.Wrap || p.BreakLongWords != lbl.Paragraph.BreakLongWords ||
 		p.Align != lbl.Paragraph.Align || p.Ellipsis != lbl.Paragraph.Ellipsis ||
 		p.MaxLines != lbl.Paragraph.MaxLines || p.LineHeightScale != lbl.Paragraph.LineHeightScale ||
-		p.FirstIndent != lbl.Paragraph.FirstIndent || p.Direction != lbl.Paragraph.Direction ||
+		p.FirstIndent != lbl.Paragraph.FirstIndent || p.FirstIndentPct != lbl.Paragraph.FirstIndentPct || p.Direction != lbl.Paragraph.Direction ||
 		p.CSSBaseline != lbl.Paragraph.CSSBaseline
 	lbl.Paragraph = p
 	if layoutChanged {
@@ -976,10 +976,20 @@ func applyTextStyle(lbl *widgets.Label, text string, cs *ComputedStyle, o textLa
 
 // --- helpers ---
 
+// zeroFontSize stands for a computed font-size of 0. The text layer reads
+// a zero size as "unspecified" (its 14px default), but `font-size: 0` is a
+// real size (css-fonts-4 §2.5) — the usual way to collapse the whitespace
+// between inline-blocks — so it shapes at a size far below a device pixel.
+const zeroFontSize = 1.0 / 1024
+
 func fontFrom(cs *ComputedStyle) qui.Font {
+	size := cs.FontSize
+	if size <= 0 {
+		size = zeroFontSize
+	}
 	return qui.Font{
 		Family:        cs.FontFamily,
-		Size:          cs.FontSize,
+		Size:          size,
 		Weight:        cs.FontWeight,
 		Italic:        cs.Italic,
 		LetterSpacing: cs.LetterSpacing,

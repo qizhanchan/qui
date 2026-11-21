@@ -20,7 +20,11 @@ type ComputedStyle struct {
 	HyphensAuto bool
 	Language    string
 	Display     string // block | inline | inline-block | flex | none
-	Hidden      bool   // visibility: hidden / collapse (paints nothing, keeps box)
+	Hidden      bool   // visibility: hidden / collapse declared on THIS element (paint skips the subtree)
+	// Visibility is the computed visibility, which inherits (css-display-3
+	// §4.1): "" (visible), "hidden" or "collapse". A descendant of a hidden
+	// box computes hidden too unless it declares visible.
+	Visibility string
 
 	// Text / font (inheritable).
 	Color qui.Color
@@ -85,6 +89,9 @@ type ComputedStyle struct {
 	WordSpacing   float32
 	// TextIndent (px) indents the first line of a block's text (inherited).
 	TextIndent float32
+	// TextIndentPct is a percentage text-indent as a fraction of the
+	// containing block's width, resolved at layout (added to TextIndent).
+	TextIndentPct float32
 	// LigatureFeatures (font-variant-ligatures) and FeatureSettings
 	// (font-feature-settings) are OpenType feature switches in qui.Font
 	// form ("-calt", "ss01=2"), both inherited; the shaper applies them in
@@ -1010,17 +1017,18 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	customProps, customPropsID := buildCustomPropTable(parent, m)
 	m = resolveMapVars(m, customProps)
 	m = resolveContainerUnits(n, m)
-	// rem is the root element's font size. font-size itself resolves now
-	// (the root's own uses the initial 16px); everything else once this
-	// element's root font size is known, below.
-	if v, ok := m["font-size"]; ok && strings.Contains(v, "rem") {
-		m["font-size"] = resolveRemUnits(v, rootFS)
-	}
 	inheritRegisteredProps(m, parent)
 	colorInherited := m["color"] == "inherit" || m["color"] == "unset"
 	lineHeightInherited := m["line-height"] == "inherit" || m["line-height"] == "unset" || m["font"] == "inherit"
 	resolveCSSWideKeywords(m, parent)
 	expandShorthands(m)
+	// rem is the root element's font size. font-size itself — declared, or
+	// expanded from the `font` shorthand just above — resolves now (the
+	// root's own uses the initial 16px); everything else once this
+	// element's root font size is known, below.
+	if v, ok := m["font-size"]; ok && strings.Contains(v, "rem") {
+		m["font-size"] = resolveRemUnits(v, rootFS)
+	}
 	cs := &ComputedStyle{raw: m, customProps: customProps, customPropsID: customPropsID, Direction: "ltr"}
 	if parent != nil && parent.Direction != "" {
 		cs.Direction = parent.Direction
@@ -1049,7 +1057,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		cs.CenterBlocks = parent.CenterBlocks
 		cs.LetterSpacing = parent.LetterSpacing
 		cs.WordSpacing = parent.WordSpacing
-		cs.TextIndent = parent.TextIndent
+		cs.TextIndent, cs.TextIndentPct = parent.TextIndent, parent.TextIndentPct
 		cs.TextTransform = parent.TextTransform
 		cs.LigatureFeatures = parent.LigatureFeatures
 		cs.FeatureSettings = parent.FeatureSettings
@@ -1173,10 +1181,18 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		}
 	}
 	// visibility: hidden / collapse hide paint while keeping layout space.
+	// The computed value inherits (css-display-3 §4.1, "Inherited: yes");
+	// Hidden marks the element that declared it, whose subtree paint skips.
+	if parent != nil {
+		cs.Visibility = parent.Visibility
+	}
 	if v, ok := m["visibility"]; ok {
-		switch strings.ToLower(strings.TrimSpace(v)) {
+		switch kw := strings.ToLower(strings.TrimSpace(v)); kw {
 		case "hidden", "collapse":
 			cs.Hidden = true
+			cs.Visibility = kw
+		case "visible":
+			cs.Visibility = ""
 		}
 	}
 
@@ -1259,7 +1275,9 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		cs.FontWeight = parseFontWeight(v, cs.FontWeight)
 	}
 	if v, ok := m["font-style"]; ok {
-		cs.Italic = strings.Contains(strings.ToLower(v), "italic")
+		if it, ok := parseFontStyle(v); ok {
+			cs.Italic = it
+		}
 	}
 	if v, ok := m["font-family"]; ok {
 		cs.FontFamily = firstFontFamily(v, aliases...)
@@ -1275,7 +1293,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 			continue
 		}
 		if unitFont == nil {
-			f := qui.Font{Family: cs.FontFamily, Size: fs, Weight: cs.FontWeight, Italic: cs.Italic}
+			f := qui.Font{Family: cs.FontFamily, Size: max(fs, zeroFontSize), Weight: cs.FontWeight, Italic: cs.Italic}
 			unitFont = &f
 		}
 		m[k] = resolveFontUnits(v, *unitFont)
@@ -1341,8 +1359,10 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		}
 	}
 	if v, ok := m["text-indent"]; ok {
-		if px, ok := parseLength(v, fs, fs); ok {
-			cs.TextIndent = px
+		// A percentage refers to the containing block's width (css-text-3
+		// §8.1), known only at layout: keep it as a fraction.
+		if px, frac, _, ok := parseLengthPct(v, fs); ok {
+			cs.TextIndent, cs.TextIndentPct = px, frac
 		}
 	}
 	if v, ok := decorationValue(m); ok {
@@ -2360,7 +2380,16 @@ func parseBoxRelative(m map[string]string, prop string, fs, ref float32) qui.Ins
 		fields := fieldsTopLevel(v)
 		vals := make([]float32, 0, 4)
 		for _, f := range fields {
-			px, _ := parseLength(f, fs, ref)
+			px, ok := parseLength(f, fs, ref)
+			if !ok && prop == "margin" && strings.EqualFold(f, "auto") {
+				ok = true // auto resolves in layout (marginAutoFlags)
+			}
+			if !ok || prop == "padding" && px < 0 {
+				// One bad component invalidates the whole shorthand
+				// (css-cascade-5 §2.2), not just that side.
+				vals = nil
+				break
+			}
 			vals = append(vals, px)
 		}
 		switch len(vals) {
@@ -2462,14 +2491,80 @@ func normalizeAppRegion(v string) string {
 	return ""
 }
 
+// parseFontStyle reads font-style (css-fonts-4 §2.4): normal | italic |
+// left | right | oblique <angle [-90deg,90deg]>?. qui has one slanted face
+// (italic, synthesized when missing), so any oblique slant but 0deg maps
+// to it — `oblique 0deg` is normal. ok is false for an invalid value.
+func parseFontStyle(v string) (italic, ok bool) {
+	f := strings.Fields(strings.ToLower(v))
+	if len(f) == 0 {
+		return false, false
+	}
+	switch f[0] {
+	case "normal", "italic", "left", "right":
+		if len(f) != 1 {
+			return false, false
+		}
+		return f[0] != "normal", true
+	case "oblique":
+		switch len(f) {
+		case 1:
+			return true, true
+		case 2:
+			a, ok := parseAngleDeg(f[1])
+			if !ok || a < -90 || a > 90 {
+				return false, false
+			}
+			return a != 0, true
+		}
+	}
+	return false, false
+}
+
+// parseAngleDeg parses an <angle> to degrees (css-values-4 §7.1).
+func parseAngleDeg(s string) (float32, bool) {
+	for _, u := range [...]struct {
+		unit string
+		deg  float32
+	}{{"deg", 1}, {"grad", 0.9}, {"rad", 180 / math.Pi}, {"turn", 360}} {
+		if n, ok := strings.CutSuffix(s, u.unit); ok {
+			if v, ok := parseFloat(n); ok {
+				return v * u.deg, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// parseFontWeight resolves font-weight; cur is the inherited weight, which
+// bolder / lighter are relative to (css-fonts-4 §2.2.1, the bolder/lighter
+// table).
 func parseFontWeight(v string, cur qui.FontWeight) qui.FontWeight {
 	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "bold", "bolder":
+	case "bold":
 		return qui.FontWeightBold
 	case "normal":
 		return qui.FontWeightNormal
+	case "bolder":
+		switch {
+		case cur < 350:
+			return 400
+		case cur < 550:
+			return 700
+		case cur < 900:
+			return 900
+		}
+		return cur
 	case "lighter":
-		return qui.FontWeightLight
+		switch {
+		case cur < 100:
+			return cur
+		case cur < 550:
+			return 100
+		case cur < 750:
+			return 400
+		}
+		return 700
 	}
 	if n, ok := parseFloat(v); ok {
 		return qui.FontWeight(int(n))

@@ -193,8 +193,8 @@ func cssValue(cs *ComputedStyle, prop string) (string, bool) {
 		}
 		return cs.Display, true
 	case "visibility":
-		if cs.Hidden {
-			return "hidden", true
+		if cs.Visibility != "" {
+			return cs.Visibility, true
 		}
 		return "visible", true
 	case "position":

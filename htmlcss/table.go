@@ -667,7 +667,8 @@ func spanAttrNode(n *Node, name string) int {
 // colWidthOfNode resolves a column's width from its `width` attribute or inline
 // style. Percentages resolve against the table's declared width.
 func colWidthOfNode(n *Node, tableCS *ComputedStyle) (float32, bool) {
-	if w := strings.TrimSpace(n.AttrOr("width", "")); w != "" {
+	// The attribute is an HTML dimension (a bare number is px), not CSS.
+	if w := htmlLength(n.AttrOr("width", ""), true); w != "" {
 		if px, ok := resolveColLen(w, tableCS); ok {
 			return px, true
 		}

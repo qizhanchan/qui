@@ -221,9 +221,19 @@ func parseBoxShadows(v string, fs float32) []qui.ShadowStyle {
 	return out
 }
 
-// parseOpacity parses an `opacity` value clamped to [0,1].
+// parseOpacity parses an `opacity` value clamped to [0,1]: a number, a
+// percentage, or a calc() of numbers (css-color-4 §11.2, <opacity-value> =
+// <number> | <percentage>; out-of-range values clamp at computed time).
 func parseOpacity(v string) (float32, bool) {
-	f, ok := parseFloat(strings.TrimSpace(v))
+	v = strings.TrimSpace(v)
+	if p, ok := strings.CutSuffix(v, "%"); ok && !strings.Contains(p, "(") {
+		f, ok := parseFloat(p)
+		if !ok {
+			return 0, false
+		}
+		return clamp01(f / 100), true
+	}
+	f, ok := parseNumber(strings.ToLower(v))
 	if !ok {
 		return 0, false
 	}
