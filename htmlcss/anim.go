@@ -45,7 +45,7 @@ func parseKeyframes(block string, vp viewportSize) []keyframe {
 		p.pos++ // '{'
 		body := p.readBalancedBlock()
 		decls := map[string]string{}
-		for _, d := range parseDeclarationsIn(body, vp) {
+		for _, d := range parsePropertyDeclarationsIn(body, vp) {
 			decls[strings.ToLower(d.Property)] = d.Value
 		}
 		for _, s := range strings.Split(sel, ",") {

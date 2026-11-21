@@ -910,7 +910,7 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 
 	// Tier 2: inline style attribute (highest).
 	if inline, ok := n.Attr("style"); ok {
-		for _, d := range parseDeclarationsIn(inline, nodeViewport(n)) {
+		for _, d := range parsePropertyDeclarationsIn(inline, nodeViewport(n)) {
 			decls = append(decls, matchedDecl{decl: d, tier: 2, context: shadowDepth(shadowScope(n))})
 		}
 	}

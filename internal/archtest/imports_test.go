@@ -42,7 +42,7 @@ var allowed = map[string][]string{
 	"widgets":        {""},
 	"reactive":       {""},
 	"reactive/html":  {"", "reactive", "htmlcss", "widgets"},
-	"htmlcss":        {"", "svg", "widgets"},
+	"htmlcss":        {"", "svg", "widgets", "htmlcss/internal/..."},
 	"scene3d":        {"", "widgets", "gpu"},
 	"icons":          {"svg"},
 	"i18n":           {""},

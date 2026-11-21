@@ -551,7 +551,7 @@ func (c *cssParseCtx) styleRule(selText, body string, sheet *Stylesheet, layer i
 	rule := Rule{
 		Containers:   append([]string(nil), c.containers...),
 		Selectors:    parseSelectorList(selText),
-		Declarations: parseDeclarationsIn(decls, c.vp()),
+		Declarations: parsePropertyDeclarationsIn(decls, c.vp()),
 		Layer:        layer,
 	}
 	if len(rule.Selectors) > 0 && len(rule.Declarations) > 0 {
@@ -1499,6 +1499,36 @@ func parseDeclarations(body string) []Declaration {
 }
 
 func parseDeclarationsIn(body string, vp viewportSize) []Declaration {
+	out := rawDeclarations(body)
+	for i := range out {
+		out[i].Value = finishDeclValue(out[i].Value, vp)
+	}
+	return out
+}
+
+// parsePropertyDeclarationsIn parses the declarations of a style rule, a
+// style attribute or a keyframe: unlike descriptor blocks (@font-face,
+// @property), each is a property declaration, and one Chrome would reject
+// is dropped at parse time so it never reaches the cascade (css-syntax-3
+// §5.4.6 "consume a list of declarations" with the property grammar check
+// of css-cascade-5 §… / RFC 0006 §4 rule 2). An earlier valid declaration
+// of the same property then still applies.
+func parsePropertyDeclarationsIn(body string, vp viewportSize) []Declaration {
+	raw := rawDeclarations(body)
+	out := raw[:0]
+	for _, d := range raw {
+		if !validDeclaration(d.Property, d.Value) {
+			continue
+		}
+		d.Value = finishDeclValue(d.Value, vp)
+		out = append(out, d)
+	}
+	return out
+}
+
+// rawDeclarations splits a declaration block into declarations, values
+// as written (trimmed, !important removed).
+func rawDeclarations(body string) []Declaration {
 	var out []Declaration
 	for _, chunk := range splitDeclChunks(body) {
 		chunk = strings.TrimSpace(chunk)
@@ -1526,14 +1556,20 @@ func parseDeclarationsIn(body string, vp viewportSize) []Declaration {
 			}
 		}
 		if prop != "" && (val != "" || strings.HasPrefix(prop, "--")) {
-			val = resolveViewportUnits(val, vp)
-			if strings.Contains(val, "light-dark(") || strings.Contains(val, "LIGHT-DARK(") {
-				val = resolveLightDark(val)
-			}
 			out = append(out, Declaration{Property: prop, Value: val, Important: important})
 		}
 	}
 	return out
+}
+
+// finishDeclValue applies the parse-time value rewrites the engine still
+// performs on declaration text (viewport units, light-dark()).
+func finishDeclValue(val string, vp viewportSize) string {
+	val = resolveViewportUnits(val, vp)
+	if strings.Contains(val, "light-dark(") || strings.Contains(val, "LIGHT-DARK(") {
+		val = resolveLightDark(val)
+	}
+	return val
 }
 
 // splitDeclChunks splits a declaration body on ';' that are NOT inside
