@@ -553,6 +553,9 @@ func pseudoDeclsState(n *Node, sheet *Stylesheet, which string, st selectorState
 	// Fold like mergedDecls: a later shorthand evicts earlier longhands.
 	merged := map[string]string{}
 	for _, m := range decls {
+		if std, ok := legacyNameAliases[m.decl.Property]; ok {
+			m.decl.Property = std
+		}
 		for _, lh := range shorthandLonghands[m.decl.Property] {
 			delete(merged, lh)
 		}
@@ -917,6 +920,12 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 	}
 	merged := map[string]string{}
 	for _, m := range decls {
+		// A legacy alias is the same property under another name
+		// (css-cascade-5 §2.1 legacy name aliases): fold it under the
+		// standard name so the later declaration wins whichever it uses.
+		if std, ok := legacyNameAliases[m.decl.Property]; ok {
+			m.decl.Property = std
+		}
 		for _, lh := range shorthandLonghands[m.decl.Property] {
 			delete(merged, lh)
 		}
@@ -967,14 +976,22 @@ var declBufPool = sync.Pool{New: func() any {
 func cascadeKey(m matchedDecl) int {
 	tier := m.tier
 	if m.decl.Important {
-		tier += 10 // important beats any normal tier
+		// css-cascade-5 §6.2: important declarations beat every normal one,
+		// and among them the origins reverse — UA !important beats author
+		// !important. Inline style stays above author rules (element-
+		// attached declarations win for both importances, §6.1).
+		tier = 10 + [...]int{3, 1, 2}[m.tier]
 	}
-	// Cascade layers (CSS Cascade 5): unlayered author rules beat every
-	// layer, a later layer an earlier one — before specificity. (For
-	// !important the order flips; that refinement is not modeled.)
+	// Cascade layers (css-cascade-5 §6.4): for normal declarations
+	// unlayered author rules beat every layer and a later layer an earlier
+	// one — before specificity. For !important the order reverses: an
+	// earlier layer beats a later one, and every layer beats unlayered.
 	layer := 1023
 	if m.layer > 0 && m.layer < 1023 {
 		layer = m.layer
+	}
+	if m.decl.Important {
+		layer = 1023 - layer
 	}
 	spec := min(m.a, 99)*10000 + min(m.b, 99)*100 + min(m.c, 99)
 	return tier*10_000_000_000 + layer*1_000_000 + spec // order handled by stable sort

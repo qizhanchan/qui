@@ -402,40 +402,41 @@ func parseGridTrack(tok string, fs float32) (qui.GridTrack, bool) {
 	return qui.GridTrack{}, false
 }
 
-// gridGaps resolves row/column gaps from gap / grid-gap / row-gap /
-// column-gap (+ grid-* aliases).
+// gridGaps resolves row/column gaps from gap / row-gap / column-gap. The
+// grid-* legacy names were folded into these by the cascade
+// (legacyNameAliases), so whichever came last already won.
 func gridGaps(cs *ComputedStyle) (row, col float32) {
 	fs := cs.FontSize
-	twoLen := func(v string) (float32, float32) {
-		f := fieldsTopLevel(v)
-		if len(f) == 0 {
-			return 0, 0
+	gapLen := func(v string) (float32, bool) {
+		if strings.EqualFold(strings.TrimSpace(v), "normal") {
+			return 0, true
 		}
-		r, _ := parseLength(f[0], fs, 0)
-		if len(f) >= 2 {
-			c, _ := parseLength(f[1], fs, 0)
-			return r, c
-		}
-		return r, r
+		px, ok := parseLength(v, fs, 0)
+		return px, ok && px >= 0
 	}
 	if v, ok := cs.raw["gap"]; ok {
-		row, col = twoLen(v)
-	}
-	if v, ok := cs.raw["grid-gap"]; ok {
-		row, col = twoLen(v)
-	}
-	for _, k := range []string{"row-gap", "grid-row-gap"} {
-		if v, ok := cs.raw[k]; ok {
-			if px, ok := parseLength(v, fs, 0); ok {
-				row = px
+		// `gap: <row> <column>?` — one bad component invalidates both
+		// (css-align-3 §8.3).
+		f := fieldsTopLevel(v)
+		if len(f) == 1 || len(f) == 2 {
+			r, ok1 := gapLen(f[0])
+			c, ok2 := r, ok1
+			if len(f) == 2 {
+				c, ok2 = gapLen(f[1])
+			}
+			if ok1 && ok2 {
+				row, col = r, c
 			}
 		}
 	}
-	for _, k := range []string{"column-gap", "grid-column-gap"} {
-		if v, ok := cs.raw[k]; ok {
-			if px, ok := parseLength(v, fs, 0); ok {
-				col = px
-			}
+	if v, ok := cs.raw["row-gap"]; ok {
+		if px, ok := gapLen(v); ok {
+			row = px
+		}
+	}
+	if v, ok := cs.raw["column-gap"]; ok {
+		if px, ok := gapLen(v); ok {
+			col = px
 		}
 	}
 	return row, col

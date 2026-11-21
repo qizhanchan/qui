@@ -107,7 +107,7 @@ func runDOMStyleFixture(t *testing.T, dir, name string, used []bool) {
 	}
 	var golden domStyleGolden
 	readJSON(t, filepath.Join(dir, name+".golden.json"), &golden)
-	res := RenderDoc(string(html), "", Options{ViewportWidth: 640})
+	res := RenderDoc(string(html), "", Options{ViewportWidth: 640, DocumentRoot: true})
 
 	ids := make([]string, 0, len(golden.Styles))
 	for id := range golden.Styles {

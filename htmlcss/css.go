@@ -325,33 +325,86 @@ func parseCSSIn(src string, vp viewportSize) *Stylesheet {
 	sheet := &Stylesheet{}
 	ctx := &cssParseCtx{viewportW: viewportW, viewportH: vp[1], layers: map[string]int{}}
 	ctx.parseBlock(stripComments(src), sheet, 0, nil)
+	ctx.rankLayers(sheet)
 	return sheet
 }
 
 // cssParseCtx carries what a stylesheet parse shares across nested
 // blocks: the viewport @media / @container evaluate against, and the
-// cascade layers in order of first appearance.
+// cascade layers.
 type cssParseCtx struct {
-	viewportW  float32
-	viewportH  float32
-	layers     map[string]int
-	anonLayer  int
-	containers []string
+	viewportW float32
+	viewportH float32
+	// layers maps a layer's full name (`a.b` for b nested in a) to its id
+	// (1-based, by first appearance); layerParent[id-1] is the id of the
+	// layer it is nested in (0 at top level). rankLayers turns ids into
+	// cascade ranks once the whole sheet is read.
+	layers      map[string]int
+	layerNames  []string
+	layerParent []int
+	anonLayer   int
+	containers  []string
 }
 
-// layerRank returns the rank of the named layer (1-based, by first
-// appearance; anonymous layers each get a fresh rank).
-func (c *cssParseCtx) layerRank(name string) int {
+// layerID returns the id of the layer named name inside the layer parent
+// (0: top level), declaring it — and, for a dotted name, each ancestor —
+// on first appearance. An anonymous layer (empty name) is a fresh one
+// each time (css-cascade-5 §6.4.1).
+func (c *cssParseCtx) layerID(name string, parent int) int {
 	if name == "" {
 		c.anonLayer++
 		name = "\x00anon" + strconv.Itoa(c.anonLayer)
 	}
-	if r, ok := c.layers[name]; ok {
-		return r
+	id := parent
+	for _, part := range strings.Split(name, ".") {
+		part = strings.TrimSpace(part)
+		full := part
+		if id > 0 {
+			full = c.layerNames[id-1] + "." + part
+		}
+		if r, ok := c.layers[full]; ok {
+			id = r
+			continue
+		}
+		c.layerNames = append(c.layerNames, full)
+		c.layerParent = append(c.layerParent, id)
+		id = len(c.layerNames)
+		c.layers[full] = id
 	}
-	r := len(c.layers) + 1
-	c.layers[name] = r
-	return r
+	return id
+}
+
+// rankLayers replaces each rule's layer id with its cascade rank. Layers
+// order by first declaration among siblings, and a layer's own rules come
+// after all of its sublayers (css-cascade-5 §6.4.3, "layer order": a
+// post-order walk), so `@layer a { @layer b {…} …}` ranks a.b below a.
+func (c *cssParseCtx) rankLayers(sheet *Stylesheet) {
+	n := len(c.layerNames)
+	if n == 0 {
+		return
+	}
+	children := make([][]int, n+1) // index 0: top level
+	for i, p := range c.layerParent {
+		children[p] = append(children[p], i+1)
+	}
+	rank := make([]int, n+1)
+	next := 1
+	var walk func(id int)
+	walk = func(id int) {
+		for _, ch := range children[id] {
+			walk(ch)
+		}
+		if id > 0 {
+			rank[id] = next
+			next++
+		}
+	}
+	walk(0)
+	for i := range sheet.Rules {
+		if l := sheet.Rules[i].Layer; l > 0 && l <= n {
+			sheet.Rules[i].Layer = rank[l]
+		}
+	}
 }
 
 // parseBlock parses a list of rules (a stylesheet, or the body of a
@@ -378,7 +431,7 @@ func (c *cssParseCtx) parseBlock(src string, sheet *Stylesheet, layer int, paren
 						// `@layer a, b;` fixes the layers' order.
 						for _, n := range strings.Split(names, ",") {
 							if n = strings.TrimSpace(n); n != "" {
-								c.layerRank(n)
+								c.layerID(n, layer)
 							}
 						}
 					}
@@ -431,7 +484,7 @@ func (c *cssParseCtx) atRule(prelude, block string, sheet *Stylesheet, layer int
 		c.nestedGroup(block, sheet, layer, parents)
 		c.containers = c.containers[:len(c.containers)-1]
 	case "@layer":
-		c.nestedGroup(block, sheet, c.layerRank(strings.TrimSpace(cond)), parents)
+		c.nestedGroup(block, sheet, c.layerID(strings.TrimSpace(cond), layer), parents)
 	case "@scope", "@starting-style":
 		// Not modeled: @starting-style only matters for transitions.
 	case "@font-face":

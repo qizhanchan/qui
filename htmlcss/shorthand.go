@@ -151,6 +151,41 @@ var shorthandLonghands = func() map[string][]string {
 	return m
 }()
 
+// legacyNameAliases maps a legacy name to the property it is an alias of
+// (css-cascade-5 §2.1, css-align-3 §8.1 for the grid-*-gap names; the
+// -webkit- set follows the alias_for entries of Blink's
+// css_properties.json5). The cascade folds an alias under the standard
+// name, so `gap: 4px; grid-gap: 8px` and `grid-gap: 8px; gap: 4px` both let
+// the later one win.
+var legacyNameAliases = map[string]string{
+	"grid-gap": "gap", "grid-row-gap": "row-gap", "grid-column-gap": "column-gap",
+	"word-wrap":                     "overflow-wrap",
+	"-webkit-user-select":           "user-select",
+	"-webkit-app-region":            "app-region",
+	"-webkit-appearance":            "appearance",
+	"-webkit-clip-path":             "clip-path",
+	"-webkit-transform":             "transform",
+	"-webkit-transform-origin":      "transform-origin",
+	"-webkit-box-shadow":            "box-shadow",
+	"-webkit-filter":                "filter",
+	"-webkit-opacity":               "opacity",
+	"-webkit-box-sizing":            "box-sizing",
+	"-webkit-border-radius":         "border-radius",
+	"-webkit-flex":                  "flex",
+	"-webkit-flex-basis":            "flex-basis",
+	"-webkit-flex-direction":        "flex-direction",
+	"-webkit-flex-flow":             "flex-flow",
+	"-webkit-flex-grow":             "flex-grow",
+	"-webkit-flex-shrink":           "flex-shrink",
+	"-webkit-flex-wrap":             "flex-wrap",
+	"-webkit-order":                 "order",
+	"-webkit-justify-content":       "justify-content",
+	"-webkit-align-content":         "align-content",
+	"-webkit-align-items":           "align-items",
+	"-webkit-align-self":            "align-self",
+	"-webkit-font-feature-settings": "font-feature-settings",
+}
+
 func setIfAbsent(m map[string]string, key, val string) {
 	if val == "" {
 		return
