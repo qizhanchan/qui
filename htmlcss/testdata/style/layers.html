@@ -1,0 +1,52 @@
+<!doctype html>
+<html><head><style>
+/* Cascade layers (css-cascade-5 section 6.4). Audit 01: M6 (important
+   layer order reversed, nested layer names, a.b after a). Every case
+   wants green, rgb(0, 128, 0); red marks the losing declaration. */
+body { font-size: 16px; color: #222; }
+@layer a, b;
+/* Unlayered normal declarations beat layered ones. */
+@layer a { .unlayered-wins { color: rgb(255, 0, 0); } }
+.unlayered-wins { color: rgb(0, 128, 0); }
+/* Later layers beat earlier ones, whatever the source order. */
+@layer b { .later-wins { color: rgb(0, 128, 0); } }
+@layer a { .later-wins { color: rgb(255, 0, 0); } }
+/* !important reverses layer order: the earlier layer wins. */
+@layer a { .imp-reversed { color: rgb(0, 128, 0) !important; } }
+@layer b { .imp-reversed { color: rgb(255, 0, 0) !important; } }
+/* Layered !important beats unlayered !important. */
+@layer a { .imp-layered { color: rgb(0, 128, 0) !important; } }
+.imp-layered { color: rgb(255, 0, 0) !important; }
+/* Specificity does not cross layers. */
+@layer a { #spec-ignored { color: rgb(255, 0, 0); } }
+@layer b { .spec-ignored { color: rgb(0, 128, 0); } }
+/* Nested names are scoped: outer.inner is not the top-level inner, which
+   is declared later and so wins. */
+@layer outer { @layer inner { .nested-name { color: rgb(255, 0, 0); } } }
+@layer inner { .nested-name { color: rgb(0, 128, 0); } }
+/* Within layer c, its own rules beat its sublayer c.d. */
+@layer c { .sub-after { color: rgb(0, 128, 0); } @layer d { .sub-after { color: rgb(255, 0, 0); } } }
+/* Dotted names address the same sublayer. */
+@layer e.f { .dotted { color: rgb(255, 0, 0); } }
+@layer e { @layer f { .dotted { color: rgb(0, 128, 0); } } }
+/* An anonymous layer is a layer like any other (earlier than unlayered). */
+@layer { .anon { color: rgb(255, 0, 0); } }
+.anon { color: rgb(0, 128, 0); }
+/* Inline style !important against a layered !important. */
+@layer a { .inline-imp { color: rgb(0, 128, 0) !important; } }
+/* A non-color property, so a failure is not just one color. */
+@layer b { .padding { padding-left: 4px !important; } }
+@layer a { .padding { padding-left: 8px !important; } }
+</style></head><body>
+<div id="unlayered-wins" class="unlayered-wins">unlayered</div>
+<div id="later-wins" class="later-wins">later</div>
+<div id="imp-reversed" class="imp-reversed">important reversed</div>
+<div id="imp-layered" class="imp-layered">layered important</div>
+<div id="spec-ignored" class="spec-ignored">specificity</div>
+<div id="nested-name" class="nested-name">nested</div>
+<div id="sub-after" class="sub-after">sublayer</div>
+<div id="dotted" class="dotted">dotted</div>
+<div id="anon" class="anon">anon</div>
+<div id="inline-imp" class="inline-imp" style="color: rgb(255, 0, 0) !important">inline</div>
+<div id="padding" class="padding">padding</div>
+</body></html>

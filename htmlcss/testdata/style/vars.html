@@ -1,0 +1,57 @@
+<!doctype html>
+<html><head><style>
+/* Custom properties and var() / env() substitution (css-variables-1,
+   css-values-5, css-env-1). Audit 01: M3 (cycles rescued by a fallback),
+   M4 (var() in logical shorthands), H2 (env()), M15 (token boundaries). */
+body { font-size: 16px; color: #222; }
+:root { --pad: 6px; --pair: 1px 2px; --four: 1px 2px 3px 4px; --n: 5; --green: rgb(0, 128, 0); }
+/* M3: a self-reference makes --a guaranteed-invalid; its own fallback
+   cannot rescue it, so var(--a, ...) takes the outer fallback. */
+#cycle-self { --a: var(--a, rgb(255, 0, 0)); color: var(--a, rgb(0, 128, 0)); }
+#cycle-self-nofb { --a: var(--a, rgb(255, 0, 0)); color: rgb(255, 0, 0); color: var(--a); }
+/* M3: a two-element cycle with fallbacks is invalid regardless of order. */
+#cycle-two { --b: var(--c, rgb(255, 0, 0)); --c: var(--b, rgb(255, 0, 0)); color: var(--b, rgb(0, 128, 0)); background-color: var(--c, rgb(0, 0, 255)); }
+/* --f is outside the --d/--e cycle: --d is guaranteed-invalid, so --f
+   takes its own fallback (and is not itself invalid). */
+#cycle-ref { --d: var(--e); --e: var(--d); --f: var(--d, rgb(255, 0, 0)); color: var(--f, rgb(0, 128, 0)); }
+/* M4: var() in a logical shorthand substitutes before it is split. */
+#logical { --x: 1px 2px; margin-inline: var(--x); padding-block: var(--pair); }
+#physical { margin: var(--four); padding: var(--pad) var(--pad); }
+#logical-dir { direction: rtl; margin-inline: var(--pair); }
+/* H2: env(). safe-area-inset-* is 0 on a desktop page; unknown names take the fallback. */
+#env-known { margin-left: env(safe-area-inset-left, 7px); margin-top: env(safe-area-inset-top); }
+#env-fallback { padding-left: env(bogus-name, 9px); padding-right: env(bogus-name); }
+#env-math { margin-left: max(10px, env(safe-area-inset-left)); margin-right: calc(env(safe-area-inset-right, 0px) + 3px); }
+/* M15: var() is substituted as tokens: var(--n)px is "5" then "px",
+   which is not a length, so the declaration is invalid at computed time
+   and margin-left falls back to its initial 0. */
+#token-px { margin-left: 4px; margin-left: var(--n)px; }
+#token-calc { margin-left: calc(var(--n) * 1px); }
+/* Property names are case-sensitive. */
+#case { --Foo: 8px; --foo: 2px; padding-left: var(--Foo); padding-right: var(--foo); }
+/* An undefined variable without fallback: invalid at computed time,
+   so an inherited property inherits and a non-inherited one is initial. */
+#undef { color: rgb(255, 0, 0); color: var(--nope); margin-left: 5px; margin-left: var(--nope); }
+#undef-fb { color: var(--nope, var(--green)); }
+/* Inheritance of custom properties. */
+.parent-var { --pv: 11px; }
+#inherited { padding-left: var(--pv); }
+#initial-var { --pv: initial; padding-left: 3px; padding-left: var(--pv, 4px); }
+</style></head><body>
+<div id="cycle-self">cycle self</div>
+<div id="cycle-self-nofb">cycle self no fallback</div>
+<div id="cycle-two">cycle two</div>
+<div id="cycle-ref">cycle ref</div>
+<div id="logical">logical</div>
+<div id="physical">physical</div>
+<div id="logical-dir">logical rtl</div>
+<div id="env-known">env</div>
+<div id="env-fallback">env fallback</div>
+<div id="env-math">env math</div>
+<div id="token-px">token px</div>
+<div id="token-calc">token calc</div>
+<div id="case">case</div>
+<div id="undef">undefined</div>
+<div id="undef-fb">undefined fallback</div>
+<div class="parent-var"><div id="inherited">inherited</div><div id="initial-var">initial</div></div>
+</body></html>

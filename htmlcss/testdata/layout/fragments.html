@@ -1,0 +1,28 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: GoRegular; src: url("../../../widgets/scripts/web/go-regular.ttf"); }
+/* The wider observation surface (RFC 0006 P0, audit 03 section 6 step 0):
+   text fragment rects per line, first baselines and scroll extents, beside
+   the border boxes. Zero the body box so page coordinates start at 0. */
+body { margin: 0; padding: 0; font: 16px/20px GoRegular; }
+.case { height: 120px; border-top: 1px solid #ccc; overflow: hidden; }
+#wrap { width: 200px; }
+#pad { padding: 7px 0 0 11px; border-top: 3px solid #333; width: 300px; }
+#lh { line-height: 32px; width: 300px; }
+#big { font-size: 24px; line-height: normal; width: 400px; }
+#center { text-align: center; width: 300px; }
+#ib { display: inline-block; padding: 4px; border: 1px solid #333; }
+#mixed { width: 300px; margin: 0; }
+#scrolly { height: 60px; width: 200px; overflow: auto; }
+#scrolly > div { height: 150px; }
+#scrollx { width: 200px; height: 40px; overflow: hidden; white-space: nowrap; }
+#clipped { width: 200px; height: 40px; overflow: hidden; }
+#clipped > div { width: 260px; height: 90px; }
+</style></head><body>
+<section class="case"><div id="wrap">one two three four five six seven eight nine ten eleven</div></section>
+<section class="case"><div id="pad">padded text</div><div id="lh">line height thirty two</div></section>
+<section class="case"><div id="big">big text</div><div id="center">centered</div></section>
+<section class="case"><div id="ibline">before <span id="ib">inline block</span> after</div><p id="mixed">lead <b>bold</b> tail text that keeps going until it wraps around</p></section>
+<section class="case"><div id="scrolly"><div>tall</div></div></section>
+<section class="case"><div id="scrollx">a long unbroken line of text that overflows its box to the right</div><div id="clipped"><div></div></div></section>
+</body></html>

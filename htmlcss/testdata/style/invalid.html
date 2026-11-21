@@ -1,0 +1,86 @@
+<!doctype html>
+<html><head><style>
+/* Invalid declarations are dropped at parse time, so an earlier valid
+   declaration of the same property still applies (css-syntax-3 section
+   5.4.6, css-cascade-5 section 6.1). Audit 01: H7, H8, M2, M5; audit 05:
+   H01, H08, L02, L05, L14, M09. */
+body { font-size: 16px; color: #222; }
+/* 01:H7 */
+#color { color: rgb(255, 0, 0); color: bogus; }
+/* 01:M2 + H7: a unitless non-zero length is invalid in standards mode. */
+#width { width: 200px; width: 100; }
+#height { height: 30px; height: 40; }
+/* 01:H7 + H8: an invalid shorthand must not evict the earlier longhand. */
+#margin { margin-left: 5px; margin: bogus; }
+/* 01:M5: one bad component invalidates the whole shorthand. */
+#padding { padding: 4px; padding: 10px bogus; }
+#border { border-top-width: 3px; border-top-style: solid; border-top: 7px bogus; }
+/* 05:H01: rgb() with an unparseable component or alpha is invalid. */
+#rgb-comp { color: rgb(0, 128, 0); color: rgb(255, 0, bogus); }
+#rgb-alpha { color: rgb(0, 128, 0); color: rgb(255 0 0 / bogus); }
+#rgb-extra { color: rgb(0, 128, 0); color: rgb(255, 0, 0, 0.5, 1); }
+#bg-bogus { background-color: rgb(0, 0, 255); background-color: notacolor; }
+/* 05:H08: an unknown color function falls back to the earlier color. */
+#color-fn { color: rgb(0, 128, 0); color: color(bogus 1 0 0); }
+/* 05:L02: font-weight outside [1, 1000]. */
+#fw-range { font-weight: 700; font-weight: 1001; }
+#fw-zero { font-weight: 700; font-weight: 0; }
+#fs-neg { font-size: 20px; font-size: -5px; }
+#fstyle { font-style: italic; font-style: bogus; }
+/* 05:L05: an invalid pointer-events must not override the inherited none. */
+.no-pointer { pointer-events: none; }
+#pe { pointer-events: bogus; }
+/* 05:L14: text-decoration-line is not a substring match. */
+#tdl { text-decoration-line: overline; text-decoration-line: bogusunderline; }
+/* 05:M09: a negative blur radius invalidates text-shadow. */
+#ts-neg { text-shadow: rgb(255, 0, 0) 1px 2px 3px; text-shadow: rgb(0, 0, 255) 1px 1px -2px; }
+#ls { letter-spacing: 2px; letter-spacing: 3; }
+#lh { line-height: 24px; line-height: -1; }
+#op { opacity: 0.5; opacity: bogus; }
+#ws { white-space: nowrap; white-space: bogus; }
+#ta { text-align: center; text-align: bogus; }
+#tt { text-transform: uppercase; text-transform: bogus; }
+#ti { text-indent: 10px; text-indent: 10; }
+#mw { max-width: 100px; max-width: -10px; }
+#display { display: flex; display: bogus; }
+#position { position: relative; position: bogus; }
+#visibility { visibility: hidden; visibility: bogus; }
+#flex { flex-grow: 2; flex-grow: -1; flex-shrink: 3; flex-shrink: bogus; }
+#radius { border-top-left-radius: 6px; border-top-left-radius: -2px; }
+#boxsizing { box-sizing: border-box; box-sizing: bogus; }
+#ws-sp { word-spacing: 4px; word-spacing: bogus; }
+</style></head><body>
+<div id="color">color</div>
+<div id="width">width</div>
+<div id="height">height</div>
+<div id="margin">margin</div>
+<div id="padding">padding</div>
+<div id="border">border</div>
+<div id="rgb-comp">rgb</div>
+<div id="rgb-alpha">rgb</div>
+<div id="rgb-extra">rgb</div>
+<div id="bg-bogus">bg</div>
+<div id="color-fn">color()</div>
+<div id="fw-range">fw</div>
+<div id="fw-zero">fw</div>
+<div id="fs-neg">fs</div>
+<div id="fstyle">fstyle</div>
+<div class="no-pointer"><div id="pe">pe</div></div>
+<div id="tdl">tdl</div>
+<div id="ts-neg">ts</div>
+<div id="ls">ls</div>
+<div id="lh">lh</div>
+<div id="op">op</div>
+<div id="ws">ws</div>
+<div id="ta">ta</div>
+<div id="tt">tt</div>
+<div id="ti">ti</div>
+<div id="mw">mw</div>
+<div id="display">display</div>
+<div id="position">position</div>
+<div id="visibility">visibility</div>
+<div id="flex">flex</div>
+<div id="radius">radius</div>
+<div id="boxsizing">box-sizing</div>
+<div id="ws-sp">word spacing</div>
+</body></html>

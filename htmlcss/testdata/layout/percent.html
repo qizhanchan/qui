@@ -1,0 +1,35 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: GoRegular; src: url("../../../widgets/scripts/web/go-regular.ttf"); }
+/* Percentages against the containing block (RFC 0006 P0; audit 01:H6,
+   03:1, 03:5, 03:15). Zero the body box so page coordinates start at the
+   origin; 1rem = 16px. */
+body { margin: 0; padding: 0; font: 16px/20px GoRegular; }
+/* One case per fixed-height section, so a difference in one case does not
+   shift every box after it. The border keeps child margins inside. */
+.case { height: 250px; border-top: 1px solid #ccc; overflow: hidden; }
+.cb { width: 400px; background: #eee; }
+.cb > div { background: #aaa; }
+/* padding-bottom: 56.25% is the 16:9 box; % padding is of the CB width. */
+#ratio { padding-bottom: 56.25%; }
+#pad { padding: 5% 10%; }
+/* margin: 0 5% */
+#m5 { margin: 0 5%; height: 20px; }
+/* max-width: calc(100% - 2rem) and min(100%, 600px) */
+#mwcalc { max-width: calc(100% - 2rem); height: 20px; }
+#mwmin { max-width: min(100%, 600px); height: 20px; }
+#mwmin2 { max-width: min(50%, 600px); height: 20px; }
+/* Positioned: left: calc(50% - 100px), top: -50% (of a definite CB height). */
+.pos { position: relative; width: 400px; height: 200px; background: #eee; }
+#lcalc { position: absolute; left: calc(50% - 100px); top: 0; width: 200px; height: 20px; background: #aaa; }
+#tneg { position: absolute; top: -50%; left: 0; width: 50px; height: 150px; background: #888; }
+#rpct { position: absolute; right: 10%; bottom: 5%; width: 25%; height: 10%; background: #666; }
+/* position: relative; left: 10% (and top: 10% of a definite height). */
+#rel { position: relative; left: 10%; width: 100px; height: 20px; }
+#relt { position: relative; top: 10%; left: -5%; width: 100px; height: 20px; }
+</style></head><body>
+<section class="case"><div class="cb" id="cb1"><div id="ratio"></div><div id="pad">pad</div></div></section>
+<section class="case"><div class="cb" id="cb2"><div id="m5"></div><div id="mwcalc"></div><div id="mwmin"></div><div id="mwmin2"></div></div></section>
+<section class="case"><div class="pos" id="cb3"><div id="lcalc"></div><div id="tneg"></div><div id="rpct"></div></div></section>
+<section class="case"><div class="pos" id="cb4"><div id="rel"></div><div id="relt"></div></div></section>
+</body></html>
