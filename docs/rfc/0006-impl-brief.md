@@ -27,7 +27,7 @@ You are implementing one slice of RFC 0006 (rebuild htmlcss's CSS engine to spec
 
 - `qui` lives at `/opt/go_work/src/github.com/qizhanchan/qui`, a single Go module.
 - `q-browser` lives at `/opt/go_work/src/github.com/qizhanchan/q-browser` and uses qui through go.work or a replace directive.
-- If you were started in a git worktree, work ONLY inside that worktree. Commit on its branch.
+- If you were started in a git worktree, FIRST run `git merge --ff-only dev` (worktrees are created from `main`, which is far behind; all work is based on `dev`). Then work ONLY inside that worktree. Commit on its branch.
 - **Never push. Never switch branches in the main checkout.**
 - Commit in small, coherent commits. The message style is `htmlcss: …` or `docs: …`, a short body that names the gap IDs closed, and ends with the line:
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
