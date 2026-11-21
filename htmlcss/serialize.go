@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/qizhanchan/qui/htmlcss/internal/csscolor"
+	"github.com/qizhanchan/qui/htmlcss/internal/cssmath"
 	"github.com/qizhanchan/qui/htmlcss/internal/csssyntax"
 )
 
@@ -162,6 +163,11 @@ func (n *valueNormalizer) gradient(c *csssyntax.ComponentValue, b *strings.Build
 			}
 		}
 	}
+	if !n.specified {
+		saved := n.angleDeg
+		n.angleDeg = true
+		defer func() { n.angleDeg = saved }()
+	}
 	specText := n.gradientSpec(kind, spec)
 	b.WriteString(name)
 	b.WriteByte('(')
@@ -225,21 +231,28 @@ func (n *valueNormalizer) gradientSpec(kind string, spec []csssyntax.ComponentVa
 		var kept []csssyntax.ComponentValue
 		sizes := 0
 		for i := range shape {
-			if shape[i].Type == csssyntax.Dimension || shape[i].Type == csssyntax.Percentage || shape[i].Type == csssyntax.Number {
+			if shape[i].Type == csssyntax.Dimension || shape[i].Type == csssyntax.Percentage || shape[i].Type == csssyntax.Number ||
+				shape[i].Type == csssyntax.Function && cssmath.IsMathFunction(strings.ToLower(shape[i].Value)) {
 				sizes++
 			}
 		}
+
 		for i := range shape {
 			switch {
 			case shape[i].IsIdent("farthest-corner"):
 				continue
 			case shape[i].IsIdent("ellipse") && (sizes == 2 || len(shape) == 1 || len(shape) == 2 && shape[1-i].IsIdent("farthest-corner")):
 				continue
+			case shape[i].IsIdent("circle") && sizes == 1 && !n.specified:
+				continue // one length implies a circle
 			}
 			kept = append(kept, shape[i])
 		}
 		if len(kept) > 0 {
+			saved := n.nonNeg
+			n.nonNeg = !n.specified // radial sizes are non-negative
 			parts = append(parts, text(kept))
+			n.nonNeg = saved
 		}
 	case "conic-gradient":
 		t := strings.ToLower(text(shape))

@@ -25,7 +25,8 @@ func validDeclaration(property, value string) bool {
 	if hit {
 		return ok
 	}
-	ok = cssprops.Validate(property, cssprops.FromSyntax(csssyntax.ParseComponentValues(value))).Status != cssprops.Invalid
+	ok = cssprops.Validate(property, cssprops.FromSyntax(csssyntax.ParseComponentValues(value))).Status != cssprops.Invalid ||
+		validFontShorthand(property, value)
 	validityCache.Lock()
 	if len(validityCache.m) >= validityCacheMax {
 		validityCache.m = make(map[string]bool, validityCacheMax/4)

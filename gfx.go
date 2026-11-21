@@ -249,6 +249,20 @@ const (
 	// BlendSrcOver is the standard alpha-composite: out = src + dst*(1-src.a).
 	// The default (zero-value) mode — matches Skia and CSS canvas.
 	BlendSrcOver = gfx.BlendSrcOver
+	// The other CSS blend modes (compositing-1 §5.3).
+	BlendOverlay    = gfx.BlendOverlay
+	BlendDarken     = gfx.BlendDarken
+	BlendLighten    = gfx.BlendLighten
+	BlendColorDodge = gfx.BlendColorDodge
+	BlendColorBurn  = gfx.BlendColorBurn
+	BlendHardLight  = gfx.BlendHardLight
+	BlendSoftLight  = gfx.BlendSoftLight
+	BlendDifference = gfx.BlendDifference
+	BlendExclusion  = gfx.BlendExclusion
+	BlendHue        = gfx.BlendHue
+	BlendSaturation = gfx.BlendSaturation
+	BlendColor      = gfx.BlendColor
+	BlendLuminosity = gfx.BlendLuminosity
 
 	// no cap — stroke ends exactly at the endpoint
 	CapButt = gfx.CapButt
@@ -423,3 +437,10 @@ type (
 // NewConicLUT samples a conic gradient's stops around the circle; set it
 // as ConicGradient.LUT on a gradient that is rebuilt every paint.
 func NewConicLUT(stops []GradientStop) *ConicLUT { return gfx.NewConicLUT(stops) }
+
+// BlendModeByName maps a CSS <blend-mode> keyword to its BlendMode.
+func BlendModeByName(name string) (BlendMode, bool) { return gfx.BlendModeByName(name) }
+
+// BlendColors applies the CSS blend function of mode to an unpremultiplied
+// source color over a backdrop (compositing-1 §5.3).
+func BlendColors(mode BlendMode, s, b [3]float32) [3]float32 { return gfx.BlendColors(mode, s, b) }

@@ -32,6 +32,9 @@ type fillLayer struct {
 	repX, repY fillRepeat
 	origin     string // positioning area: border-box, padding-box, content-box
 	clip       string // painting area: border-box, padding-box, content-box, text
+	// blend is the layer's background-blend-mode: how it blends with the
+	// layers and color below it.
+	blend qui.BlendMode
 }
 
 // fillLayers is an element's background image layers, first (top) first.
@@ -44,7 +47,7 @@ type fillLayers struct {
 
 // fillListProps are the background longhands that take one value per layer.
 var fillListProps = []string{"image", "position", "position-x", "position-y", "size",
-	"repeat", "origin", "clip", "attachment"}
+	"repeat", "origin", "clip", "attachment", "blend-mode"}
 
 // parseFillLayers builds the layers from the background shorthand and
 // longhands in m (a longhand surviving with the shorthand was declared
@@ -93,6 +96,8 @@ func parseFillLayers(m map[string]string, fs float32) *fillLayers {
 		var l fillLayer
 		if g, ok := parseGradient(img); ok {
 			l.grad, any = g, true
+		} else if u, ok := imageSetURL(img, devicePixelRatio()); ok {
+			l.url, any = u, true
 		} else if u, ok := parseCSSURL(img); ok {
 			l.url, any = u, true
 		}
@@ -114,6 +119,7 @@ func parseFillLayers(m map[string]string, fs float32) *fillLayers {
 		l.repX, l.repY = parseFillRepeat(at("repeat", i, "repeat"))
 		l.origin = fillBox(at("origin", i, "padding-box"), "padding-box")
 		l.clip = fillBox(at("clip", i, "border-box"), "border-box")
+		l.blend, _ = qui.BlendModeByName(strings.ToLower(at("blend-mode", i, "normal")))
 		out.layers = append(out.layers, l)
 	}
 	out.colorClip = out.layers[len(out.layers)-1].clip
@@ -164,7 +170,7 @@ func parseFillRepeat(v string) (fillRepeat, fillRepeat) {
 func parseBackgroundLayer(layer string) map[string]string {
 	out := map[string]string{}
 	layer = strings.Join(splitTopLevel(strings.TrimSpace(layer), '/'), " / ")
-	var pos, size, repeat, boxes []string
+	var pos, size, repeat, boxes, clipOnly []string
 	afterSlash := false
 	for _, tok := range fieldsTopLevel(layer) {
 		lt := strings.ToLower(tok)
@@ -179,10 +185,13 @@ func parseBackgroundLayer(layer string) map[string]string {
 			repeat = append(repeat, lt)
 		case lt == "scroll" || lt == "fixed" || lt == "local":
 			out["attachment"] = lt
-		case lt == "border-box" || lt == "padding-box" || lt == "content-box" || lt == "text":
+		case lt == "border-box" || lt == "padding-box" || lt == "content-box":
 			boxes = append(boxes, lt)
+		case lt == "text" || lt == "border-area":
+			clipOnly = append(clipOnly, lt)
 		case isColorToken(tok):
 			// The final layer's color: painted separately.
+			out["color"] = tok
 		case afterSlash:
 			size = append(size, lt)
 		default:
@@ -192,13 +201,18 @@ func parseBackgroundLayer(layer string) map[string]string {
 	out["position"] = strings.Join(pos, " ")
 	out["size"] = strings.Join(size, " ")
 	out["repeat"] = strings.Join(repeat, " ")
-	switch len(boxes) {
-	case 1:
-		out["origin"], out["clip"] = boxes[0], boxes[0]
-		if boxes[0] == "text" {
-			out["origin"] = ""
+	switch {
+	case len(clipOnly) > 0:
+		// text / border-area set background-clip only; the origin is then
+		// the given box, else the border box (css-backgrounds-4).
+		out["clip"] = canonicalClip(strings.Join(clipOnly, " "))
+		out["origin"] = "border-box"
+		if len(boxes) == 1 {
+			out["origin"] = boxes[0]
 		}
-	case 2:
+	case len(boxes) == 1:
+		out["origin"], out["clip"] = boxes[0], boxes[0]
+	case len(boxes) == 2:
 		out["origin"], out["clip"] = boxes[0], boxes[1]
 	}
 	return out
@@ -257,20 +271,38 @@ type fillLayerPaint struct {
 	repX, repY   bool
 	clip         qui.Rect
 	radius       float32
+	blend        qui.BlendMode
 }
 
-// fillLayersShader composites the resolved layers, bottom first.
-type fillLayersShader struct{ layers []fillLayerPaint }
+// fillLayersShader composites the resolved layers, bottom first. With
+// a background-blend-mode in play, base is the background color the
+// layers blend with (compositing-1 §7).
+type fillLayersShader struct {
+	layers []fillLayerPaint
+	base   qui.Color
+}
 
 func (s fillLayersShader) ColorAt(x, y float32) qui.Color {
-	var out qui.Color
+	out := s.base
+	covered := false
 	for i := len(s.layers) - 1; i >= 0; i-- {
 		c, ok := s.layers[i].colorAt(x, y)
 		if !ok || c.A <= 0 {
 			continue
 		}
+		covered = true
+		if m := s.layers[i].blend; m != qui.BlendSrcOver && out.A > 0 {
+			// Cs' = (1 − αb)·Cs + αb·B(Cb, Cs), then source-over.
+			bl := qui.BlendColors(m, [3]float32{c.R, c.G, c.B}, [3]float32{out.R, out.G, out.B})
+			c.R = (1-out.A)*c.R + out.A*bl[0]
+			c.G = (1-out.A)*c.G + out.A*bl[1]
+			c.B = (1-out.A)*c.B + out.A*bl[2]
+		}
 		alpha := c.A + out.A*(1-c.A)
 		out = qui.Color{R: (c.R*c.A + out.R*out.A*(1-c.A)) / alpha, G: (c.G*c.A + out.G*out.A*(1-c.A)) / alpha, B: (c.B*c.A + out.B*out.A*(1-c.A)) / alpha, A: alpha}
+	}
+	if !covered {
+		return qui.Color{} // the background color paints there itself
 	}
 	return out
 }
@@ -381,7 +413,7 @@ func (e *El) applyBackgroundImage(cs *ComputedStyle) {
 	radius := cs.Radius
 	// One default gradient layer filling the border box (no border): the
 	// gradient itself is the shader.
-	if l := layers[0].l; len(layers) == 1 && l.grad != nil && l.clip == "border-box" && l.size.size == "" &&
+	if l := layers[0].l; len(layers) == 1 && l.grad != nil && l.clip == "border-box" && l.size.size == "" && l.blend == qui.BlendSrcOver &&
 		l.posX == (lenPct{}) && l.posY == (lenPct{}) && border == (qui.Insets{}) && l.origin != "content-box" {
 		g := l.grad
 		e.Box.BackgroundShader = func(b qui.Rect) qui.Shader { return g.shaderFor(b) }
@@ -402,7 +434,10 @@ func (e *El) applyBackgroundImage(cs *ComputedStyle) {
 			y, h, sy, ry := resolveAxis(area.Y, area.H, h, l.posY, l.repY)
 			tile := qui.Rect{X: x, Y: y, W: w, H: h}
 			p := fillLayerPaint{tile: tile, stepX: sx, stepY: sy, repX: rx, repY: ry, clip: clip,
-				radius: max(radius-(clip.X-b.X), 0)}
+				radius: max(radius-(clip.X-b.X), 0), blend: l.blend}
+			if l.blend != qui.BlendSrcOver {
+				out.base = cs.Background
+			}
 			if r.img != nil {
 				p.shader = qui.ImageShader(r.img.img, tile, qui.ImageStretch)
 			} else {
@@ -412,4 +447,18 @@ func (e *El) applyBackgroundImage(cs *ComputedStyle) {
 		}
 		return out
 	}
+}
+
+// canonicalClip orders a background-clip value's `border-area` before
+// `text`.
+func canonicalClip(v string) string {
+	f := strings.Fields(strings.ToLower(v))
+	has := map[string]bool{}
+	for _, t := range f {
+		has[t] = true
+	}
+	if has["border-area"] && has["text"] && len(f) == 2 {
+		return "border-area text"
+	}
+	return strings.Join(f, " ")
 }

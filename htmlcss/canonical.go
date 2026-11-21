@@ -24,6 +24,10 @@ var transformFuncNames = func() map[string]string {
 // canonicalForProp rewrites a normalized value of prop into Chrome's
 // canonical form for that property.
 func canonicalForProp(prop, v string, specified bool) string {
+	v = lowerCurrentColor(v)
+	if s, ok := canonicalFontProp(prop, v, specified); ok {
+		return s
+	}
 	switch prop {
 	case "text-decoration-line":
 		return orderedKeywords(v, []string{"underline", "overline", "line-through", "blink", "spelling-error", "grammar-error"})
@@ -37,6 +41,42 @@ func canonicalForProp(prop, v string, specified bool) string {
 		if specified {
 			return canonicalOrigin(v, prop == "transform-origin")
 		}
+	case "border-image-slice", "mask-border-slice":
+		// `fill` serializes after the numbers.
+		f := strings.Fields(v)
+		var nums []string
+		fill := false
+		for _, t := range f {
+			if strings.EqualFold(t, "fill") {
+				fill = true
+			} else {
+				nums = append(nums, t)
+			}
+		}
+		nums = collapseSides(nums)
+		if fill {
+			nums = append(nums, "fill")
+		}
+		return strings.Join(nums, " ")
+	case "border-image-width", "border-image-outset", "mask-border-width", "mask-border-outset":
+		return strings.Join(collapseSides(strings.Fields(v)), " ")
+	case "box-shadow", "text-shadow":
+		return canonicalShadows(v)
+	case "background-clip":
+		return mapLayers(v, canonicalClip)
+	case "background-repeat", "border-image-repeat", "mask-repeat":
+		return mapLayers(v, canonicalRepeat)
+	case "background-size", "mask-size":
+		return mapLayers(v, func(l string) string {
+			f := strings.Fields(l)
+			switch {
+			case len(f) == 2 && strings.EqualFold(f[0], "auto") && strings.EqualFold(f[1], "auto"):
+				return "auto"
+			case len(f) == 1 && !strings.EqualFold(f[0], "auto") && !strings.EqualFold(f[0], "cover") && !strings.EqualFold(f[0], "contain"):
+				return f[0] + " auto"
+			}
+			return l
+		})
 	case "text-decoration-inset", "border-spacing":
 		f := strings.Fields(v)
 		if len(f) == 2 && f[0] == f[1] {
@@ -246,4 +286,93 @@ func canonicalOrigin(v string, threeD bool) string {
 		return strings.Join(f, " ")
 	}
 	return v
+}
+
+// canonicalShadows writes each shadow layer in Chrome's order: the color
+// first, then the lengths (a bare 0 as 0px), then inset.
+func canonicalShadows(v string) string {
+	if strings.EqualFold(strings.TrimSpace(v), "none") {
+		return "none"
+	}
+	var layers []string
+	for _, layer := range splitTopLevel(v, ',') {
+		var color, lens []string
+		inset := false
+		for _, t := range fieldsTopLevel(strings.TrimSpace(layer)) {
+			switch {
+			case strings.EqualFold(t, "inset"):
+				inset = true
+			case t == "0":
+				lens = append(lens, "0px")
+			case isColorToken(t):
+				color = append(color, t)
+			default:
+				lens = append(lens, t)
+			}
+		}
+		if len(color) > 1 {
+			return v
+		}
+		parts := append(color, lens...)
+		if inset {
+			parts = append(parts, "inset")
+		}
+		layers = append(layers, strings.Join(parts, " "))
+	}
+	return strings.Join(layers, ", ")
+}
+
+// collapseSides drops the values a 1–4 value box list repeats (top right
+// bottom left), as margin serializes.
+func collapseSides(f []string) []string {
+	if len(f) != 4 && len(f) != 3 && len(f) != 2 {
+		return f
+	}
+	for len(f) > 1 {
+		switch len(f) {
+		case 4:
+			if f[3] != f[1] {
+				return f
+			}
+		case 3:
+			if f[2] != f[0] {
+				return f
+			}
+		case 2:
+			if f[1] != f[0] {
+				return f
+			}
+		}
+		f = f[:len(f)-1]
+	}
+	return f
+}
+
+// mapLayers applies fn to each comma-separated layer of v.
+func mapLayers(v string, fn func(string) string) string {
+	parts := splitTopLevel(v, ',')
+	for i, p := range parts {
+		parts[i] = fn(strings.TrimSpace(p))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// lowerCurrentColor writes the currentcolor keyword in lower case, as
+// Chrome serializes it.
+func lowerCurrentColor(v string) string {
+	if !strings.Contains(strings.ToLower(v), "currentcolor") || strings.Contains(v, "currentcolor") && !strings.Contains(strings.ToLower(strings.ReplaceAll(v, "currentcolor", "")), "currentcolor") {
+		return v
+	}
+	var b strings.Builder
+	low := strings.ToLower(v)
+	for i := 0; i < len(v); {
+		if strings.HasPrefix(low[i:], "currentcolor") {
+			b.WriteString("currentcolor")
+			i += len("currentcolor")
+			continue
+		}
+		b.WriteByte(v[i])
+		i++
+	}
+	return b.String()
 }

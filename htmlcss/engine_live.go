@@ -1460,6 +1460,7 @@ func layoutView(cs *ComputedStyle) *ComputedStyle {
 	v.Transform = nil // transforms move pixels, not boxes
 	v.Filter = nil
 	v.TextShadows, v.ClipPath, v.Mask, v.BackdropFilter = nil, nil, nil, nil // paint-only
+	v.MixBlend = qui.BlendSrcOver
 	v.Cursor, v.HasCursor = 0, false
 	v.NoSelect, v.PointerNone = false, false
 	v.AppRegion = ""

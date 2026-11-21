@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -317,7 +318,22 @@ func (cs *ComputedStyle) animations() []animSpec {
 // --- animated values ---
 
 // animatedProps are the properties animations drive frame by frame.
-var animatedProps = []string{"opacity", "transform", "background-color", "border-color", "box-shadow", "filter", "width", "height"}
+var animatedProps = []string{"opacity", "transform", "background-color", "border-color", "box-shadow", "filter", "width", "height",
+	"margin-top", "margin-right", "margin-bottom", "margin-left", "top", "right", "bottom", "left"}
+
+// insetProps are the inset longhands, in InsetPct order.
+var insetProps = [4]string{"top", "right", "bottom", "left"}
+
+// isLengthAnimated reports the animated properties that interpolate as a
+// px length and switch discretely otherwise.
+func isLengthAnimated(prop string) bool {
+	switch prop {
+	case "width", "height", "margin-top", "margin-right", "margin-bottom", "margin-left",
+		"top", "right", "bottom", "left":
+		return true
+	}
+	return false
+}
 
 // transitionProps are the properties whose change is detected to start a
 // transition (and, for the non-animated ones, to report transitionend).
@@ -401,7 +417,10 @@ func lerpVal(prop string, a, b animVal, t float64) animVal {
 		return animVal{ops: interpTransformOps(a.ops, b.ops, t)}
 	case "filter":
 		return animVal{filter: lerpFilter(a.filter, b.filter, t)}
-	case "width", "height":
+	default:
+		if !isLengthAnimated(prop) {
+			break
+		}
 		if a.length && b.length {
 			return animVal{f: lerp32(a.f, b.f, t), length: true}
 		}
@@ -418,6 +437,13 @@ func lerpVal(prop string, a, b animVal, t float64) animVal {
 type filterFn struct {
 	name string
 	v    float64
+	// sh is drop-shadow()'s offset, blur and color.
+	sh *dropShadowVal
+}
+
+type dropShadowVal struct {
+	x, y, blur float64
+	c          qui.Color
 }
 
 // filterIdentity is each function's identity value (filter-effects-1
@@ -425,8 +451,8 @@ type filterFn struct {
 var filterIdentity = map[string]float64{"blur": 0, "brightness": 1, "contrast": 1, "grayscale": 0,
 	"hue-rotate": 0, "invert": 0, "opacity": 1, "saturate": 1, "sepia": 0}
 
-// parseFilterFns reads a filter list of single-argument functions; false
-// for url(), drop-shadow() or anything unparsable (interpolated
+// parseFilterFns reads a filter list of single-argument functions and
+// drop-shadow(); false for url() or anything unparsable (interpolated
 // discretely).
 func parseFilterFns(v string) ([]filterFn, bool) {
 	v = strings.TrimSpace(v)
@@ -435,6 +461,14 @@ func parseFilterFns(v string) ([]filterFn, bool) {
 	}
 	var out []filterFn
 	for _, fn := range splitFunctions(v) {
+		if fn.name == "drop-shadow" {
+			sh, ok := parseDropShadowVal(fn.args)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, filterFn{name: fn.name, sh: sh})
+			continue
+		}
 		def, ok := filterIdentity[fn.name]
 		if !ok || len(fn.args) > 1 {
 			return nil, false
@@ -493,6 +527,9 @@ func lerpFilter(a, b string, t float64) string {
 		out := make([]filterFn, len(l))
 		for i, f := range l {
 			out[i] = filterFn{name: f.name, v: filterIdentity[f.name]}
+			if f.sh != nil {
+				out[i].sh = &dropShadowVal{} // 0 lengths, transparent
+			}
 		}
 		return out
 	}
@@ -511,6 +548,18 @@ func lerpFilter(a, b string, t float64) string {
 	for i := range fa {
 		if fa[i].name != fb[i].name {
 			return discrete()
+		}
+		if fa[i].sh != nil && fb[i].sh != nil {
+			x, y := fa[i].sh, fb[i].sh
+			l := func(p, q float64) float64 {
+				v, _ := strconv.ParseFloat(strconv.FormatFloat(p+(q-p)*t, 'g', 6, 64), 64)
+				return v
+			}
+			c := lerpColorPremul(x.c, y.c, t)
+			parts = append(parts, fmt.Sprintf("drop-shadow(rgba(%d, %d, %d, %g) %gpx %gpx %gpx)",
+				int(c.R*255+0.5), int(c.G*255+0.5), int(c.B*255+0.5), math.Round(float64(c.A)*1000)/1000,
+				l(x.x, y.x), l(x.y, y.y), math.Max(0, l(x.blur, y.blur))))
+			continue
 		}
 		v := fa[i].v + (fb[i].v-fa[i].v)*t
 		v, _ = strconv.ParseFloat(strconv.FormatFloat(v, 'g', 6, 64), 64) // drop float noise
@@ -604,6 +653,16 @@ func valueOf(prop string, cs *ComputedStyle) animVal {
 		if cs.HasHeight && cs.HeightPct == 0 {
 			return animVal{f: cs.Height, length: true}
 		}
+	case "margin-top", "margin-right", "margin-bottom", "margin-left":
+		if raw, _ := specifiedValue(cs, prop); !cs.MarginPct && !strings.Contains(strings.ToLower(raw), "auto") {
+			return animVal{f: insetSide(cs.Margin, prop), length: true}
+		}
+	case "top", "right", "bottom", "left":
+		i := slices.Index(insetProps[:], prop)
+		has := [4]bool{cs.HasTop, cs.HasRight, cs.HasBottom, cs.HasLeft}[i]
+		if has && cs.InsetPct[i] == 0 {
+			return animVal{f: [4]float32{cs.Top, cs.Right, cs.Bottom, cs.Left}[i], length: true}
+		}
 	case "filter":
 		if cs.Filter != nil {
 			return animVal{filter: absolutizeLengths(strings.TrimSpace(cs.raw["filter"]), unitsEm, &unitContext{em: cs.FontSize})}
@@ -639,7 +698,7 @@ func valueFromDecl(prop string, decls map[string]string, fs float32) (animVal, b
 			return animVal{ops: t.ops}, true
 		}
 		return animVal{}, true // none
-	case "width", "height":
+	case "width", "height", "margin-top", "margin-right", "margin-bottom", "margin-left", "top", "right", "bottom", "left":
 		if px, ok := parseLength(v, fs, 0); ok && !strings.Contains(v, "%") {
 			return animVal{f: px, length: true}, true
 		}
@@ -1318,6 +1377,7 @@ func (e *El) applyAnimated(over map[string]animVal) {
 	if st == nil || cs == nil {
 		return
 	}
+	insetsTouched := false
 	for _, prop := range animatedProps {
 		v, animated := over[prop]
 		_, was := st.cur[prop]
@@ -1391,6 +1451,27 @@ func (e *El) applyAnimated(over map[string]animVal) {
 				}
 			}
 			e.InvalidateLayout()
+		case "margin-top", "margin-right", "margin-bottom", "margin-left":
+			// A px margin interpolates; letting go (or a discrete value)
+			// puts the styled margin back.
+			f := insetSide(cs.Margin, prop)
+			if v.length && animated {
+				f = v.f
+			}
+			m := &e.Style().Margin
+			switch prop {
+			case "margin-top":
+				m.Top = f
+			case "margin-right":
+				m.Right = f
+			case "margin-bottom":
+				m.Bottom = f
+			default:
+				m.Left = f
+			}
+			e.InvalidateLayout()
+		case "top", "right", "bottom", "left":
+			insetsTouched = true
 		case "filter":
 			if v.filter == "" {
 				e.Box.Filter = nil
@@ -1414,6 +1495,29 @@ func (e *El) applyAnimated(over map[string]animVal) {
 				e.Box.Transform = t
 			}
 		}
+	}
+	if insetsTouched {
+		// Re-position from a copy of the style with the animated insets.
+		pos := *cs
+		for i, p := range insetProps {
+			v, ok := st.cur[p]
+			if !ok || !v.length {
+				continue
+			}
+			pos.InsetPct[i] = 0
+			switch i {
+			case 0:
+				pos.Top, pos.HasTop = v.f, true
+			case 1:
+				pos.Right, pos.HasRight = v.f, true
+			case 2:
+				pos.Bottom, pos.HasBottom = v.f, true
+			default:
+				pos.Left, pos.HasLeft = v.f, true
+			}
+		}
+		applyPositioning(&e.Box, &pos, e.isStyleRoot())
+		e.InvalidateLayout()
 	}
 	// Composited on the GPU, the element moves by replaying its overlay
 	// draw at the new offset: no repaint at all (widgets/anim_layer_gpu.go).
@@ -1476,4 +1580,46 @@ func (e *El) reapplyAnimated() {
 		cur[k] = v
 	}
 	e.applyAnimated(cur)
+}
+
+// parseDropShadowVal reads drop-shadow()'s arguments (lengths already
+// absolute): two or three lengths and an optional color.
+func parseDropShadowVal(args []string) (*dropShadowVal, bool) {
+	var lens []float64
+	sh := &dropShadowVal{c: qui.Color{A: 0.5}}
+	for _, tok := range args {
+		for _, f := range fieldsTopLevel(tok) {
+			if c, ok := parseColor(f); ok {
+				sh.c = c
+			} else if px, ok := parseLength(f, 16, 0); ok {
+				lens = append(lens, float64(px))
+			} else if f == "0" {
+				lens = append(lens, 0)
+			} else {
+				return nil, false
+			}
+		}
+	}
+	if len(lens) < 2 || len(lens) > 3 {
+		return nil, false
+	}
+	sh.x, sh.y = lens[0], lens[1]
+	if len(lens) == 3 {
+		sh.blur = lens[2]
+	}
+	return sh, true
+}
+
+// insetSide picks the side of in that a *-top / *-right / *-bottom /
+// *-left name ends with.
+func insetSide(in qui.Insets, name string) float32 {
+	switch {
+	case strings.HasSuffix(name, "-top"):
+		return in.Top
+	case strings.HasSuffix(name, "-right"):
+		return in.Right
+	case strings.HasSuffix(name, "-bottom"):
+		return in.Bottom
+	}
+	return in.Left
 }

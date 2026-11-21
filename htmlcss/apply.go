@@ -298,6 +298,7 @@ func applyBox(box *widgets.Box, cs *ComputedStyle, forceContainingBlock bool) {
 	box.ClipChildren = cs.OverflowClip
 	box.Filter = cs.Filter // CSS filter: blur()/drop-shadow() (nil clears)
 	box.BackdropFilter = cs.BackdropFilter
+	box.BlendMode = cs.MixBlend
 	applyPositioning(box, cs, forceContainingBlock)
 	applyStacking(box, cs)
 	// A focusable box (:focus styling) is an interactive control — make its
@@ -1203,7 +1204,7 @@ func applyStacking(box *widgets.Box, cs *ComputedStyle) {
 		// Any opacity below 1, 0 included, makes a stacking context
 		// (css-color-4 §11.2).
 		(cs.HasOpacity && op < 1) || cs.Transform != nil || cs.Filter != nil ||
-		cs.ClipPath != nil || cs.Mask != nil || cs.BackdropFilter != nil ||
+		cs.ClipPath != nil || cs.Mask != nil || cs.BackdropFilter != nil || cs.MixBlend != qui.BlendSrcOver ||
 		strings.EqualFold(strings.TrimSpace(cs.raw["isolation"]), "isolate")
 }
 

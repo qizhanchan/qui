@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/qizhanchan/qui"
+	"github.com/qizhanchan/qui/htmlcss/internal/cssmath"
 )
 
 // ComputedStyle is the resolved, ready-to-render style for one element.
@@ -307,6 +308,8 @@ type ComputedStyle struct {
 	Filter       qui.ImageFilter // CSS filter (filters.go)
 	// BackdropFilter is CSS backdrop-filter (same functions as filter).
 	BackdropFilter qui.ImageFilter
+	// MixBlend is CSS mix-blend-mode (BlendSrcOver for normal).
+	MixBlend qui.BlendMode
 	// TextShadows is CSS text-shadow (inherited), first layer on top.
 	TextShadows []qui.ShadowStyle
 	// ClipPath is CSS clip-path; Mask the first mask-image layer with its
@@ -1279,7 +1282,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 			cs.FontSize *= f
 			cs.FontSizeKeyword = 0
 		} else if px, ok := parseLength(v, cs.FontSize, cs.FontSize); ok {
-			cs.FontSize = px
+			cs.FontSize = max(px, 0) // a negative math result clamps at zero
 			cs.FontSizeKeyword = 0
 		}
 	}
@@ -1402,13 +1405,31 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 			}
 			cs.LineHeightPx = 0
 			cs.LineHeightOwn = true
-		} else if px, ok := parseLength(v, fs, fs); ok && fs > 0 {
-			cs.LineHeight = px / fs
-			if px == 0 {
-				cs.LineHeight = -1
+		} else if px, ok := parseLength(v, fs, fs); ok && (fs > 0 || px == 0) {
+			cs.LineHeight = -1 // an explicit zero
+			if px != 0 {
+				cs.LineHeight = px / fs
 			}
 			cs.LineHeightPx = px
 			cs.LineHeightOwn = true
+		} else if mv, ok := cssmath.EvalString(strings.TrimSpace(v), cssmath.Env{Em: float64(fs), PctBase: float64(fs)}); ok {
+			// A math function: a <number> multiplier or a length (clamped
+			// at zero, css-inline-3 §line-height).
+			switch mv.T {
+			case cssmath.Number:
+				cs.LineHeight, cs.LineHeightPx = float32(max(mv.A, 0)), 0
+				if cs.LineHeight == 0 {
+					cs.LineHeight = -1
+				}
+				cs.LineHeightOwn = true
+			case cssmath.Length:
+				px := float32(max(mv.A+mv.B/100*float64(fs), 0))
+				cs.LineHeightPx, cs.LineHeight = px, -1
+				if px > 0 && fs > 0 {
+					cs.LineHeight = px / fs
+				}
+				cs.LineHeightOwn = true
+			}
 		}
 	}
 	if documentRoot(n, parent) {
@@ -1654,6 +1675,9 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		if f, ok := parseFilter(v, fs); ok {
 			cs.Filter = f
 		}
+	}
+	if v, ok := m["mix-blend-mode"]; ok {
+		cs.MixBlend, _ = qui.BlendModeByName(strings.ToLower(strings.TrimSpace(v)))
 	}
 	if v, ok := m["backdrop-filter"]; ok {
 		cs.BackdropFilter, _ = parseFilter(v, fs)

@@ -127,6 +127,9 @@ func assignOr(v string, try []string) (map[string]string, bool) {
 // shorthand this layer expands or value does not parse for it.
 func ExpandShorthand(prop, value string) (names []string, vals map[string]string, ok bool) {
 	prop = strings.ToLower(strings.TrimSpace(prop))
+	if std, ok := legacyNameAliases[prop]; ok {
+		prop = std
+	}
 	v := strings.TrimSpace(value)
 	lhs := cssprops.Longhands(prop)
 	if len(lhs) == 0 || v == "" {
@@ -146,6 +149,54 @@ func ExpandShorthand(prop, value string) (names []string, vals map[string]string
 		return lhs, vals, true
 	}
 	switch {
+	case prop == "border-image":
+		got, ok := expandBorderImage(v)
+		if !ok {
+			return nil, nil, false
+		}
+		return lhs, got, true
+	case prop == "background":
+		got, ok := expandBackground(v)
+		if !ok {
+			return nil, nil, false
+		}
+		return lhs, got, true
+	case prop == "background-position" || prop == "mask-position":
+		var xs, ys []string
+		for _, layer := range splitTopLevel(v, ',') {
+			x, y, ok := splitPositionXY(fieldsTopLevel(strings.TrimSpace(layer)))
+			if !ok {
+				return nil, nil, false
+			}
+			xs, ys = append(xs, x), append(ys, y)
+		}
+		vals[lhs[0]], vals[lhs[1]] = strings.Join(xs, ", "), strings.Join(ys, ", ")
+		return lhs, vals, true
+	case prop == "font-variant":
+		m := map[string]string{}
+		expandFontVariant(v, m)
+		if len(m) == 0 {
+			return nil, nil, false
+		}
+		return fontVariantLonghands, m, true
+	case prop == "font":
+		if fontSystemKeywords[strings.ToLower(v)] {
+			return nil, nil, false // a system font stays as written
+		}
+		got, ok := expandFontShorthand(v)
+		if !ok {
+			return nil, nil, false
+		}
+		return lhs, got, true
+	case prop == "border-radius":
+		corners, ok := expandBorderRadius(v)
+		if !ok {
+			return nil, nil, false
+		}
+		for i, lh := range borderRadiusCorners {
+			vals[lh] = corners[i]
+		}
+		return borderRadiusCorners[:], vals, true
 	case boxShorthandSides[prop] != [4]string{}:
 		f := tokenGroups(v)
 		if len(f) == 0 || len(f) > 4 {
@@ -239,6 +290,9 @@ func ExpandShorthand(prop, value string) (names []string, vals map[string]string
 // longhand is missing or the shorthand cannot express them.
 func SerializeShorthand(prop string, vals map[string]string) (string, bool) {
 	prop = strings.ToLower(strings.TrimSpace(prop))
+	if std, ok := legacyNameAliases[prop]; ok {
+		prop = std
+	}
 	lhs := cssprops.Longhands(prop)
 	if len(lhs) == 0 {
 		return "", false
@@ -313,6 +367,31 @@ func SerializeShorthand(prop string, vals map[string]string) (string, bool) {
 		return t + " " + r + " " + b + " " + l, true
 	}
 	switch prop {
+	case "border-radius":
+		return serializeBorderRadius(vals)
+	case "font":
+		return serializeFontShorthand(vals, func(lh string) string { return SerializeSpecified(lh, vals[lh]) })
+	case "font-variant":
+		parts := make([]string, len(fontVariantLonghands))
+		for i, lh := range fontVariantLonghands {
+			parts[i] = SerializeSpecified(lh, vals[lh])
+		}
+		s := fontVariantFromLonghands(parts)
+		return s, s != ""
+	case "background":
+		return serializeBackground(vals)
+	case "border-image":
+		return serializeBorderImage(vals)
+	case "background-position", "mask-position":
+		xs, ys := splitTopLevel(vals[lhs[0]], ','), splitTopLevel(vals[lhs[1]], ',')
+		if len(xs) != len(ys) {
+			return "", false
+		}
+		var out []string
+		for i := range xs {
+			out = append(out, joinPositionXY(SerializeSpecified(lhs[0], strings.TrimSpace(xs[i])), SerializeSpecified(lhs[1], strings.TrimSpace(ys[i]))))
+		}
+		return strings.Join(out, ", "), true
 	case "border":
 		for _, lh := range lhs {
 			if strings.HasPrefix(lh, "border-image") && !isInitial(lh) {

@@ -170,24 +170,26 @@ var shorthandLonghands = func() map[string][]string {
 	sides := []string{"top", "right", "bottom", "left"}
 	m := map[string][]string{
 		"background": {"background-color", "background-image", "background-position",
-			"background-size", "background-repeat", "background-attachment",
+			"background-position-x", "background-position-y", "background-size", "background-repeat", "background-attachment",
 			"background-origin", "background-clip"},
 		"font": append([]string{"font-style", "font-variant", "font-weight", "font-stretch",
 			"font-size", "line-height", "font-family"}, fontResetOnly...),
-		"font-variant":    fontVariantLonghands,
-		"flex":            {"flex-grow", "flex-shrink", "flex-basis"},
-		"flex-flow":       {"flex-direction", "flex-wrap"},
-		"inset":           {"top", "right", "bottom", "left"},
-		"grid-template":   {"grid-template-rows", "grid-template-columns", "grid-template-areas"},
-		"grid":            {"grid-template-rows", "grid-template-columns", "grid-template-areas"},
-		"outline":         {"outline-width", "outline-style", "outline-color"},
-		"overflow":        {"overflow-x", "overflow-y"},
-		"gap":             {"row-gap", "column-gap"},
-		"place-content":   {"align-content", "justify-content"},
-		"place-items":     {"align-items", "justify-items"},
-		"place-self":      {"align-self", "justify-self"},
-		"text-decoration": {"text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness"},
-		"list-style":      {"list-style-type", "list-style-position", "list-style-image"},
+		"font-variant":        fontVariantLonghands,
+		"flex":                {"flex-grow", "flex-shrink", "flex-basis"},
+		"flex-flow":           {"flex-direction", "flex-wrap"},
+		"inset":               {"top", "right", "bottom", "left"},
+		"grid-template":       {"grid-template-rows", "grid-template-columns", "grid-template-areas"},
+		"grid":                {"grid-template-rows", "grid-template-columns", "grid-template-areas"},
+		"outline":             {"outline-width", "outline-style", "outline-color"},
+		"overflow":            {"overflow-x", "overflow-y"},
+		"background-position": {"background-position-x", "background-position-y"},
+		"mask-position":       {"mask-position-x", "mask-position-y"},
+		"gap":                 {"row-gap", "column-gap"},
+		"place-content":       {"align-content", "justify-content"},
+		"place-items":         {"align-items", "justify-items"},
+		"place-self":          {"align-self", "justify-self"},
+		"text-decoration":     {"text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness"},
+		"list-style":          {"list-style-type", "list-style-position", "list-style-image"},
 		"border-radius": {"border-top-left-radius", "border-top-right-radius",
 			"border-bottom-right-radius", "border-bottom-left-radius"},
 	}
@@ -297,7 +299,9 @@ func expandFont(v string, m map[string]string) {
 		switch low {
 		case "italic", "oblique":
 			setIfAbsent(m, "font-style", "italic")
-		case "bold", "bolder", "lighter", "normal":
+		case "normal":
+			// fills whichever of style / variant / weight / width is left
+		case "bold", "bolder", "lighter":
 			setIfAbsent(m, "font-weight", low)
 		case "small-caps":
 			setIfAbsent(m, "font-variant-caps", low)

@@ -288,4 +288,19 @@ const (
 	// Skia's "plus" — used for additive light overlays where SrcOver's
 	// alpha-weighted addition undersells the intensity.
 	BlendPlus
+	// The remaining CSS blend modes (compositing-1 §5.3): separable
+	// overlay … exclusion, then the non-separable hue … luminosity.
+	BlendOverlay
+	BlendDarken
+	BlendLighten
+	BlendColorDodge
+	BlendColorBurn
+	BlendHardLight
+	BlendSoftLight
+	BlendDifference
+	BlendExclusion
+	BlendHue
+	BlendSaturation
+	BlendColor
+	BlendLuminosity
 )

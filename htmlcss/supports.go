@@ -165,7 +165,8 @@ func supportsDecl(src string, c *csssyntax.ComponentValue) bool {
 	if isRegisteredProperty(name) {
 		return true
 	}
-	return cssprops.Validate(name, cssprops.FromSyntax(d.Value)).Status != cssprops.Invalid
+	return cssprops.Validate(name, cssprops.FromSyntax(d.Value)).Status != cssprops.Invalid ||
+		validFontShorthand(name, csssyntax.SerializeComponentValues(d.Value))
 }
 
 // supportsSelector: selector( <complex-selector> ), parsed unforgivingly

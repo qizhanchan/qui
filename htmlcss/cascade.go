@@ -236,6 +236,17 @@ var shorthandsOf = func() map[string][]string {
 			m[lh] = append(m[lh], sh)
 		}
 	}
+	// The narrowest shorthand first: when a wider one and a narrower one
+	// both survive the cascade, the narrower came later (a later wider
+	// shorthand drops it).
+	for _, shs := range m {
+		slices.SortFunc(shs, func(a, b string) int {
+			if d := len(shorthandLonghands[a]) - len(shorthandLonghands[b]); d != 0 {
+				return d
+			}
+			return strings.Compare(a, b)
+		})
+	}
 	return m
 }()
 
@@ -264,6 +275,12 @@ func longhandFromShorthand(sh, val, lh string) (string, bool) {
 		return f[idx[i]], true
 	}
 	switch sh {
+	case "border-radius":
+		corners, ok := expandBorderRadius(val)
+		if i := slices.Index(borderRadiusCorners[:], lh); ok && i >= 0 {
+			return corners[i], true
+		}
+		return "", false
 	case "margin", "padding":
 		return side([]string{sh + "-top", sh + "-right", sh + "-bottom", sh + "-left"})
 	case "inset":
@@ -316,6 +333,23 @@ func longhandFromShorthand(sh, val, lh string) (string, bool) {
 			return f[0], true
 		}
 		return f[1], true
+	}
+	// Any other shorthand the engine expands.
+	if _, vals, ok := ExpandShorthand(sh, val); ok {
+		if v, ok := vals[lh]; ok {
+			return v, true
+		}
+		// A position sub-shorthand reads back from its two axes.
+		if x, ok := vals[lh+"-x"]; ok {
+			xs, ys := splitTopLevel(x, ','), splitTopLevel(vals[lh+"-y"], ',')
+			if len(xs) == len(ys) {
+				out := make([]string, len(xs))
+				for i := range xs {
+					out[i] = joinPositionXY(strings.TrimSpace(xs[i]), strings.TrimSpace(ys[i]))
+				}
+				return strings.Join(out, ", "), true
+			}
+		}
 	}
 	return "", false
 }

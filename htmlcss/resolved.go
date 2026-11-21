@@ -2,6 +2,7 @@ package htmlcss
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,9 +41,22 @@ func (e *El) ComputedValue(cs *ComputedStyle, prop string) string {
 			}
 		}
 	}
+	if prop == "background-position" || prop == "mask-position" {
+		// The computed axes, layer by layer.
+		xs := splitTopLevel(e.ComputedValue(cs, prop+"-x"), ',')
+		ys := splitTopLevel(e.ComputedValue(cs, prop+"-y"), ',')
+		if len(xs) == len(ys) {
+			out := make([]string, len(xs))
+			for i := range xs {
+				out[i] = strings.TrimSpace(xs[i]) + " " + strings.TrimSpace(ys[i])
+			}
+			return strings.Join(out, ", ")
+		}
+	}
 	if lhs := shorthandLonghands[prop]; len(lhs) > 0 {
 		return e.computedShorthand(cs, prop, lhs)
 	}
+
 	var parent *ComputedStyle
 	var pe *El
 	if pe = e.inheritParent(); pe != nil {
@@ -119,7 +133,21 @@ func computeValue(prop, v string, cs, parent *ComputedStyle) string {
 			return "5px"
 		}
 	case "background-position-x", "background-position-y", "mask-position-x", "mask-position-y":
-		return positionKeywords(v)
+		var out []string
+		for _, layer := range splitTopLevel(v, ',') {
+			out = append(out, computedPositionAxis(layer, strings.HasSuffix(prop, "-y")))
+		}
+		v, low = strings.Join(out, ", "), strings.ToLower(strings.Join(out, ", "))
+	case "background-position", "mask-position":
+		var out []string
+		for _, layer := range splitTopLevel(v, ',') {
+			if x, y, ok := splitPositionXY(fieldsTopLevel(strings.TrimSpace(layer))); ok {
+				out = append(out, computedPositionAxis(x, false)+" "+computedPositionAxis(y, true))
+			} else {
+				out = append(out, strings.TrimSpace(layer))
+			}
+		}
+		v, low = strings.Join(out, ", "), strings.ToLower(strings.Join(out, ", "))
 	case "font-family":
 		return normalizeList(v)
 	case "word-spacing":
@@ -127,7 +155,7 @@ func computeValue(prop, v string, cs, parent *ComputedStyle) string {
 			return "0px" // css-text-4: normal computes to zero
 		}
 	}
-	n := &valueNormalizer{em: em, rem: cs.RootFontSize, color: cs.Color, colorish: colorish(prop)}
+	n := &valueNormalizer{em: em, rem: cs.RootFontSize, color: cs.Color, colorish: colorish(prop), nonNeg: nonNegativeProp(prop)}
 	if prop == "color" && parent != nil {
 		n.color = parent.Color // currentcolor in color is the inherited color
 	}
@@ -138,7 +166,47 @@ func computeValue(prop, v string, cs, parent *ComputedStyle) string {
 	if !ok {
 		return v
 	}
-	return canonicalForProp(prop, out, false)
+	out = canonicalForProp(prop, out, false)
+	if prop == "box-shadow" || prop == "text-shadow" {
+		out = n.computedShadows(out, prop == "box-shadow")
+	}
+	return out
+}
+
+// computedShadows completes each shadow layer as a computed value: the
+// color (currentcolor when omitted) first, then every length (blur and
+// spread default to 0px).
+func (n *valueNormalizer) computedShadows(v string, box bool) string {
+	if strings.EqualFold(v, "none") {
+		return v
+	}
+	want := 3
+	if box {
+		want = 4
+	}
+	cur, _ := n.normalize("currentcolor")
+	var layers []string
+	for _, layer := range splitTopLevel(v, ',') {
+		f := fieldsTopLevel(strings.TrimSpace(layer))
+		inset := len(f) > 0 && strings.EqualFold(f[len(f)-1], "inset")
+		if inset {
+			f = f[:len(f)-1]
+		}
+		if len(f) == 0 {
+			return v
+		}
+		if !isColorToken(f[0]) {
+			f = append([]string{cur}, f...)
+		}
+		for len(f)-1 < want {
+			f = append(f, "0px")
+		}
+		if inset {
+			f = append(f, "inset")
+		}
+		layers = append(layers, strings.Join(f, " "))
+	}
+	return strings.Join(layers, ", ")
 }
 
 // colorish reports a property whose value can hold colors.
@@ -238,6 +306,11 @@ type valueNormalizer struct {
 	em, rem  float32
 	color    qui.Color
 	colorish bool
+	// nonNeg clamps a computed math result at zero (properties whose
+	// range is [0,∞]; css-values-4 §10.12).
+	nonNeg bool
+	// angleDeg writes computed angles in degrees (inside gradients).
+	angleDeg bool
 	// specified serializes a specified value: units, named colors and
 	// math functions stay as written (normalized), legacy rgb()/hsl()/hex
 	// colors become rgb().
@@ -316,6 +389,9 @@ func (n *valueNormalizer) list(vs []csssyntax.ComponentValue, b *strings.Builder
 
 func (n *valueNormalizer) item(c *csssyntax.ComponentValue, b *strings.Builder) {
 	switch c.Type {
+	case csssyntax.URL:
+		b.WriteString("url(" + string(csssyntax.AppendString(nil, c.Value)) + ")")
+		return
 	case csssyntax.Dimension:
 		if n.specified {
 			b.WriteString(fmtNum(c.Num) + strings.ToLower(c.Unit()))
@@ -324,6 +400,12 @@ func (n *valueNormalizer) item(c *csssyntax.ComponentValue, b *strings.Builder) 
 		if f, ok := n.unitPx(c.Unit()); ok {
 			b.WriteString(fmtNum(c.Num*f) + "px")
 			return
+		}
+		if n.angleDeg {
+			if f, ok := angleDegFactor[strings.ToLower(c.Unit())]; ok {
+				b.WriteString(fmtNum(c.Num*f) + "deg")
+				return
+			}
 		}
 		b.WriteString(fmtNum(c.Num) + strings.ToLower(c.Unit()))
 		return
@@ -349,6 +431,12 @@ func (n *valueNormalizer) item(c *csssyntax.ComponentValue, b *strings.Builder) 
 			// attr() serializes as written (Chrome keeps it unparsed).
 			b.WriteString(csssyntax.SerializeComponentValues([]csssyntax.ComponentValue{*c}))
 			return
+		}
+		if name == "calc" && n.specified {
+			if s, ok := specifiedCalcSum(c.Children); ok {
+				b.WriteString(s)
+				return
+			}
 		}
 		if cssmath.IsMathFunction(name) && !n.specified {
 			if s, ok := n.math(c); ok {
@@ -385,6 +473,9 @@ func (n *valueNormalizer) math(c *csssyntax.ComponentValue) (string, bool) {
 	v, ok := cssmath.Eval(c, cssmath.Env{Em: float64(n.em), PctBase: -1})
 	if !ok || math.IsNaN(v.A) || math.IsInf(v.A, 0) {
 		return "", false
+	}
+	if n.nonNeg && !v.Pct && v.A < 0 {
+		v.A = 0
 	}
 	switch v.T {
 	case cssmath.Number:
@@ -507,6 +598,49 @@ func (e *El) computedShorthand(cs *ComputedStyle, prop string, lhs []string) str
 	if prop == "font-variant" {
 		return fontVariantFromLonghands(vals)
 	}
+	if prop == "font" {
+		all := map[string]string{}
+		for _, lh := range cssprops.Longhands("font") {
+			all[lh] = ""
+		}
+		px := func(v float32) string { return strconv.FormatFloat(float64(v), 'f', -1, 32) + "px" }
+		get := func(lh string) string {
+			switch lh {
+			case "font-size":
+				return px(cs.FontSize)
+			case "line-height":
+				// The resolved line height, as getComputedStyle reads it.
+				switch {
+				case cs.LineHeightPx > 0:
+					return px(cs.LineHeightPx)
+				case cs.LineHeight > 0:
+					return px(cs.LineHeight * cs.FontSize)
+				case cs.LineHeight < 0:
+					return "0px"
+				}
+				return "normal"
+			}
+			v := e.ComputedValue(cs, lh)
+			if lh == "font-weight" && v == "400" {
+				return "normal"
+			}
+			return v
+		}
+		if _, sys := cs.raw["font"]; sys && fontSystemKeywords[strings.ToLower(strings.TrimSpace(cs.raw["font"]))] {
+			// fall through to the cascaded keyword below
+		} else if s, ok := serializeFontShorthand(all, get); ok {
+			return s
+		}
+	}
+	if prop == "border-radius" && len(vals) == 4 {
+		m := map[string]string{}
+		for i, lh := range lhs {
+			m[lh] = vals[i]
+		}
+		if s, ok := serializeBorderRadius(m); ok {
+			return s
+		}
+	}
 	same := true
 	for _, v := range vals[1:] {
 		if v != vals[0] {
@@ -624,4 +758,132 @@ func fontVariantFromLonghands(vals []string) string {
 		return "normal"
 	}
 	return strings.Join(parts, " ")
+}
+
+var angleDegFactor = map[string]float64{"deg": 1, "turn": 360, "rad": 180 / math.Pi, "grad": 0.9}
+
+// nonNegativeProp reports a property whose lengths and numbers may not
+// be negative, so a computed calc() clamps at zero.
+func nonNegativeProp(prop string) bool {
+	switch prop {
+	case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+		"outline-width", "column-rule-width", "border-image-width", "border-image-outset",
+		"background-size", "mask-size", "border-top-left-radius", "border-top-right-radius",
+		"border-bottom-left-radius", "border-bottom-right-radius", "border-radius",
+		"padding-top", "padding-right", "padding-bottom", "padding-left",
+		"min-width", "min-height", "max-width", "max-height", "width", "height",
+		"font-size", "line-height", "flex-grow", "flex-shrink", "column-gap", "row-gap",
+		"column-width", "column-count", "tab-size", "shape-margin", "border-spacing",
+		"perspective", "stroke-width", "r", "rx", "ry":
+		return true
+	}
+	return false
+}
+
+// specifiedCalcSum serializes a specified calc() that is a sum of
+// numeric terms (each optionally scaled by plain numbers) the way Chrome
+// does (css-values-4 §10.13): like units combined, terms sorted (number,
+// percentage, then units by name), the first term carrying its sign.
+// false for anything else (nested functions, unresolvable products).
+func specifiedCalcSum(vs []csssyntax.ComponentValue) (string, bool) {
+	sums := map[string]float64{}
+	var order []string
+	var terms [][]csssyntax.ComponentValue
+	var signs []float64
+	sign := 1.0
+	var cur []csssyntax.ComponentValue
+	for i := range vs {
+		c := vs[i]
+		if c.Type == csssyntax.Whitespace {
+			continue
+		}
+		if (c.IsDelim('+') || c.IsDelim('-')) && len(cur) > 0 {
+			terms, signs = append(terms, cur), append(signs, sign)
+			cur, sign = nil, 1
+			if c.IsDelim('-') {
+				sign = -1
+			}
+			continue
+		}
+		cur = append(cur, c)
+	}
+	if len(cur) == 0 {
+		return "", false
+	}
+	terms, signs = append(terms, cur), append(signs, sign)
+	for k, t := range terms {
+		val, unit := 1.0, ""
+		haveUnit := false
+		op := byte('*')
+		for j, c := range t {
+			if j%2 == 1 {
+				switch {
+				case c.IsDelim('*'):
+					op = '*'
+				case c.IsDelim('/'):
+					op = '/'
+				default:
+					return "", false
+				}
+				continue
+			}
+			var n float64
+			switch c.Type {
+			case csssyntax.Number:
+				n = c.Num
+			case csssyntax.Dimension, csssyntax.Percentage:
+				if haveUnit || op == '/' {
+					return "", false
+				}
+				haveUnit, n = true, c.Num
+				unit = "%"
+				if c.Type == csssyntax.Dimension {
+					unit = strings.ToLower(c.Unit())
+				}
+			default:
+				return "", false
+			}
+			if op == '/' {
+				if n == 0 {
+					return "", false
+				}
+				val /= n
+			} else {
+				val *= n
+			}
+		}
+		if len(t)%2 == 0 {
+			return "", false
+		}
+		if _, ok := sums[unit]; !ok {
+			order = append(order, unit)
+		}
+		sums[unit] += signs[k] * val
+	}
+	rank := func(u string) string {
+		switch u {
+		case "":
+			return "0"
+		case "%":
+			return "1"
+		}
+		return "2" + u
+	}
+	slices.SortFunc(order, func(a, b string) int { return strings.Compare(rank(a), rank(b)) })
+	var b strings.Builder
+	b.WriteString("calc(")
+	for i, u := range order {
+		v := sums[u]
+		if i > 0 {
+			if v < 0 {
+				b.WriteString(" - ")
+				v = -v
+			} else {
+				b.WriteString(" + ")
+			}
+		}
+		b.WriteString(fmtNum(v) + u)
+	}
+	b.WriteByte(')')
+	return b.String(), true
 }

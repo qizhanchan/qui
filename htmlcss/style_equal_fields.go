@@ -8,7 +8,7 @@ import (
 // stylesEqualFields compares the non-variable, non-state part without
 // reflecting over hundreds of scalar fields on each style read. The field
 // coverage test fails if a new ComputedStyle field is omitted here.
-const styleEqualFieldCount = 191
+const styleEqualFieldCount = 192
 
 func stylesEqualFields(a, b *ComputedStyle) bool {
 	if a.HyphensAuto != b.HyphensAuto ||
@@ -210,6 +210,9 @@ func stylesEqualFields(a, b *ComputedStyle) bool {
 		return false
 	}
 	if (a.Filter != nil || b.Filter != nil) && !reflect.DeepEqual(a.Filter, b.Filter) {
+		return false
+	}
+	if a.MixBlend != b.MixBlend {
 		return false
 	}
 	if (a.BackdropFilter != nil || b.BackdropFilter != nil) && !reflect.DeepEqual(a.BackdropFilter, b.BackdropFilter) {

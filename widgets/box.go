@@ -114,6 +114,11 @@ type Box struct {
 	// kept where the mask paints coverage (its alpha), as mask-image does.
 	Mask func(canvas Canvas, bounds Rect)
 
+	// BlendMode, when not BlendSrcOver, composites the box's whole group
+	// (after its opacity) onto what is behind it with this blend mode
+	// (CSS mix-blend-mode).
+	BlendMode BlendMode
+
 	// ClipChildren clips descendant painting to the box's bounds
 	// (CSS overflow: hidden). Content that exceeds the box is not painted.
 	ClipChildren bool
@@ -491,7 +496,8 @@ func (b *Box) Draw(canvas Canvas) {
 	// and opacity fades what is left.
 	opacity := b.Style().Opacity
 	hasOpacity := opacity > 0 && opacity < 1
-	if !hasOpacity && b.Transform == nil && b.VisualTransform == nil && b.Filter == nil &&
+	blend := b.BlendMode != BlendSrcOver
+	if !hasOpacity && !blend && b.Transform == nil && b.VisualTransform == nil && b.Filter == nil &&
 		b.ClipPath == nil && b.Mask == nil && b.BackdropFilter == nil {
 		b.drawContent(canvas, bounds)
 		b.drawOutline(canvas, bounds)
@@ -527,8 +533,8 @@ func (b *Box) Draw(canvas Canvas) {
 		canvas.ClipPath(clipPath)
 	}
 	layerBounds := b.untransformedPaintBounds()
-	if hasOpacity || b.Mask != nil {
-		p := Paint{}
+	if hasOpacity || b.Mask != nil || blend {
+		p := Paint{BlendMode: b.BlendMode}
 		if hasOpacity {
 			p.Alpha = opacity
 		}
@@ -901,15 +907,19 @@ func (b *Box) paintDecorations(canvas Canvas, bounds Rect) {
 
 	switch {
 	case hasPerSideBorders(st):
-		if rx, ry := b.outerRadii(bounds, st, radius); st.BorderStyle == BorderSolid && rx != ([4]float32{}) {
+		rx, ry := b.outerRadii(bounds, st, radius)
+		if w, c, ok := uniformSides(st); ok && (st.BorderStyle == BorderDashed || st.BorderStyle == BorderDotted) && rx != ([4]float32{}) {
+			paintRoundedDashedBorder(canvas, bounds, w, c, st.BorderStyle, rx, ry)
+		} else if st.BorderStyle == BorderSolid && rx != ([4]float32{}) {
 			paintRoundedSideBorders(canvas, bounds, st, rx, ry)
 		} else {
 			paintPerSideBorders(canvas, bounds, st)
 		}
 	case borderSize > 0 && border.A > 0:
-		if st.BorderStyle == BorderDashed || st.BorderStyle == BorderDotted {
-			// Uniform but non-solid: paint four dashed/dotted edges (radius
-			// is dropped — dashed rounded corners aren't supported).
+		if rx, ry := b.outerRadii(bounds, st, radius); (st.BorderStyle == BorderDashed || st.BorderStyle == BorderDotted) && rx != ([4]float32{}) {
+			paintRoundedDashedBorder(canvas, bounds, borderSize, border, st.BorderStyle, rx, ry)
+		} else if st.BorderStyle == BorderDashed || st.BorderStyle == BorderDotted {
+			// Uniform but non-solid: paint four dashed/dotted edges.
 			paintBorderEdge(canvas, Rect{X: bounds.X, Y: bounds.Y, W: bounds.W, H: borderSize}, true, borderSize, border, st.BorderStyle)
 			paintBorderEdge(canvas, Rect{X: bounds.X, Y: bounds.Y + bounds.H - borderSize, W: bounds.W, H: borderSize}, true, borderSize, border, st.BorderStyle)
 			paintBorderEdge(canvas, Rect{X: bounds.X, Y: bounds.Y, W: borderSize, H: bounds.H}, false, borderSize, border, st.BorderStyle)
@@ -1204,4 +1214,106 @@ func hasOutsetShadow(st *Style) bool {
 		}
 	}
 	return false
+}
+
+// paintRoundedDashedBorder strokes a uniform dashed or dotted border
+// along its rounded center line: dashes are spread so a whole number of
+// periods fills the perimeter, dots are round, as Blink's
+// BoxBorderPainter does for rounded non-solid borders.
+func paintRoundedDashedBorder(canvas Canvas, b Rect, width float32, color Color, style BorderStyle, ox, oy [4]float32) {
+	if width <= 0 || color.A <= 0 {
+		return
+	}
+	half := width / 2
+	mid := Rect{X: b.X + half, Y: b.Y + half, W: b.W - width, H: b.H - width}
+	if mid.W <= 0 || mid.H <= 0 {
+		return
+	}
+	var ix, iy [4]float32
+	for i := range ox {
+		ix[i], iy[i] = max(0, ox[i]-half), max(0, oy[i]-half)
+	}
+	polys := ellipticalRRectPath(mid, ix, iy).Flatten(func(p Point) Point { return p })
+	if len(polys) == 0 || len(polys[0]) < 2 {
+		return
+	}
+	pts := append(append([]Point(nil), polys[0]...), polys[0][0])
+	total := float32(0)
+	for i := 1; i < len(pts); i++ {
+		total += pointDist(pts[i-1], pts[i])
+	}
+	dash, gap := width*3, width*2
+	if style == BorderDotted {
+		dash, gap = 0, width*2
+	}
+	period := dash + gap
+	n := float32(math.Max(1, math.Round(float64(total/period))))
+	scale := total / (n * period)
+	dash, gap = dash*scale, gap*scale
+	if style == BorderDotted {
+		// One dot every period, centered on its position along the line.
+		for k := float32(0); k < n; k++ {
+			p := pointAlong(pts, k*(dash+gap))
+			canvas.DrawShape(ShapePath{Path: NewPath().AddCircle(p.X, p.Y, half)}, Paint{Color: color, AntiAlias: true})
+		}
+		return
+	}
+	stroke := Paint{Style: PaintStroke, StrokeWidth: width, Color: color, AntiAlias: true, Cap: CapButt}
+	for k := float32(0); k < n; k++ {
+		start := k * (dash + gap)
+		canvas.DrawShape(ShapePolyline(polylineBetween(pts, start, start+dash)), stroke)
+	}
+}
+
+func pointDist(a, b Point) float32 {
+	return float32(math.Hypot(float64(b.X-a.X), float64(b.Y-a.Y)))
+}
+
+// pointAlong is the point at arc length s along the polyline pts.
+func pointAlong(pts []Point, s float32) Point {
+	for i := 1; i < len(pts); i++ {
+		d := pointDist(pts[i-1], pts[i])
+		if s <= d && d > 0 {
+			t := s / d
+			return Point{X: pts[i-1].X + (pts[i].X-pts[i-1].X)*t, Y: pts[i-1].Y + (pts[i].Y-pts[i-1].Y)*t}
+		}
+		s -= d
+	}
+	return pts[len(pts)-1]
+}
+
+// polylineBetween is the part of the polyline pts between arc lengths
+// from and to.
+func polylineBetween(pts []Point, from, to float32) []Point {
+	out := []Point{pointAlong(pts, from)}
+	acc := float32(0)
+	for i := 1; i < len(pts); i++ {
+		acc += pointDist(pts[i-1], pts[i])
+		if acc > from && acc < to {
+			out = append(out, pts[i])
+		}
+		if acc >= to {
+			break
+		}
+	}
+	return append(out, pointAlong(pts, to))
+}
+
+// uniformSides reports per-side borders that share one width and color.
+func uniformSides(st *Style) (float32, Color, bool) {
+	w := st.BorderWidths
+	if w.Top <= 0 || w.Top != w.Right || w.Top != w.Bottom || w.Top != w.Left {
+		return 0, Color{}, false
+	}
+	c := func(side Color) Color {
+		if side.A > 0 {
+			return side
+		}
+		return st.Border
+	}
+	bc := st.BorderColors
+	if c(bc.Top) != c(bc.Right) || c(bc.Top) != c(bc.Bottom) || c(bc.Top) != c(bc.Left) {
+		return 0, Color{}, false
+	}
+	return w.Top, c(bc.Top), true
 }

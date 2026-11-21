@@ -236,7 +236,14 @@ func (c *cssParseCtx) atRule(r *csssyntax.AtRule, sheet *Stylesheet, layer int, 
 		c.group(r.Block, sheet, c.layerID(strings.TrimSpace(cond), layer), parents)
 	case "font-face":
 		if r.Block != nil {
-			sheet.FontFaces = append(sheet.FontFaces, c.descriptorDecls(r.Block))
+			var kept []Declaration
+			for _, d := range c.descriptorDecls(r.Block) {
+				if v, ok := fontFaceDescriptor(d.Property, d.Value); ok {
+					d.Value = v
+					kept = append(kept, d)
+				}
+			}
+			sheet.FontFaces = append(sheet.FontFaces, kept)
 		}
 	case "property":
 		// css-properties-values-api-1 §3: the prelude is one

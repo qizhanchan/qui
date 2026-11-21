@@ -230,6 +230,9 @@ func TestFilterInterpolation(t *testing.T) {
 		{"hue-rotate(0deg)", "hue-rotate(1turn)", 0.5, "hue-rotate(180deg)"},
 		{"blur(2px)", "sepia(1)", 0.4, "blur(2px)"},
 		{"blur(2px)", "sepia(1)", 0.6, "sepia(1)"},
+		{"drop-shadow(0px 0px 0px rgb(0, 0, 0))", "drop-shadow(10px 20px 4px rgb(0, 0, 0))", 0.5,
+			"drop-shadow(rgba(0, 0, 0, 1) 5px 10px 2px)"},
+		{"", "drop-shadow(10px 10px 10px rgb(255, 0, 0))", 0.5, "drop-shadow(rgba(255, 0, 0, 0.5) 5px 5px 5px)"},
 	}
 	for _, c := range cases {
 		if got := lerpFilter(c.a, c.b, c.t); got != c.want {
@@ -299,5 +302,35 @@ func TestWidthTransition(t *testing.T) {
 	w.tickAnimations(tr.start.Add(200 * time.Millisecond))
 	if got := w.Style().Width; got != 200 {
 		t.Errorf("final width = %v, want 200", got)
+	}
+}
+
+// TestMarginInsetTransition: margins and insets interpolate as px lengths
+// and settle on the styled value.
+func TestMarginInsetTransition(t *testing.T) {
+	_, res := renderWeb(t, `<!doctype html><html><head><style>
+#m { position: relative; left: 0px; margin-top: 0px; width: 10px; height: 10px; transition: left 100ms linear, margin-top 100ms linear }
+#m.on { left: 100px; margin-top: 40px }
+</style></head><body><div id=m></div></body></html>`)
+	m := res.ByID["m"].(*El)
+	m.SetClass("on")
+	res.Engine.FlushPendingStyles()
+	tr := m.anim.trans["left"]
+	if tr == nil || m.anim.trans["margin-top"] == nil {
+		t.Fatal("no left / margin-top transition")
+	}
+	m.tickAnimations(tr.start.Add(50 * time.Millisecond))
+	if got := m.Box.PosOffset.X; math.Abs(float64(got)-50) > 1 {
+		t.Errorf("left halfway = %v, want 50", got)
+	}
+	if got := m.Style().Margin.Top; math.Abs(float64(got)-20) > 1 {
+		t.Errorf("margin-top halfway = %v, want 20", got)
+	}
+	m.tickAnimations(tr.start.Add(200 * time.Millisecond))
+	if got := m.Box.PosOffset.X; got != 100 {
+		t.Errorf("final left = %v, want 100", got)
+	}
+	if got := m.Style().Margin.Top; got != 40 {
+		t.Errorf("final margin-top = %v, want 40", got)
 	}
 }
