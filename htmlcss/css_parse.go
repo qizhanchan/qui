@@ -1,0 +1,287 @@
+package htmlcss
+
+import (
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/qizhanchan/qui/htmlcss/internal/csssyntax"
+)
+
+// The stylesheet front end: css-syntax-3 parses the source into a rule
+// tree (htmlcss/internal/csssyntax), and this file turns the tree into the
+// engine's Stylesheet — style rules with their selectors and validated
+// declarations, conditional group rules evaluated, layers ranked, nested
+// rules (css-nesting-1) expanded in source order.
+
+// parseCSSIn parses a stylesheet for a document's viewport: @media and
+// vw / vh units evaluate against vp.
+func parseCSSIn(src string, vp viewportSize) *Stylesheet {
+	if vp[0] <= 0 {
+		vp[0] = defaultViewportWidth
+	}
+	if vp[1] <= 0 {
+		vp[1] = defaultViewport()[1]
+	}
+	sheet := &Stylesheet{}
+	ctx := &cssParseCtx{viewportW: vp[0], viewportH: vp[1], layers: map[string]int{}}
+	ss := csssyntax.ParseStylesheet(src, nil)
+	ctx.src = ss.Source
+	ctx.rules(ss.Rules, sheet, 0, nil)
+	ctx.rankLayers(sheet)
+	return sheet
+}
+
+// text returns the source text of component values, comments removed
+// (the engine's value code reads declaration text).
+func (c *cssParseCtx) text(vs []csssyntax.ComponentValue) string {
+	if len(vs) == 0 {
+		return ""
+	}
+	s := c.src[vs[0].Start:vs[len(vs)-1].End]
+	if strings.Contains(s, "/*") {
+		s = stripComments(s)
+	}
+	return strings.TrimSpace(s)
+}
+
+// declaration converts a css-syntax declaration: the name ASCII-lowercased
+// unless it is a custom property, the value as source text.
+func (c *cssParseCtx) declaration(d *csssyntax.Declaration) Declaration {
+	name := d.Name
+	// The declaration's own span (name through its last value token) is
+	// in c.src even where the value's tokens were re-read from a substring
+	// (the unicode-range descriptor).
+	val := ""
+	full := c.src[d.Start:d.End]
+	if i := strings.IndexByte(full, ':'); i >= 0 {
+		val = full[i+1:]
+		if strings.Contains(val, "/*") {
+			val = stripComments(val)
+		}
+		val = strings.TrimSpace(val)
+	}
+	if strings.HasPrefix(name, "--") {
+		val = strings.TrimSpace(d.OriginalText)
+	} else {
+		name = strings.ToLower(name)
+	}
+	return Declaration{Property: name, Value: val, Important: d.Important}
+}
+
+// propertyDecls converts a run of style declarations, dropping the ones
+// Chrome would reject (validDeclaration) and applying the value rewrites.
+func (c *cssParseCtx) propertyDecls(ds []csssyntax.Declaration) []Declaration {
+	out := make([]Declaration, 0, len(ds))
+	for i := range ds {
+		d := c.declaration(&ds[i])
+		if d.Value == "" && !strings.HasPrefix(d.Property, "--") {
+			continue
+		}
+		if !validDeclaration(d.Property, d.Value) {
+			continue
+		}
+		d.Value = finishDeclValue(d.Value, c.vp())
+		out = append(out, d)
+	}
+	return out
+}
+
+// descriptorDecls converts an at-rule's descriptors (no property check).
+func (c *cssParseCtx) descriptorDecls(b *csssyntax.Block) []Declaration {
+	var out []Declaration
+	add := func(ds []csssyntax.Declaration) {
+		for i := range ds {
+			d := c.declaration(&ds[i])
+			d.Value = finishDeclValue(d.Value, c.vp())
+			out = append(out, d)
+		}
+	}
+	add(b.Decls)
+	for _, r := range b.Rules {
+		if nd, ok := r.(*csssyntax.NestedDeclarations); ok {
+			add(nd.Decls)
+		}
+	}
+	return out
+}
+
+// rules adds a list of rules: a stylesheet's, a conditional group rule's
+// body or — with parents — the rules nested in a style rule.
+func (c *cssParseCtx) rules(rs []csssyntax.Rule, sheet *Stylesheet, layer int, parents []string) {
+	for _, r := range rs {
+		switch r := r.(type) {
+		case *csssyntax.QualifiedRule:
+			c.styleRule(c.text(r.Prelude), &r.Block, sheet, layer, parents)
+		case *csssyntax.NestedDeclarations:
+			// Declarations after a nested rule keep their place in the
+			// cascade order (css-nesting-1 §3.3): a rule of their own.
+			if parents != nil {
+				c.addStyleRule(strings.Join(parents, ", "), r.Decls, sheet, layer)
+			}
+		case *csssyntax.AtRule:
+			c.atRule(r, sheet, layer, parents)
+		}
+	}
+}
+
+// styleRule adds a style rule and the rules nested in it.
+func (c *cssParseCtx) styleRule(selText string, b *csssyntax.Block, sheet *Stylesheet, layer int, parents []string) {
+	if parents != nil {
+		selText = strings.Join(nestSelectors(parents, splitTopLevel(selText, ',')), ", ")
+	}
+	if selText == "" {
+		return
+	}
+	c.addStyleRule(selText, b.Decls, sheet, layer)
+	if len(b.Rules) > 0 {
+		own := []string{}
+		for _, g := range splitTopLevel(selText, ',') {
+			if g = strings.TrimSpace(g); g != "" {
+				own = append(own, g)
+			}
+		}
+		c.rules(b.Rules, sheet, layer, own)
+	}
+}
+
+func (c *cssParseCtx) addStyleRule(selText string, ds []csssyntax.Declaration, sheet *Stylesheet, layer int) {
+	rule := Rule{
+		Containers:   append([]string(nil), c.containers...),
+		Selectors:    parseSelectorList(selText),
+		Declarations: c.propertyDecls(ds),
+		Layer:        layer,
+	}
+	if len(rule.Selectors) > 0 && len(rule.Declarations) > 0 {
+		sheet.addRule(rule)
+	}
+}
+
+// group adds a conditional group rule's body: rules at top level, or —
+// inside a style rule — declarations for the parent selectors plus more
+// nested rules (css-nesting-1 §3.2).
+func (c *cssParseCtx) group(b *csssyntax.Block, sheet *Stylesheet, layer int, parents []string) {
+	if b == nil {
+		return
+	}
+	if parents == nil {
+		c.rules(b.Rules, sheet, layer, nil)
+		return
+	}
+	c.styleRule(strings.Join(parents, ", "), b, sheet, layer, nil)
+}
+
+// atRule handles an at-rule: conditional group rules recurse when their
+// condition holds, @layer opens (or orders) cascade layers, @font-face,
+// @property and @keyframes are collected, the rest is skipped.
+func (c *cssParseCtx) atRule(r *csssyntax.AtRule, sheet *Stylesheet, layer int, parents []string) {
+	cond := c.text(r.Prelude)
+	switch strings.ToLower(r.Name) {
+	case "media":
+		if r.Block != nil && mediaMatchesSize(strings.ToLower(cond), c.viewportW, c.viewportH) {
+			c.group(r.Block, sheet, layer, parents)
+		}
+	case "supports":
+		if r.Block != nil && supportsMatches(cond) {
+			c.group(r.Block, sheet, layer, parents)
+		}
+	case "container":
+		if r.Block == nil {
+			return
+		}
+		cond = strings.ToLower(cond)
+		if !slices.Contains(sheet.ContainerConditions, cond) {
+			sheet.ContainerConditions = append(sheet.ContainerConditions, cond)
+		}
+		c.containers = append(c.containers, cond)
+		c.group(r.Block, sheet, layer, parents)
+		c.containers = c.containers[:len(c.containers)-1]
+	case "layer":
+		if r.Block == nil {
+			// `@layer a, b;` fixes the layers' order.
+			for _, n := range strings.Split(cond, ",") {
+				if n = strings.TrimSpace(n); n != "" {
+					c.layerID(n, layer)
+				}
+			}
+			return
+		}
+		c.group(r.Block, sheet, c.layerID(strings.TrimSpace(cond), layer), parents)
+	case "font-face":
+		if r.Block != nil {
+			sheet.FontFaces = append(sheet.FontFaces, c.descriptorDecls(r.Block))
+		}
+	case "property":
+		if r.Block == nil || !strings.HasPrefix(cond, "--") || len(cond) > 256 || strings.ContainsAny(cond, " \t\r\n") {
+			return
+		}
+		var def PropertyDef
+		var syntax, inherits bool
+		for _, d := range c.descriptorDecls(r.Block) {
+			switch d.Property {
+			case "syntax":
+				syntax = strings.Trim(d.Value, `"'`) != ""
+			case "inherits":
+				inherits = d.Value == "true" || d.Value == "false"
+				def.Inherited = d.Value == "true"
+			case "initial-value":
+				def.Initial = d.Value
+			}
+		}
+		if syntax && inherits {
+			if sheet.Properties == nil {
+				sheet.Properties = map[string]PropertyDef{}
+			}
+			sheet.Properties[cond] = def
+		}
+	case "keyframes", "-webkit-keyframes":
+		if r.Block == nil {
+			return
+		}
+		if name := strings.Trim(strings.TrimSpace(cond), `"'`); name != "" {
+			if sheet.Keyframes == nil {
+				sheet.Keyframes = map[string][]keyframe{}
+			}
+			sheet.Keyframes[name] = c.keyframes(r.Block)
+		}
+	default:
+		// @scope and @starting-style are not modeled; @import is the
+		// host's; @page, @counter-style, … do not style elements here.
+	}
+}
+
+// keyframes reads an @keyframes body (css-animations-1 §3).
+func (c *cssParseCtx) keyframes(b *csssyntax.Block) []keyframe {
+	var out []keyframe
+	for _, r := range b.Rules {
+		q, ok := r.(*csssyntax.QualifiedRule)
+		if !ok {
+			continue
+		}
+		decls := map[string]string{}
+		for _, d := range c.propertyDecls(q.Decls) {
+			decls[d.Property] = d.Value
+		}
+		for _, s := range strings.Split(c.text(q.Prelude), ",") {
+			s = strings.ToLower(strings.TrimSpace(s))
+			var off float32
+			switch {
+			case s == "from":
+				off = 0
+			case s == "to":
+				off = 1
+			case strings.HasSuffix(s, "%"):
+				f, ok := parseFloat(strings.TrimSuffix(s, "%"))
+				if !ok {
+					continue
+				}
+				off = f / 100
+			default:
+				continue
+			}
+			out = append(out, keyframe{offset: off, decls: decls})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].offset < out[j].offset })
+	return out
+}

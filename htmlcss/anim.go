@@ -2,7 +2,6 @@ package htmlcss
 
 import (
 	"math"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -27,49 +26,6 @@ import (
 type keyframe struct {
 	offset float32 // 0..1
 	decls  map[string]string
-}
-
-// parseKeyframes parses the body of an @keyframes rule.
-func parseKeyframes(block string, vp viewportSize) []keyframe {
-	var out []keyframe
-	p := &cssParser{src: block}
-	for {
-		p.skipSpaces()
-		if p.eof() {
-			break
-		}
-		sel := strings.TrimSpace(p.readUntil('{'))
-		if p.eof() {
-			break
-		}
-		p.pos++ // '{'
-		body := p.readBalancedBlock()
-		decls := map[string]string{}
-		for _, d := range parsePropertyDeclarationsIn(body, vp) {
-			decls[strings.ToLower(d.Property)] = d.Value
-		}
-		for _, s := range strings.Split(sel, ",") {
-			s = strings.ToLower(strings.TrimSpace(s))
-			var off float32
-			switch {
-			case s == "from":
-				off = 0
-			case s == "to":
-				off = 1
-			case strings.HasSuffix(s, "%"):
-				f, ok := parseFloat(strings.TrimSuffix(s, "%"))
-				if !ok {
-					continue
-				}
-				off = f / 100
-			default:
-				continue
-			}
-			out = append(out, keyframe{offset: off, decls: decls})
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].offset < out[j].offset })
-	return out
 }
 
 // --- timing functions ---

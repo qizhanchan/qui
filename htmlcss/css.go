@@ -318,27 +318,12 @@ func ParseCSSViewport(src string, viewportW float32) *Stylesheet {
 	return parseCSSIn(src, viewportSize{viewportW, defaultViewport()[1]})
 }
 
-// parseCSSIn is ParseCSSViewport for a document's viewport: @media and
-// vw / vh units evaluate against vp.
-func parseCSSIn(src string, vp viewportSize) *Stylesheet {
-	if vp[0] <= 0 {
-		vp[0] = defaultViewportWidth
-	}
-	if vp[1] <= 0 {
-		vp[1] = defaultViewport()[1]
-	}
-	viewportW := vp[0]
-	sheet := &Stylesheet{}
-	ctx := &cssParseCtx{viewportW: viewportW, viewportH: vp[1], layers: map[string]int{}}
-	ctx.parseBlock(stripComments(src), sheet, 0, nil)
-	ctx.rankLayers(sheet)
-	return sheet
-}
-
 // cssParseCtx carries what a stylesheet parse shares across nested
 // blocks: the viewport @media / @container evaluate against, and the
 // cascade layers.
 type cssParseCtx struct {
+	// src is the preprocessed source the rule tree's spans index into.
+	src       string
 	viewportW float32
 	viewportH float32
 	// layers maps a layer's full name (`a.b` for b nested in a) to its id
@@ -413,161 +398,6 @@ func (c *cssParseCtx) rankLayers(sheet *Stylesheet) {
 	}
 }
 
-// parseBlock parses a list of rules (a stylesheet, or the body of a
-// conditional group rule). layer is the cascade layer the rules belong to
-// (0 = unlayered). parents, when set, are the selectors of the style rule
-// this block is nested in (CSS Nesting: a conditional rule inside a style
-// rule).
-func (c *cssParseCtx) parseBlock(src string, sheet *Stylesheet, layer int, parents []string) {
-	p := &cssParser{src: src}
-	for !p.eof() {
-		p.skipSpaces()
-		if p.eof() {
-			break
-		}
-		// A statement at-rule (@charset, @import, `@layer a, b;`) ends at
-		// its ';' and has no block. Without this, readSelector would run
-		// on to the NEXT rule's '{' and swallow that rule's selector.
-		if p.src[p.pos] == '@' {
-			rest := p.src[p.pos:]
-			if semi := strings.IndexByte(rest, ';'); semi >= 0 {
-				if brace := strings.IndexByte(rest, '{'); brace < 0 || semi < brace {
-					stmt := strings.TrimSpace(rest[:semi])
-					if names, ok := strings.CutPrefix(stmt, "@layer"); ok {
-						// `@layer a, b;` fixes the layers' order.
-						for _, n := range strings.Split(names, ",") {
-							if n = strings.TrimSpace(n); n != "" {
-								c.layerID(n, layer)
-							}
-						}
-					}
-					p.pos += semi + 1
-					continue
-				}
-			}
-		}
-		selText := strings.TrimSpace(p.readSelector())
-		if p.eof() {
-			break
-		}
-		p.pos++ // consume '{'
-		if strings.HasPrefix(selText, "@") {
-			block := p.readBalancedBlock() // inner rules, braces balanced
-			c.atRule(selText, block, sheet, layer, parents)
-			continue
-		}
-		body := p.readBalancedBlock()
-		if selText == "" {
-			continue
-		}
-		c.styleRule(selText, body, sheet, layer, parents)
-	}
-}
-
-// atRule handles a block at-rule: conditional group rules recurse when
-// their condition holds, @layer opens a cascade layer, @font-face is
-// collected, the rest is skipped.
-func (c *cssParseCtx) atRule(prelude, block string, sheet *Stylesheet, layer int, parents []string) {
-	name := prelude
-	cond := ""
-	if i := strings.IndexAny(prelude, " \t\n("); i > 0 {
-		name, cond = prelude[:i], strings.TrimSpace(prelude[i:])
-	}
-	switch strings.ToLower(name) {
-	case "@media":
-		if mediaMatchesSize(cond, c.viewportW, c.viewportH) {
-			c.nestedGroup(block, sheet, layer, parents)
-		}
-	case "@supports":
-		if supportsMatches(cond) {
-			c.nestedGroup(block, sheet, layer, parents)
-		}
-	case "@container":
-		if !slices.Contains(sheet.ContainerConditions, cond) {
-			sheet.ContainerConditions = append(sheet.ContainerConditions, cond)
-		}
-		c.containers = append(c.containers, cond)
-		c.nestedGroup(block, sheet, layer, parents)
-		c.containers = c.containers[:len(c.containers)-1]
-	case "@layer":
-		c.nestedGroup(block, sheet, c.layerID(strings.TrimSpace(cond), layer), parents)
-	case "@scope", "@starting-style":
-		// Not modeled: @starting-style only matters for transitions.
-	case "@font-face":
-		sheet.FontFaces = append(sheet.FontFaces, parseDeclarationsIn(block, c.vp()))
-	case "@property":
-		if !strings.HasPrefix(cond, "--") || len(cond) > 256 || strings.ContainsAny(cond, " \t\r\n") {
-			return
-		}
-		var def PropertyDef
-		var syntax, inherits bool
-		for _, d := range parseDeclarationsIn(block, c.vp()) {
-			switch d.Property {
-			case "syntax":
-				syntax = strings.Trim(d.Value, `"'`) != ""
-			case "inherits":
-				inherits = d.Value == "true" || d.Value == "false"
-				def.Inherited = d.Value == "true"
-			case "initial-value":
-				def.Initial = d.Value
-			}
-		}
-		if syntax && inherits {
-			if sheet.Properties == nil {
-				sheet.Properties = map[string]PropertyDef{}
-			}
-			sheet.Properties[cond] = def
-		}
-	case "@keyframes", "@-webkit-keyframes":
-		if name := strings.Trim(strings.TrimSpace(cond), `"'`); name != "" {
-			if sheet.Keyframes == nil {
-				sheet.Keyframes = map[string][]keyframe{}
-			}
-			sheet.Keyframes[name] = parseKeyframes(block, c.vp())
-		}
-	default:
-		// @keyframes, @page, @property, @counter-style, … are skipped.
-	}
-}
-
-// nestedGroup parses a conditional group's body: rules at top level, or —
-// inside a style rule — declarations for the parent selectors plus more
-// nested rules.
-func (c *cssParseCtx) nestedGroup(block string, sheet *Stylesheet, layer int, parents []string) {
-	if parents == nil {
-		c.parseBlock(block, sheet, layer, nil)
-		return
-	}
-	c.styleRule(strings.Join(parents, ", "), block, sheet, layer, nil)
-}
-
-// styleRule adds a style rule; its body may hold nested rules (CSS
-// Nesting), which are expanded against selText.
-func (c *cssParseCtx) styleRule(selText, body string, sheet *Stylesheet, layer int, parents []string) {
-	if parents != nil {
-		selText = strings.Join(nestSelectors(parents, splitTopLevel(selText, ',')), ", ")
-	}
-	decls, nested := splitNestedBody(body)
-	rule := Rule{
-		Containers:   append([]string(nil), c.containers...),
-		Selectors:    parseSelectorList(selText),
-		Declarations: parsePropertyDeclarationsIn(decls, c.vp()),
-		Layer:        layer,
-	}
-	if len(rule.Selectors) > 0 && len(rule.Declarations) > 0 {
-		sheet.addRule(rule)
-	}
-	if nested != "" {
-		own := []string{}
-		for _, g := range splitTopLevel(selText, ',') {
-			if g = strings.TrimSpace(g); g != "" {
-				own = append(own, g)
-			}
-		}
-		c.parseBlock(nested, sheet, layer, own)
-	}
-}
-
 // nestSelectors expands nested selectors against their parents: `&` is
 // replaced by the parent, and a selector without `&` is a descendant of it
 // (a leading combinator relates it to the parent).
@@ -588,51 +418,6 @@ func nestSelectors(parents, nested []string) []string {
 		}
 	}
 	return out
-}
-
-// splitNestedBody separates a style rule's declarations from the rules
-// nested in it (CSS Nesting). A chunk that opens a '{' before its ';' is
-// a nested rule (or a nested conditional at-rule).
-func splitNestedBody(body string) (decls, nested string) {
-	if strings.IndexByte(body, '{') < 0 {
-		return body, ""
-	}
-	var d, n strings.Builder
-	p := &cssParser{src: body}
-	for !p.eof() {
-		start := p.pos
-		// Scan to the first top-level ';' or '{'.
-		depth := 0
-		for !p.eof() {
-			if p.skipString() {
-				continue
-			}
-			ch := p.src[p.pos]
-			if ch == '(' || ch == '[' {
-				depth++
-			} else if (ch == ')' || ch == ']') && depth > 0 {
-				depth--
-			} else if depth == 0 && (ch == ';' || ch == '{') {
-				break
-			}
-			p.pos++
-		}
-		if p.eof() {
-			d.WriteString(body[start:])
-			break
-		}
-		if p.src[p.pos] == ';' {
-			p.pos++
-			d.WriteString(body[start:p.pos])
-			continue
-		}
-		p.pos++ // '{'
-		inner := p.readBalancedBlock()
-		n.WriteString(body[start : p.pos-len(inner)-1])
-		n.WriteString(inner)
-		n.WriteString("}\n")
-	}
-	return d.String(), n.String()
 }
 
 // addRule appends a parsed style rule and records what it needs from the
@@ -922,31 +707,6 @@ func simpleHasPseudoFunc(simple simpleSelector, pred func(pseudoKind) bool) bool
 		}
 	}
 	return false
-}
-
-// readBalancedBlock reads from just after a '{' up to its matching '}',
-// returning the inner text and consuming the closing brace.
-func (p *cssParser) readBalancedBlock() string {
-	start := p.pos
-	depth := 1
-	for p.pos < len(p.src) {
-		if p.skipString() {
-			continue
-		}
-		switch p.src[p.pos] {
-		case '{':
-			depth++
-		case '}':
-			depth--
-			if depth == 0 {
-				inner := p.src[start:p.pos]
-				p.pos++ // consume matching '}'
-				return inner
-			}
-		}
-		p.pos++
-	}
-	return p.src[start:p.pos]
 }
 
 // parseRelativeSelectorList parses :has()'s argument: comma-separated
@@ -2155,69 +1915,6 @@ func stringEnd(s string, i int) int {
 		}
 	}
 	return len(s)
-}
-
-// skipString advances past a string literal or escaped character at the
-// cursor. Both are opaque to block scanning: escaped quotes in identifiers
-// do not open strings, and escaped braces do not open or close blocks.
-func (p *cssParser) skipString() bool {
-	if p.src[p.pos] == '\\' {
-		p.pos = skipEscape(p.src, p.pos)
-		return true
-	}
-	if c := p.src[p.pos]; c == '"' || c == '\'' {
-		p.pos = stringEnd(p.src, p.pos)
-		return true
-	}
-	return false
-}
-
-type cssParser struct {
-	src string
-	pos int
-}
-
-func (p *cssParser) eof() bool { return p.pos >= len(p.src) }
-
-func (p *cssParser) skipSpaces() {
-	for !p.eof() && isSpace(p.src[p.pos]) {
-		p.pos++
-	}
-}
-
-func (p *cssParser) readUntil(delim byte) string {
-	start := p.pos
-	for !p.eof() && p.src[p.pos] != delim {
-		if !p.skipString() {
-			p.pos++
-		}
-	}
-	return p.src[start:p.pos]
-}
-
-// readSelector reads a selector prelude up to the block-opening '{',
-// ignoring '{' that appears inside `[...]` (attribute values may contain
-// braces). Stops at EOF or the '{'.
-func (p *cssParser) readSelector() string {
-	start := p.pos
-	depth := 0
-	for !p.eof() {
-		if p.skipString() {
-			continue
-		}
-		c := p.src[p.pos]
-		if c == '[' {
-			depth++
-		} else if c == ']' {
-			if depth > 0 {
-				depth--
-			}
-		} else if c == '{' && depth == 0 {
-			break
-		}
-		p.pos++
-	}
-	return p.src[start:p.pos]
 }
 
 // ruleIndex buckets a stylesheet's rules by the subject compound of their
