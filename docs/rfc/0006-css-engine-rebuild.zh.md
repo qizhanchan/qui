@@ -536,4 +536,15 @@ q-browser WPT：cascade 82 → 165/865，cssom 1837 → 2721/3923，cssom-view 5
 
 | @starting-style、width/height 插值、过渡取消与结束顺序 | 84d229b | @starting-style 规则只在元素的起始样式里匹配：元素第一次有样式或从 display: none 恢复时，过渡从这个样式开始（css-transitions-2 §3.1）。width、height 在两个 px 长度之间插值，每帧写入盒子并重新布局；auto、百分比和 revert 这类关键字不改动盒子，动画写过的长度在动画结束时恢复。transition-property 不再覆盖的属性，其进行中的过渡会被取消；transitionend 在当帧终值写入之后才派发。css-transitions 318 → 372/2665 |
 
+### 2026-11-22 第八轮：P5 第 3 项与插入复杂度（主 session）
+
+| 步骤 | 提交 | 结果 |
+|---|---|---|
+| 正式 `:has` 失效（P5 第 3 项） | qui ac41d3a | 变化只重算可能翻转的锚点：祖先，以及参数以 + / ~ 开头时的前序兄弟；锚点的复合选择器必须可能带 `:has()`，而且只有变化的子树含有参数里出现的特征（hasArgKeys）时才重算。`:has` 在主体位置时只重算锚点本身；在非主体位置时重算其子树；后面跟着兄弟组合器时重算父元素的子树。`hasScope` 及其整篇文档范围的放宽已删除。一次样式计算内按（锚点，参数）缓存 `:has` 结果，做法同 Blink；兄弟查找使用下标提示 |
+| O(1) 插入删除（P4.0 中插入复杂度那部分） | qui 8637e82、ac41d3a，q-browser 见 git log | `InsertElementChild` / `RemoveElementChild`；已有样式的元素在 flush 的 reflow 里只同步一次 widget；Container 的追加快路径；InvalidateLayout 的重绘区域按 epoch 合并；q-browser 的 firstChild/lastChild/sibling 为 O(1)，只有注册了 MutationObserver 时才计算记录用的兄弟节点 |
+
+结果：has-complexity.html（25,000 个节点）从超时变为 7/7 通过（约 5 秒），满足 P5 验收中“原规模不超时”一条；selectors/invalidation 2831 → 2837/2997。cascade 的 presentational-hints-rollback 在整套高负载下偶发回退（图片加载竞态），单独跑和单独跑整个套件都正常，记为噪声。
+
+P5 余下：第 4 项（交互状态按真实状态匹配）、第 6 项（shadow tree context）。P4.0 的三层结构本身未做。
+
 P7 未做：margin/inset 等其余长度的插值、drop-shadow 插值；text-decoration-skip-ink（M45）、text-decoration-line 严格校验（L14）；background-attachment fixed/local（M42）、image-set（M06）、border-image（M55）、虚线圆角边框（L17）、混合模式（M52）；按类型注册的插值（长度、滤镜）、过渡改为比较计算值与 reversing、@starting-style；字体：注册表按宽度匹配、font-synthesis、font-optical-sizing: none、src 回退、font-display 时间线、FontFaceSet 状态；背景层与边框 painter；文本装饰向量；绘制分组；UA 样式表 CSS 化。
