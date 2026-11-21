@@ -39,7 +39,7 @@ import (
 // table's own computed style (its border/background paint normally).
 func (e *El) buildTable(cs *ComputedStyle) {
 	rows := gatherTableRows(e, cs)
-	caption, capBottom := gatherCaption(e)
+	caption, capBottom := gatherCaption(e, cs)
 
 	// A caption occupies its own full-width grid row (top or bottom); data
 	// rows shift down by one when the caption sits on top.
@@ -69,9 +69,18 @@ func (e *El) buildTable(cs *ComputedStyle) {
 				col++
 			}
 			cspan := min(spanAttr(ke, "colspan"), maxColSpan)
-			// A rowspan never reaches past the table's last row; clamping
-			// here also keeps a hostile value from filling `occupied`.
-			rspan := min(spanAttr(ke, "rowspan"), len(rows)-r)
+			// A rowspan never reaches past the end of its row group
+			// (thead / tbody / tfoot), and rowspan=0 spans to that end
+			// (HTML §4.9.12.1, the table processing model); clamping here
+			// also keeps a hostile value from filling `occupied`.
+			groupEnd := r + 1
+			for groupEnd < len(rows) && rows[groupEnd].elParent == tr.elParent {
+				groupEnd++
+			}
+			rspan := rowSpanAttr(ke)
+			if rspan == 0 || rspan > groupEnd-r {
+				rspan = groupEnd - r
+			}
 			places = append(places, placed{ke, col, r, cspan, rspan})
 			for rr := r; rr < r+rspan; rr++ {
 				for cc := col; cc < col+cspan; cc++ {
@@ -127,12 +136,12 @@ func (e *El) buildTable(cs *ComputedStyle) {
 	e.borderCollapse = strings.EqualFold(strings.TrimSpace(cs.raw["border-collapse"]), "collapse")
 	e.tableCols = nCols
 	e.tableDataRows = nDataRows
-	gap := tableSpacing(cs)
+	gapH, gapV := tableSpacing(cs)
 	if e.borderCollapse {
-		gap = 0
+		gapH, gapV = 0, 0
 	}
 	tl.collapse = e.borderCollapse
-	tl.grid = qui.GridLayout{Columns: make([]qui.GridTrack, nCols), Rows: rowTracks, ColGap: gap, RowGap: gap}
+	tl.grid = qui.GridLayout{Columns: make([]qui.GridTrack, nCols), Rows: rowTracks, ColGap: gapH, RowGap: gapV}
 	e.LayoutEngine = tl
 
 	// Assign explicit grid placement to each cell and collect them as this
@@ -170,14 +179,14 @@ func (e *El) buildTable(cs *ComputedStyle) {
 		st.BorderSize /= 2
 		st.BorderWidths = qui.Insets{Top: st.BorderWidths.Top / 2, Right: st.BorderWidths.Right / 2, Bottom: st.BorderWidths.Bottom / 2, Left: st.BorderWidths.Left / 2}
 	}
-	if gap > 0 {
+	if gapH > 0 || gapV > 0 {
 		// border-spacing also separates the outer cells from the table's
 		// edge (the separated borders model): inset the grid by it.
 		qui.UpdateStyle(&e.Box, func(st *qui.Style) {
-			st.Padding.Top += gap
-			st.Padding.Right += gap
-			st.Padding.Bottom += gap
-			st.Padding.Left += gap
+			st.Padding.Top += gapV
+			st.Padding.Right += gapH
+			st.Padding.Bottom += gapV
+			st.Padding.Left += gapH
 		})
 	}
 	e.setContainerChildren(cells)
@@ -595,15 +604,16 @@ func cellBorderSource(cs *ComputedStyle) (float32, qui.Color, bool) {
 }
 
 // gatherCaption returns the table's first <caption> child (or nil) and
-// whether caption-side:bottom was requested (default top).
-func gatherCaption(table *El) (*El, bool) {
+// whether it sits below the table: its computed caption-side, which the
+// cascade gives it from any rule or from an ancestor (the property is
+// inherited; css-tables-3 §caption-side-property).
+func gatherCaption(table *El, tableCS *ComputedStyle) (*El, bool) {
 	for _, k := range table.elementKids {
 		if ke, ok := k.(*El); ok && ke.tag == "caption" {
-			side := ""
-			if v, has := ke.attrs["style"]; has {
-				side = inlineDeclValue(v, "caption-side")
+			if ccs := table.childStyle(ke, tableCS); ccs != nil {
+				return ke, ccs.CaptionBottom
 			}
-			return ke, strings.EqualFold(strings.TrimSpace(side), "bottom")
+			return ke, false
 		}
 	}
 	return nil, false
@@ -803,13 +813,41 @@ func spanAttr(e *El, name string) int {
 	return 1
 }
 
-// tableSpacing maps CSS border-spacing (single length) to the grid gap used
-// between cells. Defaults to 0 (author borders provide separation).
-func tableSpacing(cs *ComputedStyle) float32 {
-	if v, ok := cs.raw["border-spacing"]; ok {
-		if px, ok := parseLength(firstField(v), cs.FontSize, 0); ok {
-			return px
+// rowSpanAttr reads rowspan: 0 means "to the end of the row group", a
+// missing or invalid value 1, and HTML caps it at 65534.
+func rowSpanAttr(e *El) int {
+	v, err := strconv.Atoi(strings.TrimSpace(e.attrs["rowspan"]))
+	switch {
+	case err != nil || v < 0:
+		return 1
+	case v > 65534:
+		return 65534
+	}
+	return v
+}
+
+// tableSpacing maps CSS border-spacing to the gaps between cells: the
+// horizontal (column) and vertical (row) spacing. One length sets both,
+// two set them in that order (css-tables-3 §border-spacing-property).
+// Defaults to 0 (author borders provide separation).
+func tableSpacing(cs *ComputedStyle) (h, v float32) {
+	val, ok := cs.raw["border-spacing"]
+	if !ok {
+		return 0, 0
+	}
+	f := strings.Fields(val)
+	if len(f) == 0 || len(f) > 2 {
+		return 0, 0
+	}
+	h, ok = parseLength(f[0], cs.FontSize, 0)
+	if !ok || h < 0 {
+		return 0, 0
+	}
+	v = h
+	if len(f) == 2 {
+		if v, ok = parseLength(f[1], cs.FontSize, 0); !ok || v < 0 {
+			return 0, 0
 		}
 	}
-	return 0
+	return h, v
 }

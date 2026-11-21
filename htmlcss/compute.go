@@ -97,6 +97,9 @@ type ComputedStyle struct {
 	// or px when TabSizePx is set. Initial: 8 spaces.
 	TabSize   float32
 	TabSizePx bool
+	// CaptionBottom is caption-side: bottom (inherited; css-tables-3
+	// §caption-side-property). Initial: top.
+	CaptionBottom bool
 	// LigatureFeatures (font-variant-ligatures) and FeatureSettings
 	// (font-feature-settings) are OpenType feature switches in qui.Font
 	// form ("-calt", "ss01=2"), both inherited; the shaper applies them in
@@ -1042,6 +1045,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		cs.TextAlign = parent.TextAlign
 		cs.TextAlignSide = parent.TextAlignSide
 		cs.TabSize, cs.TabSizePx = parent.TabSize, parent.TabSizePx
+		cs.CaptionBottom = parent.CaptionBottom
 		cs.TextIndentPct = parent.TextIndentPct
 		cs.TextTransform = parent.TextTransform
 		cs.CenterBlocks = parent.CenterBlocks
@@ -1349,6 +1353,14 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 			cs.TextIndent, cs.TextIndentPct = 0, pct
 		} else if px, ok := parseLength(v, fs, 0); ok {
 			cs.TextIndent, cs.TextIndentPct = px, 0
+		}
+	}
+	if v, ok := m["caption-side"]; ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "bottom":
+			cs.CaptionBottom = true
+		case "top":
+			cs.CaptionBottom = false
 		}
 	}
 	if v, ok := m["tab-size"]; ok {
