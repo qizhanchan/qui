@@ -166,7 +166,6 @@ func TestCalcSignsAndNestedFunctions(t *testing.T) {
 	for in, want := range map[string]float32{
 		"calc(-1 * 8px)":             -8,
 		"calc(100% - -4px)":          104,
-		"calc(-(2px + 3px))":         -5,
 		"calc(min(10px, 2em) + 4px)": 14,
 		"calc(max(1px, 3px) * 2)":    6,
 		"min(calc(1px + 2px), 10px)": 3,

@@ -1,7 +1,6 @@
 package htmlcss
 
 import (
-	"math"
 	"strconv"
 	"strings"
 
@@ -378,53 +377,6 @@ func resolveRemUnits(v string, rem float32) string {
 	return absolutizeLengths(v, unitsRem, &unitContext{rem: rem})
 }
 
-// mapOutsideStrings applies fn to the parts of a declared value outside
-// quoted strings and url(...) (css-syntax-3 §4: each is one token, never a
-// dimension), keeping those verbatim.
-func mapOutsideStrings(v string, fn func(string) string) string {
-	if !strings.ContainsAny(v, `"'`) && !strings.Contains(strings.ToLower(v), "url(") {
-		return fn(v)
-	}
-	var b strings.Builder
-	start := 0
-	for i := 0; i < len(v); {
-		c := v[i]
-		end := -1
-		switch {
-		case c == '"' || c == '\'':
-			end = skipToByte(v, i+1, c)
-		case (c == 'u' || c == 'U') && i+4 <= len(v) && strings.EqualFold(v[i:i+4], "url(") &&
-			(i == 0 || !isIdentByte(v[i-1])):
-			end = skipToByte(v, i+4, ')')
-		}
-		if end < 0 {
-			i++
-			continue
-		}
-		if i > start {
-			b.WriteString(fn(v[start:i]))
-		}
-		b.WriteString(v[i:end])
-		start, i = end, end
-	}
-	if start < len(v) {
-		b.WriteString(fn(v[start:]))
-	}
-	return b.String()
-}
-
-// skipToByte returns the index just past the first unescaped c at or after
-// i (len(v) when there is none).
-func skipToByte(v string, i int, c byte) int {
-	for i < len(v) && v[i] != c {
-		if v[i] == '\\' {
-			i++
-		}
-		i++
-	}
-	return min(i+1, len(v))
-}
-
 // parseLength converts a CSS length to logical pixels. em is relative to
 // the supplied font size; rem to remPx; % returns a fraction of pct
 // (caller passes the reference). Returns ok=false for unparseable/auto.
@@ -433,19 +385,13 @@ func parseLength(s string, fontSize, pctRef float32) (float32, bool) {
 	if s == "" || s == "auto" || s == "none" {
 		return 0, false
 	}
-	if strings.HasPrefix(s, "round(") {
-		return parseRound(s, fontSize, pctRef)
-	}
-	if strings.HasPrefix(s, "calc(") {
-		return parseCalc(s, fontSize, pctRef)
-	}
-	if strings.HasPrefix(s, "(") {
-		// A calc() nested in min()/max() reaches here with its "calc"
-		// already rewritten to a bare paren by the outer parseCalc.
-		return parseCalc(s, fontSize, pctRef)
-	}
-	if strings.HasPrefix(s, "min(") || strings.HasPrefix(s, "max(") || strings.HasPrefix(s, "clamp(") {
-		return parseMinMaxClamp(s, fontSize, pctRef)
+	if i := strings.IndexByte(s, '('); i >= 0 && strings.HasSuffix(s, ")") {
+		if i == 0 {
+			return mathLength("calc"+s, fontSize, pctRef)
+		}
+		if isMathFunction(s[:i]) {
+			return mathLength(s, fontSize, pctRef)
+		}
 	}
 	switch {
 	case strings.HasSuffix(s, "px"):
@@ -498,50 +444,6 @@ var cssPxPerUnit = [...]struct {
 	{"in", 96}, {"pt", 96.0 / 72}, {"pc", 16},
 }
 
-// parseLengthOrNumber is parseLength that also takes a bare number: a
-// calc() operand (`calc(2 * 8px)`), whose type checking is not modeled.
-func parseLengthOrNumber(s string, fontSize, pctRef float32) (float32, bool) {
-	if v, ok := parseLength(s, fontSize, pctRef); ok {
-		return v, true
-	}
-	return parseFloat(s)
-}
-
-// parseRound resolves CSS Values 4 round() with the optional rounding strategy.
-func parseRound(s string, fs, ref float32) (float32, bool) {
-	if !strings.HasSuffix(s, ")") {
-		return 0, false
-	}
-	args := splitTopLevelCommas(s[len("round(") : len(s)-1])
-	strategy := "nearest"
-	if len(args) == 3 {
-		strategy = strings.TrimSpace(args[0])
-		args = args[1:]
-	}
-	if len(args) != 2 {
-		return 0, false
-	}
-	value, ok := parseCalc("("+args[0]+")", fs, ref)
-	step, okStep := parseLength(args[1], fs, ref)
-	if !ok || !okStep || step <= 0 {
-		return 0, false
-	}
-	q := float64(value / step)
-	switch strategy {
-	case "nearest":
-		q = math.Floor(q + 0.5)
-	case "up":
-		q = math.Ceil(q)
-	case "down":
-		q = math.Floor(q)
-	case "to-zero":
-		q = math.Trunc(q)
-	default:
-		return 0, false
-	}
-	return float32(q) * step, true
-}
-
 // parseLengthPct parses a length that may depend on a percentage: a plain
 // length (frac 0), a percentage, or a calc() mixing them — `calc(100% -
 // 2rem)` is frac 1 with px -32. calc() is linear in its percentages, so
@@ -557,15 +459,10 @@ func parseLengthPct(v string, fs float32) (px, frac float32, hasPct, ok bool) {
 		f, ok := parseFloat(strings.TrimSuffix(s, "%"))
 		return 0, f / 100, true, ok
 	}
-	if !strings.HasPrefix(s, "calc(") {
-		return 0, 0, false, false // min()/max() with % are not linear
-	}
-	v0, ok0 := parseLength(s, fs, 0)
-	v1, ok1 := parseLength(s, fs, 1)
-	if !ok0 || !ok1 {
-		return 0, 0, false, false
-	}
-	return v0, v1 - v0, true, true
+	// A math function is px + a fraction of the basis while it is linear
+	// in its percentages (calc.go); min() / max() / … over a percentage
+	// need the basis.
+	return mathLengthPct(s, fs)
 }
 
 // pctInsideMathFn reports whether a percentage sits inside a min() / max()
@@ -601,66 +498,6 @@ func pctInsideMathFn(v string) bool {
 	return false
 }
 
-// parseMinMaxClamp evaluates the CSS math functions min()/max()/clamp() to
-// logical pixels. Each argument is resolved via parseLength (so calc()/px/%/em
-// nest freely). clamp(min, val, max) returns val clamped to [min, max]. Any
-// unparseable argument fails the whole function.
-func parseMinMaxClamp(s string, fontSize, pctRef float32) (float32, bool) {
-	open := strings.IndexByte(s, '(')
-	if open < 0 || !strings.HasSuffix(s, ")") {
-		return 0, false
-	}
-	fn := s[:open]
-	args := splitTopLevelCommas(s[open+1 : len(s)-1])
-	vals := make([]float32, 0, len(args))
-	for _, a := range args {
-		a = strings.TrimSpace(a)
-		v, ok := parseLength(a, fontSize, pctRef)
-		if !ok {
-			// Math function arguments are calc sums: `min(100% - 4rem, 70rem)`,
-			// or a nested calc() whose name parseCalc stripped to "(".
-			v, ok = parseCalc("("+a+")", fontSize, pctRef)
-		}
-		if !ok {
-			return 0, false
-		}
-		vals = append(vals, v)
-	}
-	switch fn {
-	case "min":
-		if len(vals) == 0 {
-			return 0, false
-		}
-		m := vals[0]
-		for _, v := range vals[1:] {
-			if v < m {
-				m = v
-			}
-		}
-		return m, true
-	case "max":
-		if len(vals) == 0 {
-			return 0, false
-		}
-		m := vals[0]
-		for _, v := range vals[1:] {
-			if v > m {
-				m = v
-			}
-		}
-		return m, true
-	case "clamp":
-		if len(vals) != 3 {
-			return 0, false
-		}
-		// css-values-4 §10.3: clamp(MIN, VAL, MAX) is max(MIN, min(VAL,
-		// MAX)), so MIN wins when it exceeds MAX.
-		lo, val, hi := vals[0], vals[1], vals[2]
-		return max(lo, min(val, hi)), true
-	}
-	return 0, false
-}
-
 // splitTopLevelCommas splits on commas that are not nested inside parentheses,
 // so nested calc()/min()/… arguments stay intact.
 func splitTopLevelCommas(s string) []string {
@@ -683,25 +520,6 @@ func splitTopLevelCommas(s string) []string {
 	return out
 }
 
-// parseCalc evaluates a CSS calc() expression to logical pixels. Each length
-// token is resolved via parseLength (so px/em/rem/%/unitless all work and mix
-// freely), then combined with + - * / and parentheses at normal precedence.
-// Nested calc() is accepted (each "calc(" is treated as an opening paren).
-// Division by zero or any parse/structure error returns ok=false.
-func parseCalc(s string, fontSize, pctRef float32) (float32, bool) {
-	expr := strings.ReplaceAll(s, "calc(", "(")
-	p := &calcParser{src: expr, fontSize: fontSize, pctRef: pctRef}
-	v, ok := p.expr()
-	if !ok {
-		return 0, false
-	}
-	p.skipSpace()
-	if p.pos != len(p.src) {
-		return 0, false
-	}
-	return v, true
-}
-
 // parseNumber also accepts arithmetic whose operands are all numbers.
 // A calculated line-height such as calc(1 / .75) is a multiplier, whereas
 // calc(1rem + 4px) is an inherited absolute length.
@@ -710,154 +528,14 @@ func parseNumber(s string) (float32, bool) {
 	if v, ok := parseFloat(s); ok {
 		return v, true
 	}
-	if !strings.HasPrefix(s, "calc(") {
+	if i := strings.IndexByte(s, '('); i <= 0 || !isMathFunction(s[:i]) {
 		return 0, false
 	}
-	p := &calcParser{src: strings.ReplaceAll(s, "calc(", "("), numbersOnly: true}
-	v, ok := p.expr()
-	p.skipSpace()
-	return v, ok && p.pos == len(p.src)
-}
-
-type calcParser struct {
-	src              string
-	pos              int
-	fontSize, pctRef float32
-	numbersOnly      bool
-}
-
-func (p *calcParser) skipSpace() {
-	for p.pos < len(p.src) && isSpace(p.src[p.pos]) {
-		p.pos++
-	}
-}
-
-func (p *calcParser) expr() (float32, bool) {
-	v, ok := p.term()
-	if !ok {
+	v, ok := evalMathValue(s, calcEnv{em: -1, pctBase: -1})
+	if !ok || !v.isNumber() {
 		return 0, false
 	}
-	for {
-		p.skipSpace()
-		if p.pos >= len(p.src) {
-			break
-		}
-		op := p.src[p.pos]
-		if op != '+' && op != '-' {
-			break
-		}
-		p.pos++
-		rhs, ok := p.term()
-		if !ok {
-			return 0, false
-		}
-		if op == '+' {
-			v += rhs
-		} else {
-			v -= rhs
-		}
-	}
-	return v, true
-}
-
-func (p *calcParser) term() (float32, bool) {
-	v, ok := p.factor()
-	if !ok {
-		return 0, false
-	}
-	for {
-		p.skipSpace()
-		if p.pos >= len(p.src) {
-			break
-		}
-		op := p.src[p.pos]
-		if op != '*' && op != '/' {
-			break
-		}
-		p.pos++
-		rhs, ok := p.factor()
-		if !ok {
-			return 0, false
-		}
-		if op == '*' {
-			v *= rhs
-		} else {
-			if rhs == 0 {
-				return 0, false
-			}
-			v /= rhs
-		}
-	}
-	return v, true
-}
-
-func (p *calcParser) factor() (float32, bool) {
-	p.skipSpace()
-	if p.pos >= len(p.src) {
-		return 0, false
-	}
-	// Unary sign: `calc(-1 * 8px)`, `calc(100% - -4px)`. A sign directly
-	// before a number/paren/function is part of the operand, never an
-	// operator (binary +/- need whitespace around them in CSS).
-	if c := p.src[p.pos]; (c == '-' || c == '+') && p.pos+1 < len(p.src) && !isSpace(p.src[p.pos+1]) {
-		p.pos++
-		v, ok := p.factor()
-		if c == '-' {
-			v = -v
-		}
-		return v, ok
-	}
-	if p.src[p.pos] == '(' {
-		p.pos++
-		v, ok := p.expr()
-		if !ok {
-			return 0, false
-		}
-		p.skipSpace()
-		if p.pos >= len(p.src) || p.src[p.pos] != ')' {
-			return 0, false
-		}
-		p.pos++
-		return v, true
-	}
-	start := p.pos
-	for p.pos < len(p.src) {
-		switch p.src[p.pos] {
-		case '+', '-', '*', '/', '(', ')', ' ', '\t', '\n', '\r', '\f':
-			goto done
-		}
-		p.pos++
-	}
-done:
-	tok := p.src[start:p.pos]
-	if tok == "" {
-		return 0, false
-	}
-	if p.pos < len(p.src) && p.src[p.pos] == '(' {
-		if p.numbersOnly {
-			return 0, false
-		}
-		// A nested math function — min(10px, 2em) — evaluated whole by
-		// parseLength once its balanced argument list is read.
-		depth := 0
-		for p.pos < len(p.src) {
-			switch p.src[p.pos] {
-			case '(':
-				depth++
-			case ')':
-				depth--
-			}
-			p.pos++
-			if depth == 0 {
-				return parseLength(p.src[start:p.pos], p.fontSize, p.pctRef)
-			}
-		}
-		return 0, false
-	}
-	if p.numbersOnly {
-		return parseFloat(tok)
-	}
-	return parseLengthOrNumber(tok, p.fontSize, p.pctRef)
+	return finiteCalc(v.a), true
 }
 
 // parseCSSURL extracts the target of a CSS `url(...)` value, stripping optional
