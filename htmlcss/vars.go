@@ -160,6 +160,17 @@ func (r *varResolver) resolveProp(name string) (string, bool) {
 	if ok {
 		v, ok = r.wideKeyword(name, v)
 	}
+	if enc, reg := r.reverts[registeredKey(name)]; reg {
+		// A registered property whose substituted value misses its syntax
+		// is invalid at computed-value time: unset — the parent's value
+		// when it inherits, else its initial value.
+		if def := decodeRegistration(enc); !ok || !def.registeredSyntax().matches(v) {
+			v, ok = def.Initial, def.Initial != ""
+			if pv, has := r.parent[name]; def.Inherited && has {
+				v, ok = pv, true
+			}
+		}
+	}
 	r.stack = r.stack[:len(r.stack)-1]
 	if !ok || r.cyclic[name] {
 		if r.invalid == nil {

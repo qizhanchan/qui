@@ -939,8 +939,21 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 		}
 	}
 	merged := foldCascade(decls, direction == "rtl")
-	for name, def := range sheet.Properties {
+	for name, def := range registeredCustomProps(sheet.Properties) {
 		v, own := merged[name]
+		if own && cssWideKeyword(v) == "" {
+			// A declared value is checked against the syntax once var() is
+			// substituted (buildCustomPropTable); without var() now: a
+			// mismatch is invalid at computed-value time, which acts as
+			// unset (css-properties-values-api-1 §2.4).
+			merged[registeredKey(name)] = encodeRegistration(def)
+			if !hasSubstitution(v) && !def.registeredSyntax().matches(v) {
+				v = "unset"
+				merged[name] = v
+			} else {
+				continue
+			}
+		}
 		if !own && len(parents) > 0 && parents[0] != nil {
 			inherited, exists := parents[0].customProps[name]
 			if def.Inherited || exists && inherited == def.Initial || !exists && def.Initial == "" {
@@ -1338,6 +1351,12 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		ownUnits.rootFont, ownUnits.rlh = cs.rootUnits.font, cs.rootUnits.lh
 	}
 	absolutizeMap(m, unitsFont|unitsRootFont|unitsLh|unitsRlh, ownUnits, "font-size", "line-height")
+	// A registered property's lengths compute to px on the element that
+	// declares it, so descendants inherit absolute lengths
+	// (css-properties-values-api-1 §2.4).
+	if props, changed := absolutizeRegistered(cs.customProps, customReverts, ownUnits, fs, nodeViewport(n)); changed {
+		cs.customProps, cs.customPropsID = props, new(byte)
+	}
 	// match-parent is behind Chrome's experimental CSSTextAlignMatchParent
 	// flag, so Chrome drops the declaration and the value inherits.
 	if v, ok := m["text-align"]; ok && !strings.EqualFold(strings.TrimSpace(v), "match-parent") {

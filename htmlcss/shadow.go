@@ -222,6 +222,7 @@ func (eng *StyleEngine) prepareShadowTrees() (changed bool) {
 		}
 	}
 	eng.sheet = sheet
+	eng.applyScriptProperties()
 	return true
 }
 

@@ -99,6 +99,10 @@ type PropertyDef struct {
 	Inherited bool
 	// Initial is the value when nothing declares it.
 	Initial string
+	// Syntax is the registered syntax (css-properties-values-api-1 §5),
+	// "" or "*" for any value. A declared value that does not match it is
+	// invalid at computed-value time.
+	Syntax string
 }
 
 // RegisterProperty declares a custom CSS property (any name, e.g.

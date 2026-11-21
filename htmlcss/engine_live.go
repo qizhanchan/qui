@@ -65,6 +65,9 @@ type StyleEngine struct {
 	shadowRoots         []*El
 	shadowSheetDirty    bool
 	sheet               *Stylesheet
+	// scriptProps are CSS.registerProperty() registrations, which outlive
+	// stylesheet changes and win over @property (applyScriptProperties).
+	scriptProps map[string]PropertyDef
 	// scoped is set while flush restyles dirty scopes (vs. a full Restyle).
 	scoped    bool
 	viewportW float32 // @media evaluation width (0 = default), kept for SetCSS
@@ -236,6 +239,7 @@ func (eng *StyleEngine) SetViewport(w, h float32) {
 	eng.viewportW = w
 	eng.sheet = parseCSSIn(eng.cssSrc, eng.viewport())
 	eng.sheet.FontFamilies = eng.opts.FontFamilies
+	eng.applyScriptProperties()
 	eng.shadowSheetDirty = true
 	eng.Restyle()
 }
@@ -249,6 +253,7 @@ func (eng *StyleEngine) SetCSS(css string) {
 	eng.cssSrc = css
 	eng.sheet = parseCSSIn(css, eng.viewport())
 	eng.sheet.FontFamilies = eng.opts.FontFamilies
+	eng.applyScriptProperties()
 	eng.shadowSheetDirty = true
 	eng.Restyle()
 }

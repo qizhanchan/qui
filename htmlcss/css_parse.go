@@ -107,6 +107,22 @@ func (c *cssParseCtx) descriptorDecls(b *csssyntax.Block) []Declaration {
 	return out
 }
 
+// propertyDescriptors lists an at-rule block's declarations in order.
+func (c *cssParseCtx) propertyDescriptors(b *csssyntax.Block) []*csssyntax.Declaration {
+	var out []*csssyntax.Declaration
+	for i := range b.Decls {
+		out = append(out, &b.Decls[i])
+	}
+	for _, r := range b.Rules {
+		if nd, ok := r.(*csssyntax.NestedDeclarations); ok {
+			for i := range nd.Decls {
+				out = append(out, &nd.Decls[i])
+			}
+		}
+	}
+	return out
+}
+
 // rules adds a list of rules: a stylesheet's, a conditional group rule's
 // body or — with parent — the rules nested in a style rule.
 func (c *cssParseCtx) rules(rs []csssyntax.Rule, sheet *Stylesheet, layer int, parent *selector.List) {
@@ -222,23 +238,34 @@ func (c *cssParseCtx) atRule(r *csssyntax.AtRule, sheet *Stylesheet, layer int, 
 			sheet.FontFaces = append(sheet.FontFaces, c.descriptorDecls(r.Block))
 		}
 	case "property":
-		if r.Block == nil || !strings.HasPrefix(cond, "--") || len(cond) > 256 || strings.ContainsAny(cond, " \t\r\n") {
+		// css-properties-values-api-1 §3: the prelude is one
+		// <custom-property-name>; syntax (a <string>) and inherits are
+		// required, initial-value as the syntax demands. An invalid rule
+		// registers nothing.
+		if r.Block == nil || !isDashedIdent(cond) {
 			return
 		}
-		var def PropertyDef
-		var syntax, inherits bool
-		for _, d := range c.descriptorDecls(r.Block) {
+		var syntax, inherits, initial string
+		var hasSyntax, hasInitial bool
+		for _, ds := range c.propertyDescriptors(r.Block) {
+			d := c.declaration(ds)
 			switch d.Property {
 			case "syntax":
-				syntax = strings.Trim(d.Value, `"'`) != ""
+				vs := csssyntax.ParseComponentValues(d.Value)
+				hasSyntax = len(vs) == 1 && vs[0].Type == csssyntax.String
+				if hasSyntax {
+					syntax = vs[0].Value
+				}
 			case "inherits":
-				inherits = d.Value == "true" || d.Value == "false"
-				def.Inherited = d.Value == "true"
+				inherits = strings.ToLower(d.Value)
 			case "initial-value":
-				def.Initial = d.Value
+				initial, hasInitial = d.Value, true
 			}
 		}
-		if syntax && inherits {
+		if !hasSyntax {
+			return
+		}
+		if def, ok := registerPropertyRule(syntax, inherits, initial, hasInitial); ok {
 			if sheet.Properties == nil {
 				sheet.Properties = map[string]PropertyDef{}
 			}
