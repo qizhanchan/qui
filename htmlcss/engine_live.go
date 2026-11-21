@@ -44,7 +44,7 @@ type StyleEngine struct {
 	// CSS initial values, web metrics, blockified unknown tags…), fixed
 	// when the engine is created from SetWebCompat's default (RFC 0006
 	// §4 rule 6: per document, not per process).
-	web bool
+	web                bool
 	containerRestyling bool
 	customEqual        map[customPropPair]bool
 	lazyImages         map[*El]bool          // script-enabled loading=lazy images awaiting a nearby viewport

@@ -18,7 +18,7 @@ import (
 // It is what build.go compiles into qui.Style + a layout engine.
 type ComputedStyle struct {
 	// web is the document's web-compatibility mode (nodeWeb).
-	web bool
+	web         bool
 	HyphensAuto bool
 	Language    string
 	Display     string // block | inline | inline-block | flex | none
