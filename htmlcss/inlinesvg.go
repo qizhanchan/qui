@@ -16,7 +16,13 @@ import (
 
 // isImg reports an element rendered through the image path: <img>, or an
 // inline <svg> drawn from its own subtree.
-func (e *El) isImg() bool { return e.tag == "img" || e.inlineSVG != nil }
+func (e *El) isImg() bool { return e.tag == "img" || e.inlineSVG != nil || e.isImageInput() }
+
+// isImageInput reports an <input type=image>: an image button, rendered as
+// its image (HTML § 4.10.5.1.20), not an editable field.
+func (e *El) isImageInput() bool {
+	return e.tag == "input" && strings.EqualFold(strings.TrimSpace(e.attrs["type"]), "image")
+}
 
 // buildInlineSVG makes e (an <svg> element node n) a replaced element.
 func (e *El) buildInlineSVG(n *Node) {

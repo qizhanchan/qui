@@ -55,6 +55,12 @@ type ComputedStyle struct {
 	FontWeight qui.FontWeight
 	Italic     bool
 	FontFamily string
+	// FontGeneric is the generic family keyword FontFamily came from
+	// ("standard" for the initial value), inherited with it, so a
+	// descendant whose lang is in another script resolves it to that
+	// script's font (Chrome's per-script font settings). "" when an
+	// author family matched.
+	FontGeneric string
 	// FontSizeKeyword is the absolute-size keyword the font size comes
 	// from (1 xx-small … 4 medium … 8 xxx-large; 0 = a length), and
 	// FontMonoOnly marks a font-family of just the generic `monospace`.
@@ -1105,6 +1111,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		cs.FontWeight = parent.FontWeight
 		cs.Italic = parent.Italic
 		cs.FontFamily = parent.FontFamily
+		cs.FontGeneric = parent.FontGeneric
 		cs.FontSizeKeyword = parent.FontSizeKeyword
 		cs.FontMonoOnly = parent.FontMonoOnly
 		cs.LineHeight = parent.LineHeight
@@ -1352,7 +1359,23 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		}
 	}
 	if v, ok := m["font-family"]; ok {
-		cs.FontFamily = firstFontFamily(v, aliases...)
+		cs.FontFamily, cs.FontGeneric = firstFontFamilyGeneric(v, aliases...)
+	} else if parent == nil {
+		cs.FontGeneric = "standard"
+	}
+	if cs.FontGeneric != "" {
+		if f := scriptGenericFamily(langScript(cs.Language), cs.FontGeneric); f != "" {
+			cs.FontFamily = f
+		} else if parent != nil && cs.FontFamily == parent.FontFamily && parent.FontGeneric == cs.FontGeneric &&
+			langScript(parent.Language) != langScript(cs.Language) {
+			// Back to a script without its own font: the generic's
+			// default mapping.
+			if mapped := genericFontFamilies[cs.FontGeneric]; mapped != "" && qui.FontFamilyRegistered(mapped) {
+				cs.FontFamily = mapped
+			} else if cs.FontGeneric == "standard" {
+				cs.FontFamily = ""
+			}
+		}
 	}
 	// The font-relative units need the face, the line-relative ones the
 	// computed line-height: line-height's own resolve against this face and
@@ -2761,6 +2784,13 @@ func fontSizeForKeyword(k int8, mono bool) float32 {
 }
 
 func firstFontFamily(v string, aliases ...map[string]string) string {
+	f, _ := firstFontFamilyGeneric(v, aliases...)
+	return f
+}
+
+// firstFontFamilyGeneric is firstFontFamily plus the generic keyword the
+// family came from ("" for an author family).
+func firstFontFamilyGeneric(v string, aliases ...map[string]string) (string, string) {
 	parts := strings.Split(v, ",")
 	first := ""
 	for i, p := range parts {
@@ -2774,22 +2804,76 @@ func firstFontFamily(v string, aliases ...map[string]string) string {
 		if len(aliases) > 0 {
 			if scoped := aliases[0][strings.ToLower(name)]; scoped != "" {
 				if qui.FontFamilyRegistered(scoped) {
-					return scoped
+					return scoped, ""
 				}
 				continue
 			}
 		}
-		if qui.FontFamilyRegistered(name) {
-			return name
-		}
 		if isGenericFontFamily(name) {
-			if mapped := genericFontFamilies[strings.ToLower(name)]; mapped != "" && qui.FontFamilyRegistered(mapped) {
-				return mapped
+			g := strings.ToLower(name)
+			if mapped := genericFontFamilies[g]; mapped != "" && qui.FontFamilyRegistered(mapped) {
+				return mapped, g
 			}
-			break
+			return first, g
+		}
+		if qui.FontFamilyRegistered(name) {
+			return name, ""
 		}
 	}
-	return first
+	return first, ""
+}
+
+// scriptGenericFonts maps a script (Hans, Hant, Jpan, Kore) to its
+// generic families' fonts (SetScriptGenericFontFamilies).
+var scriptGenericFonts = map[string]map[string]string{}
+
+// SetScriptGenericFontFamilies maps the generic families for text in one
+// script — a browser's per-script font settings (Chrome on macOS: Simplified
+// Han standard / sans-serif PingFang SC, serif Songti SC). The script is an
+// ISO 15924 code: Hans, Hant, Jpan or Kore; the "standard" key is the
+// initial font. Elements pick the map from their lang.
+func SetScriptGenericFontFamilies(script string, m map[string]string) {
+	mm := map[string]string{}
+	for k, v := range m {
+		mm[strings.ToLower(k)] = v
+	}
+	scriptGenericFonts[script] = mm
+}
+
+// scriptGenericFamily is the font for generic g in script, when one is set
+// and installed.
+func scriptGenericFamily(script, g string) string {
+	if script == "" {
+		return ""
+	}
+	for _, f := range strings.Split(scriptGenericFonts[script][g], ",") {
+		if f = strings.TrimSpace(f); f != "" && qui.FontFamilyRegistered(f) {
+			return f
+		}
+	}
+	return ""
+}
+
+// langScript is the script whose font settings a BCP 47 language tag
+// selects (Blink LayoutLocale): Hans for Chinese unless the region or
+// script says Traditional, Jpan, Kore; "" for the rest.
+func langScript(lang string) string {
+	l := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(lang), "_", "-"))
+	switch {
+	case l == "":
+		return ""
+	case l == "ja" || strings.HasPrefix(l, "ja-"):
+		return "Jpan"
+	case l == "ko" || strings.HasPrefix(l, "ko-"):
+		return "Kore"
+	case l == "zh" || strings.HasPrefix(l, "zh-"):
+		if strings.Contains(l, "-hant") || strings.HasSuffix(l, "-tw") || strings.HasSuffix(l, "-hk") || strings.HasSuffix(l, "-mo") ||
+			strings.Contains(l, "-tw-") || strings.Contains(l, "-hk-") {
+			return "Hant"
+		}
+		return "Hans"
+	}
+	return ""
 }
 
 // hiddenByClosedDetails reports whether n is content of a closed

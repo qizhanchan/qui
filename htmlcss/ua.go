@@ -235,6 +235,10 @@ func uaTagFor(n *Node) string {
 		return "button"
 	case "checkbox", "radio":
 		return "input-checkable"
+	case "image":
+		// html.css: `input[type=image i]` resets appearance, padding,
+		// background and border — the image is the whole box.
+		return "input-image"
 	}
 	return n.Tag
 }
@@ -251,6 +255,8 @@ func uaDeclarations(tag string, web bool) []Declaration {
 			return decls("font-family", "Arial", "font-size", "13.3333px", "line-height", "normal", "padding", "1px 2px", "border", "2px solid #767676")
 		case "select":
 			return decls("font-family", "Arial", "font-size", "13.3333px", "line-height", "normal", "box-sizing", "border-box", "border", "1px solid #767676", "padding", "0")
+		case "input-image":
+			return decls("cursor", "pointer")
 		}
 	}
 	switch tag {

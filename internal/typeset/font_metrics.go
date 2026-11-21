@@ -102,3 +102,76 @@ func invalidateFontMetricsCache() {
 	fontMetricsCache = map[fontCacheKey]fontMetricsEntry{}
 	fontMetricsMu.Unlock()
 }
+
+// usedFontKey keys the fallback face that draws one rune for a spec.
+type usedFontKey struct {
+	spec fontCacheKey
+	r    rune
+}
+
+type usedFontEntry struct {
+	gen          uint64
+	idx          int     // index in the spec's face chain; 0 = the primary
+	above, below float32 // its rounded normal line-height extents
+}
+
+var usedFontCache sync.Map // usedFontKey → usedFontEntry
+
+// FallbackNormalExtents is the largest normal line-height extent above and
+// below the baseline among the fallback faces that draw runes of text the
+// primary face lacks — Blink's InlineBoxState::AccumulateUsedFonts for
+// 'line-height: normal': a CJK run set in a Latin font grows its line box
+// to the CJK font's ascent, descent and line gap. ok is false when every
+// rune comes from the primary face.
+func FallbackNormalExtents(spec gfx.Font, text string) (above, below float32, ok bool) {
+	ascii := true
+	for i := 0; i < len(text); i++ {
+		if text[i] >= 0x80 {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		return 0, 0, false
+	}
+	if spec.Size <= 0 {
+		spec.Size = 14
+	}
+	key := makeFontCacheKey(spec)
+	gen := FontRegistryGeneration()
+	var faces []font.Face
+	for _, r := range text {
+		if r < 0x80 || r == 0x3000 || r == 0xa0 {
+			continue
+		}
+		e, have := usedFontCache.Load(usedFontKey{key, r})
+		ent, _ := e.(usedFontEntry)
+		if !have || ent.gen != gen {
+			if faces == nil {
+				faces = GetFontFacesFor(spec)
+			}
+			ent = usedFontEntry{gen: gen}
+			faceMetricsCallMu.Lock()
+			for i, f := range faces {
+				if _, has := f.GlyphAdvance(r); has {
+					ent.idx = i
+					if i > 0 {
+						m := f.Metrics()
+						asc, desc := float64(m.Ascent)/64, float64(m.Descent)/64
+						a, d := math.Round(asc), math.Round(desc)
+						gap := math.Round(max(0, float64(m.Height)/64-asc-desc))
+						lead := math.Floor(gap / 2)
+						ent.above, ent.below = float32(a+lead), float32(d+gap-lead)
+					}
+					break
+				}
+			}
+			faceMetricsCallMu.Unlock()
+			usedFontCache.Store(usedFontKey{key, r}, ent)
+		}
+		if ent.idx > 0 {
+			above, below, ok = max(above, ent.above), max(below, ent.below), true
+		}
+	}
+	return above, below, ok
+}

@@ -1372,6 +1372,12 @@ func (t inlineTok) aboveBelow(scale, spacing, mid float32, leadBelow, roundNorma
 	above, below = fa+la, fd+lb
 	if roundNormal && spacing <= 0 {
 		above, below = CSSInlineMetrics(t.font, scale)
+		if scale == 0 {
+			// line-height: normal takes every used font into account.
+			if fa, fb, ok := FallbackNormalExtents(t.font, t.text); ok {
+				above, below = max(above, fa), max(below, fb)
+			}
+		}
 	}
 	if roundNormal {
 		above += t.shift

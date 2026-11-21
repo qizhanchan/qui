@@ -1472,7 +1472,7 @@ func (e *El) isControl() bool {
 		// Push-button input types (submit/reset/button), the file picker, and
 		// the color swatch render like <button> through the box/text path,
 		// not an editable field.
-		return !e.isButtonInput() && !e.isFileInput() && !e.isColorInput()
+		return !e.isButtonInput() && !e.isFileInput() && !e.isColorInput() && !e.isImageInput()
 	}
 	return false
 }
