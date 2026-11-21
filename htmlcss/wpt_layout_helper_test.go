@@ -740,7 +740,7 @@ func wptRender(html, baseDir string, xhtml bool) *wptGeom {
 	res := RenderDoc(html, "", Options{
 		ViewportWidth: wptViewport.W, ViewportHeight: wptViewport.H,
 		Window: win, BaseDir: baseDir,
-		DocumentRoot: true, ScriptDOM: true, Quirks: quirks,
+		DocumentRoot: true, ScriptDOM: true, Quirks: quirks, Web: true,
 	})
 	win.SetRoot(res.Root)
 	sz := res.Root.Measure(qui.Size{W: wptViewport.W, H: 0})

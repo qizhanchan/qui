@@ -1,0 +1,1872 @@
+package htmlcss
+
+import (
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/qizhanchan/qui"
+	"github.com/qizhanchan/qui/htmlcss/internal/csssyntax"
+)
+
+// CSS Grid Layout (css-grid-2), htmlcss's own engine (RFC 0006 P4 step 6,
+// decision D1): the grid definition (§7), item placement (§8), the grid
+// sizing and track sizing algorithms (§11-§12) and alignment (§10, css-
+// align-3), read straight from the container's and items' computed styles.
+// Blink's GridLayoutAlgorithm / GridTrackSizingAlgorithm (BSD) is the
+// structural reference; the code follows the spec text.
+
+// --- the grid definition (§7) ---
+
+// gTrackFn is a track sizing function's min or max: a length-percentage,
+// an intrinsic keyword, or a flex factor (max only).
+type gTrackFn struct {
+	kind    uint8 // gFixed, gMinContent, gMaxContent, gAuto, gFlex, gFitContent
+	px, pct float32
+	hasPct  bool
+	flex    float32
+}
+
+const (
+	gFixed uint8 = iota
+	gMinContent
+	gMaxContent
+	gAuto
+	gFlex
+	gFitContent // max only: fit-content(<length-percentage>), px/pct the argument
+)
+
+// gTrack is one track's sizing function.
+type gTrack struct {
+	min, max gTrackFn
+}
+
+// gTrackList is a parsed <track-list>: tracks, line names before each line,
+// and an auto-repeat insertion.
+type gTrackList struct {
+	tracks []gTrack
+	names  [][]string // names[i]: names of line i (0-based), len = len(tracks)+1
+	// auto repeat: inserted before track autoAt
+	autoAt     int
+	autoTracks []gTrack
+	autoNames  [][]string // len = len(autoTracks)+1
+	autoPre    []string   // names on the line just before the repeat
+	autoFit    bool
+	hasAuto    bool
+}
+
+// fixedSize reports the length a track function resolves to without
+// content (for auto-repeat counts): a fixed min or max.
+func (f gTrackFn) definite(base float32, baseDefinite bool) (float32, bool) {
+	switch f.kind {
+	case gFixed:
+		if f.hasPct {
+			if !baseDefinite {
+				return 0, false
+			}
+			return f.px + f.pct*base, true
+		}
+		return f.px, true
+	}
+	return 0, false
+}
+
+func parseTrackFn(t *csssyntax.ComponentValue, fs float32, allowFlex bool) (gTrackFn, bool) {
+	switch t.Type {
+	case csssyntax.Ident:
+		switch strings.ToLower(t.Value) {
+		case "auto":
+			return gTrackFn{kind: gAuto}, true
+		case "min-content":
+			return gTrackFn{kind: gMinContent}, true
+		case "max-content":
+			return gTrackFn{kind: gMaxContent}, true
+		}
+	case csssyntax.Dimension:
+		if strings.EqualFold(t.Unit(), "fr") {
+			if !allowFlex || t.Num < 0 {
+				return gTrackFn{}, false
+			}
+			return gTrackFn{kind: gFlex, flex: float32(t.Num)}, true
+		}
+		px, ok := parseLength(strconv.FormatFloat(t.Num, 'f', -1, 64)+t.Unit(), fs, 0)
+		if !ok || px < 0 {
+			return gTrackFn{}, false
+		}
+		return gTrackFn{kind: gFixed, px: px}, true
+	case csssyntax.Percentage:
+		if t.Num < 0 {
+			return gTrackFn{}, false
+		}
+		return gTrackFn{kind: gFixed, pct: float32(t.Num / 100), hasPct: true}, true
+	case csssyntax.Number:
+		if t.Num == 0 {
+			return gTrackFn{kind: gFixed}, true
+		}
+	case csssyntax.Function:
+		if isMathFunction(t.Value) {
+			px, frac, hasPct, ok := mathLengthPct(csssyntax.SerializeComponentValues([]csssyntax.ComponentValue{*t}), fs)
+			if !ok {
+				return gTrackFn{}, false
+			}
+			return gTrackFn{kind: gFixed, px: px, pct: frac, hasPct: hasPct}, true
+		}
+	}
+	return gTrackFn{}, false
+}
+
+// parseTrackSize parses one <track-size>.
+func parseTrackSize(t *csssyntax.ComponentValue, fs float32) (gTrack, bool) {
+	if t.Type == csssyntax.Function {
+		args := splitTopCommas(t.Children)
+		switch strings.ToLower(t.Value) {
+		case "minmax":
+			if len(args) != 2 {
+				return gTrack{}, false
+			}
+			a, b := trimCalcTokens(args[0]), trimCalcTokens(args[1])
+			if len(a) != 1 || len(b) != 1 {
+				return gTrack{}, false
+			}
+			mn, ok1 := parseTrackFn(&a[0], fs, false)
+			mx, ok2 := parseTrackFn(&b[0], fs, true)
+			if !ok1 || !ok2 {
+				return gTrack{}, false
+			}
+			return gTrack{min: mn, max: mx}, true
+		case "fit-content":
+			if len(args) != 1 {
+				return gTrack{}, false
+			}
+			a := trimCalcTokens(args[0])
+			if len(a) != 1 {
+				return gTrack{}, false
+			}
+			arg, ok := parseTrackFn(&a[0], fs, false)
+			if !ok || arg.kind != gFixed {
+				return gTrack{}, false
+			}
+			arg.kind = gFitContent
+			return gTrack{min: gTrackFn{kind: gAuto}, max: arg}, true
+		}
+	}
+	fn, ok := parseTrackFn(t, fs, true)
+	if !ok {
+		return gTrack{}, false
+	}
+	if fn.kind == gFlex {
+		// <flex> alone is minmax(auto, <flex>) (§7.2.4).
+		return gTrack{min: gTrackFn{kind: gAuto}, max: fn}, true
+	}
+	return gTrack{min: fn, max: fn}, true
+}
+
+// parseTrackList parses grid-template-columns / -rows (none → empty).
+func parseTrackList(src string, fs float32) gTrackList {
+	var l gTrackList
+	src = strings.TrimSpace(src)
+	if src == "" || strings.EqualFold(src, "none") || strings.HasPrefix(strings.ToLower(src), "subgrid") || strings.HasPrefix(strings.ToLower(src), "masonry") {
+		return l
+	}
+	pending := []string{}
+	flush := func() {
+		l.names = append(l.names, pending)
+		pending = []string{}
+	}
+	for _, t := range trimCalcTokens(csssyntax.ParseComponentValues(src)) {
+		t := t
+		switch {
+		case t.Type == csssyntax.Whitespace:
+		case t.Type == csssyntax.LeftBracket:
+			for _, n := range t.Children {
+				if n.Type == csssyntax.Ident {
+					pending = append(pending, n.Value)
+				}
+			}
+		case t.Type == csssyntax.Function && strings.EqualFold(t.Value, "repeat"):
+			args := splitTopCommas(t.Children)
+			if len(args) != 2 {
+				return gTrackList{}
+			}
+			cnt := trimCalcTokens(args[0])
+			if len(cnt) != 1 {
+				return gTrackList{}
+			}
+			sub := parseTrackList(csssyntax.SerializeComponentValues(args[1]), fs)
+			if len(sub.tracks) == 0 || sub.hasAuto {
+				return gTrackList{}
+			}
+			if cnt[0].Type == csssyntax.Ident {
+				kw := strings.ToLower(cnt[0].Value)
+				if (kw != "auto-fill" && kw != "auto-fit") || l.hasAuto {
+					return gTrackList{}
+				}
+				// The line before the repeat keeps the pending names; the
+				// line after it is flushed with the next track (or at the
+				// end) as names[autoAt].
+				l.hasAuto, l.autoFit, l.autoAt = true, kw == "auto-fit", len(l.tracks)
+				l.autoTracks, l.autoNames, l.autoPre = sub.tracks, sub.names, pending
+				pending = []string{}
+				continue
+			}
+			if cnt[0].Type != csssyntax.Number || cnt[0].Num < 1 {
+				return gTrackList{}
+			}
+			n := int(cnt[0].Num)
+			if n > 10000 {
+				n = 10000
+			}
+			for k := 0; k < n; k++ {
+				for i, tr := range sub.tracks {
+					pending = append(pending, sub.names[i]...)
+					flush()
+					l.tracks = append(l.tracks, tr)
+				}
+				pending = append(pending, sub.names[len(sub.tracks)]...)
+			}
+		default:
+			tr, ok := parseTrackSize(&t, fs)
+			if !ok {
+				return gTrackList{}
+			}
+			flush()
+			l.tracks = append(l.tracks, tr)
+		}
+	}
+	flush()
+	return l
+}
+
+// expand resolves an auto repeat with count repetitions (count 0: none).
+// It returns the tracks, the line names, and the [from, to) range of the
+// repeated tracks (for auto-fit collapsing).
+func (l gTrackList) expand(count int) (tracks []gTrack, names [][]string, from, to int) {
+	if !l.hasAuto {
+		return l.tracks, l.names, 0, 0
+	}
+	tracks = append(tracks, l.tracks[:l.autoAt]...)
+	names = append(names, l.names[:l.autoAt]...)
+	after := l.names[l.autoAt] // the line just after the repeat
+	from = len(tracks)
+	last := len(l.autoNames) - 1
+	if count == 0 {
+		names = append(names, dedupe(append(append([]string{}, l.autoPre...), after...)))
+	} else {
+		names = append(names, dedupe(append(append([]string{}, l.autoPre...), l.autoNames[0]...)))
+		for r := 0; r < count; r++ {
+			for i, tr := range l.autoTracks {
+				tracks = append(tracks, tr)
+				switch {
+				case i < last-1:
+					names = append(names, append([]string{}, l.autoNames[i+1]...))
+				case r < count-1:
+					names = append(names, dedupe(append(append([]string{}, l.autoNames[last]...), l.autoNames[0]...)))
+				default:
+					names = append(names, dedupe(append(append([]string{}, l.autoNames[last]...), after...)))
+				}
+			}
+		}
+	}
+	to = len(tracks)
+	names = append(names, l.names[l.autoAt+1:]...)
+	tracks = append(tracks, l.tracks[l.autoAt:]...)
+	for len(names) < len(tracks)+1 {
+		names = append(names, nil)
+	}
+	return tracks, names, from, to
+}
+
+func dedupe(s []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range s {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// autoRepeatCount is §7.2.3.2: how many repetitions fit the container's
+// definite size (or max size; or the fewest that reach its min size).
+func (l gTrackList) autoRepeatCount(size float32, definite bool, minSize, maxSize float32, gap float32) int {
+	if !l.hasAuto {
+		return 0
+	}
+	avail := size
+	switch {
+	case definite:
+	case maxSize > 0 && maxSize < 1e6:
+		avail = maxSize
+	case minSize > 0:
+		avail = minSize
+	default:
+		return 1
+	}
+	fixedSum := func(ts []gTrack) (float32, bool) {
+		var s float32
+		for _, t := range ts {
+			v, ok := t.max.definite(avail, true)
+			if !ok || t.max.kind == gFixed && v == 0 && t.min.kind == gFixed {
+				v, ok = t.min.definite(avail, true)
+			}
+			if !ok {
+				v, ok = t.min.definite(avail, true)
+			}
+			if !ok {
+				return 0, false
+			}
+			if mv, ok := t.min.definite(avail, true); ok && mv > v {
+				v = mv
+			}
+			s += v
+		}
+		return s, true
+	}
+	other, ok1 := fixedSum(l.tracks)
+	rep, ok2 := fixedSum(l.autoTracks)
+	if !ok1 || !ok2 || rep <= 0 {
+		return 1
+	}
+	nOther := len(l.tracks)
+	nRep := len(l.autoTracks)
+	// Total with n repetitions: other + n*rep + gaps between all tracks.
+	n := 1
+	for {
+		total := other + float32(n+1)*rep + gap*float32(nOther+(n+1)*nRep-1)
+		if total > avail+0.01 {
+			break
+		}
+		n++
+		if n > 10000 {
+			break
+		}
+	}
+	if !definite && maxSize <= 0 && minSize > 0 {
+		// The fewest repetitions reaching the min size.
+		n = 1
+		for other+float32(n)*rep+gap*float32(nOther+n*nRep-1) < minSize-0.01 && n < 10000 {
+			n++
+		}
+	}
+	return n
+}
+
+// --- placement (§8) ---
+
+// gLine is a grid-placement value (§8.3): auto, an integer and/or a name,
+// or a span.
+type gLine struct {
+	auto bool
+	span bool
+	n    int
+	name string
+}
+
+func parseGridLine(v string) gLine {
+	v = strings.TrimSpace(v)
+	if v == "" || strings.EqualFold(v, "auto") {
+		return gLine{auto: true}
+	}
+	var l gLine
+	for _, t := range csssyntax.ParseComponentValues(v) {
+		switch t.Type {
+		case csssyntax.Ident:
+			if strings.EqualFold(t.Value, "span") {
+				l.span = true
+			} else {
+				l.name = t.Value
+			}
+		case csssyntax.Number:
+			l.n = int(t.Num)
+		}
+	}
+	if l.span && l.n == 0 {
+		l.n = 1
+	}
+	if !l.span && l.n == 0 && l.name == "" {
+		return gLine{auto: true}
+	}
+	return l
+}
+
+// gridLines reads an item's start / end lines on one axis: the longhands,
+// or the grid-row / grid-column / grid-area shorthands.
+func gridLines(cs *ComputedStyle, column bool) (gLine, gLine) {
+	axis := "row"
+	if column {
+		axis = "column"
+	}
+	start, okS := cs.raw["grid-"+axis+"-start"]
+	end, okE := cs.raw["grid-"+axis+"-end"]
+	if !okS && !okE {
+		if v, ok := cs.raw["grid-"+axis]; ok {
+			parts := strings.SplitN(v, "/", 2)
+			start = parts[0]
+			if len(parts) == 2 {
+				end = parts[1]
+			} else if l := parseGridLine(start); !l.span && l.n == 0 && l.name != "" {
+				end = start // a lone <custom-ident> fills both (§8.4)
+			}
+		} else if v, ok := cs.raw["grid-area"]; ok {
+			parts := strings.Split(v, "/")
+			for i := range parts {
+				parts[i] = strings.TrimSpace(parts[i])
+			}
+			get := func(i int) (string, bool) {
+				if i < len(parts) {
+					return parts[i], true
+				}
+				return "", false
+			}
+			ident := func(s string) bool { l := parseGridLine(s); return !l.span && l.n == 0 && l.name != "" }
+			// grid-area: row-start / column-start / row-end / column-end;
+			// omitted ones copy a <custom-ident> from their counterpart.
+			rs, _ := get(0)
+			cs0, hasCS := get(1)
+			if !hasCS && ident(rs) {
+				cs0 = rs
+			}
+			re, hasRE := get(2)
+			if !hasRE && ident(rs) {
+				re = rs
+			}
+			ce, hasCE := get(3)
+			if !hasCE && ident(cs0) {
+				ce = cs0
+			}
+			if column {
+				start, end = cs0, ce
+			} else {
+				start, end = rs, re
+			}
+		}
+	}
+	return parseGridLine(start), parseGridLine(end)
+}
+
+// gAxis is one axis of the explicit grid: its line names (including the
+// implicit -start / -end names of template areas) and track count.
+type gAxis struct {
+	names    [][]string
+	explicit int
+}
+
+// lineByName finds the nth line (1-based, negative from the end) named
+// name, counting implicit lines past the explicit grid as named too
+// (§8.3.1). Lines are 1-based explicit-grid lines.
+func (a gAxis) lineByName(name string, n int, fallbackStart bool) int {
+	var lines []int
+	for i, ns := range a.names {
+		for _, x := range ns {
+			if x == name {
+				lines = append(lines, i+1)
+				break
+			}
+		}
+	}
+	if n == 0 {
+		n = 1
+	}
+	if n > 0 {
+		if n <= len(lines) {
+			return lines[n-1]
+		}
+		return a.explicit + 1 + (n - len(lines))
+	}
+	if -n <= len(lines) {
+		return lines[len(lines)+n]
+	}
+	return 1 - (-n - len(lines))
+}
+
+// resolveLine turns a non-span gLine into a 1-based line number, for a
+// start (isStart) or end edge.
+func (a gAxis) resolveLine(l gLine, isStart bool) int {
+	if l.name != "" {
+		if l.n == 0 {
+			// A bare <custom-ident>: a named area's -start / -end line first.
+			suffix := "-end"
+			if isStart {
+				suffix = "-start"
+			}
+			if a.hasName(l.name + suffix) {
+				return a.lineByName(l.name+suffix, 1, isStart)
+			}
+			if a.hasName(l.name) {
+				return a.lineByName(l.name, 1, isStart)
+			}
+			return a.explicit + 2 // no such line: the first implicit line
+		}
+		return a.lineByName(l.name, l.n, isStart)
+	}
+	if l.n > 0 {
+		return l.n
+	}
+	return a.explicit + 2 + l.n // -1 is the last explicit line
+}
+
+func (a gAxis) hasName(n string) bool {
+	for _, ns := range a.names {
+		for _, x := range ns {
+			if x == n {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// placeAxis resolves an item's placement on one axis (§8.3.1 / grid
+// placement conflict handling): start line (1-based) and span, or auto.
+func (a gAxis) placeAxis(s, e gLine) (start, span int, auto bool) {
+	switch {
+	case s.auto && e.auto:
+		return 0, 1, true
+	case s.auto && e.span, s.span && e.auto:
+		sp := s.n
+		if e.span {
+			sp = e.n
+		}
+		if s.name != "" && s.span || e.name != "" && e.span {
+			sp = 1 // a named span with an auto partner counts as span 1
+		}
+		return 0, max(sp, 1), true
+	case s.span && e.span:
+		return 0, max(s.n, 1), true // both spans: end span ignored
+	case s.auto:
+		end := a.resolveLine(e, false)
+		return end - 1, 1, false
+	case e.auto:
+		return a.resolveLine(s, true), 1, false
+	case s.span:
+		end := a.resolveLine(e, false)
+		sp := s.n
+		if s.name != "" {
+			// Span back to the nth line named so.
+			sp = 0
+			cnt := 0
+			for l := end - 1; l > end-10000; l-- {
+				sp++
+				if l >= 1 && l <= len(a.names) && contains(a.names[l-1], s.name) {
+					cnt++
+					if cnt == max(s.n, 1) {
+						break
+					}
+				} else if l < 1 {
+					cnt++ // implicit lines all have the name
+					if cnt == max(s.n, 1) {
+						break
+					}
+				}
+			}
+		}
+		return end - sp, max(sp, 1), false
+	case e.span:
+		st := a.resolveLine(s, true)
+		sp := e.n
+		if e.name != "" {
+			sp = 0
+			cnt := 0
+			for l := st + 1; l < st+10000; l++ {
+				sp++
+				if l <= len(a.names) && contains(a.names[l-1], e.name) || l > len(a.names) {
+					cnt++
+					if cnt == max(e.n, 1) {
+						break
+					}
+				}
+			}
+		}
+		return st, max(sp, 1), false
+	}
+	st, en := a.resolveLine(s, true), a.resolveLine(e, false)
+	if en < st {
+		st, en = en, st
+	}
+	if en == st {
+		en = st + 1
+	}
+	return st, en - st, false
+}
+
+func contains(s []string, x string) bool {
+	for _, y := range s {
+		if y == x {
+			return true
+		}
+	}
+	return false
+}
+
+// gItem is one grid item.
+type gItem struct {
+	w  qui.Widget
+	cs *ComputedStyle
+	// placement in 0-based track indexes of the final (implicit) grid
+	col, row         int
+	colSpan, rowSpan int
+	colAuto, rowAuto bool
+	// cached contributions per axis
+	minC, maxC [2]float32
+	haveC      [2]bool
+}
+
+// --- the layout engine ---
+
+// cssGrid is a grid container's layout engine.
+type cssGrid struct {
+	el *El
+	cs *ComputedStyle
+}
+
+// gGrid is a grid laid out for one container size.
+type gGrid struct {
+	items       []*gItem
+	cols, rows  []gTrack
+	colSize     []float32
+	rowSize     []float32
+	colGap      float32
+	rowGap      float32
+	colCollapse []bool // auto-fit tracks collapsed
+	rowCollapse []bool
+}
+
+func (g cssGrid) items(children []qui.Widget) []*gItem {
+	var out []*gItem
+	for _, w := range children {
+		var cs *ComputedStyle
+		if e, ok := w.(*El); ok {
+			if e.displayNone {
+				continue
+			}
+			if e.isTextSeg() {
+				if strings.TrimSpace(e.text) == "" {
+					continue
+				}
+				cs = g.cs
+			} else {
+				cs = e.lastCS
+			}
+		}
+		if cs == nil {
+			cs = &ComputedStyle{raw: map[string]string{}}
+		}
+		out = append(out, &gItem{w: w, cs: cs})
+	}
+	return out
+}
+
+func (g cssGrid) fs() float32 { return max(g.cs.FontSize, 0) }
+
+// areas parses grid-template-areas: the named areas' rectangles.
+func gridAreas(v string) (rows, cols int, names map[string][4]int) {
+	v = strings.TrimSpace(v)
+	if v == "" || strings.EqualFold(v, "none") {
+		return 0, 0, nil
+	}
+	names = map[string][4]int{}
+	r := 0
+	for _, t := range csssyntax.ParseComponentValues(v) {
+		if t.Type != csssyntax.String {
+			continue
+		}
+		cells := gridAreaCells(t.Value)
+		if cols == 0 {
+			cols = len(cells)
+		}
+		for c, n := range cells {
+			if n == "." || n == "" {
+				continue
+			}
+			a, ok := names[n]
+			if !ok {
+				a = [4]int{r, c, r + 1, c + 1}
+			}
+			a[0], a[1] = min(a[0], r), min(a[1], c)
+			a[2], a[3] = max(a[2], r+1), max(a[3], c+1)
+			names[n] = a
+		}
+		r++
+	}
+	return r, cols, names
+}
+
+func gridAreaCells(s string) []string {
+	var out []string
+	cur := strings.Builder{}
+	dot := false
+	flush := func() {
+		if cur.Len() > 0 {
+			out = append(out, cur.String())
+			cur.Reset()
+		}
+		if dot {
+			out = append(out, ".")
+			dot = false
+		}
+	}
+	for _, r := range s {
+		switch {
+		case r == ' ' || r == '\t' || r == '\n':
+			flush()
+		case r == '.':
+			if cur.Len() > 0 {
+				flush()
+			}
+			dot = true
+		default:
+			if dot {
+				flush()
+			}
+			cur.WriteRune(r)
+		}
+	}
+	flush()
+	return out
+}
+
+// definiteSizes reports the container's definite content size per axis,
+// for percentage tracks, auto repeat and flex resolution.
+func (g cssGrid) definite(bounds qui.Size, measuring bool) (w, h float32, wDef, hDef bool) {
+	st := g.el.Style()
+	w, wDef = bounds.W, bounds.W > 0
+	h = bounds.H
+	hDef = (st.Height > 0 || st.HeightSet) && !measuring && bounds.H >= 0
+	return
+}
+
+// build places the items and sizes the tracks for a content box of size
+// (w, h); wDef / hDef say which are definite. minContent / maxContent
+// size the columns under that constraint instead.
+func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, constraint int) *gGrid {
+	cs := g.cs
+	fs := g.fs()
+	items := g.items(children)
+	colList := parseTrackList(cs.raw["grid-template-columns"], fs)
+	rowList := parseTrackList(cs.raw["grid-template-rows"], fs)
+	areaRows, areaCols, areas := gridAreas(cs.raw["grid-template-areas"])
+	gr := &gGrid{items: items, colGap: g.gap("column-gap", w, wDef), rowGap: g.gap("row-gap", h, hDef)}
+	st := g.el.Style()
+	colN := colList.autoRepeatCount(w, wDef, st.MinWidth, st.MaxWidth, gr.colGap)
+	rowN := rowList.autoRepeatCount(h, hDef, st.MinHeight, st.MaxHeight, gr.rowGap)
+	cols, colNames, cFrom, cTo := colList.expand(colN)
+	rows, rowNames, rFrom, rTo := rowList.expand(rowN)
+	// Template areas extend the explicit grid and name lines (§7.3.2);
+	// the tracks past the template are sized by grid-auto-* (§7.6).
+	colTemplate, rowTemplate := len(cols), len(rows)
+	explicitCols, explicitRows := max(len(cols), areaCols), max(len(rows), areaRows)
+	for len(colNames) < explicitCols+1 {
+		colNames = append(colNames, nil)
+	}
+	for len(rowNames) < explicitRows+1 {
+		rowNames = append(rowNames, nil)
+	}
+	colNames = cloneNames(colNames)
+	rowNames = cloneNames(rowNames)
+	for n, a := range areas {
+		rowNames[a[0]] = append(rowNames[a[0]], n+"-start")
+		rowNames[a[2]] = append(rowNames[a[2]], n+"-end")
+		colNames[a[1]] = append(colNames[a[1]], n+"-start")
+		colNames[a[3]] = append(colNames[a[3]], n+"-end")
+	}
+	colAxis := gAxis{names: colNames, explicit: explicitCols}
+	rowAxis := gAxis{names: rowNames, explicit: explicitRows}
+
+	// Resolve definite placements (1-based lines → indexes that may be
+	// negative before the implicit grid's shift).
+	type pl struct{ s, n int }
+	minCol, minRow := 0, 0
+	maxCol, maxRow := explicitCols, explicitRows
+	for _, it := range items {
+		cs1, ce1 := gridLines(it.cs, true)
+		rs1, re1 := gridLines(it.cs, false)
+		c, cspan, cauto := colAxis.placeAxis(cs1, ce1)
+		r, rspan, rauto := rowAxis.placeAxis(rs1, re1)
+		it.colSpan, it.rowSpan, it.colAuto, it.rowAuto = cspan, rspan, cauto, rauto
+		if !cauto {
+			it.col = c - 1
+			minCol = min(minCol, it.col)
+			maxCol = max(maxCol, it.col+cspan)
+		}
+		if !rauto {
+			it.row = r - 1
+			minRow = min(minRow, it.row)
+			maxRow = max(maxRow, it.row+rspan)
+		}
+		maxCol = max(maxCol, cspan)
+		maxRow = max(maxRow, rspan)
+	}
+	// Shift so the implicit grid starts at 0.
+	shiftC, shiftR := -minCol, -minRow
+	for _, it := range items {
+		if !it.colAuto {
+			it.col += shiftC
+		}
+		if !it.rowAuto {
+			it.row += shiftR
+		}
+	}
+	nCols := maxCol + shiftC
+	nRows := maxRow + shiftR
+
+	// Auto-placement (§8.5).
+	flow := strings.ToLower(cs.raw["grid-auto-flow"])
+	columnFlow := strings.Contains(flow, "column")
+	dense := strings.Contains(flow, "dense")
+	occ := newOccupancy()
+	for _, it := range items {
+		if !it.colAuto && !it.rowAuto {
+			occ.mark(it.col, it.row, it.colSpan, it.rowSpan)
+		}
+	}
+	major := func(it *gItem) (auto bool) {
+		if columnFlow {
+			return it.colAuto
+		}
+		return it.rowAuto
+	}
+	// 1. Items locked to a major-axis track (definite major position, auto minor).
+	cursors := map[int]int{}
+	for _, it := range items {
+		if columnFlow {
+			if !it.colAuto && it.rowAuto {
+				start := 0
+				if !dense {
+					start = cursors[it.col]
+				}
+				r := start
+				for !occ.free(it.col, r, it.colSpan, it.rowSpan) {
+					r++
+				}
+				it.row, it.rowAuto = r, false
+				occ.mark(it.col, r, it.colSpan, it.rowSpan)
+				cursors[it.col] = r + it.rowSpan
+				nRows = max(nRows, r+it.rowSpan)
+			}
+		} else if !it.rowAuto && it.colAuto {
+			start := 0
+			if !dense {
+				start = cursors[it.row]
+			}
+			c := start
+			for !occ.free(c, it.row, it.colSpan, it.rowSpan) {
+				c++
+			}
+			it.col, it.colAuto = c, false
+			occ.mark(c, it.row, it.colSpan, it.rowSpan)
+			cursors[it.row] = c + it.colSpan
+			nCols = max(nCols, c+it.colSpan)
+		}
+	}
+	// 2-4. The remaining items, with a cursor (sparse) or from the start
+	// (dense), within the minor-axis extent.
+	minorN := nCols
+	if columnFlow {
+		minorN = nRows
+	}
+	curMaj, curMin := 0, 0
+	for _, it := range items {
+		if !it.colAuto && !it.rowAuto {
+			continue
+		}
+		_ = major(it)
+		if dense {
+			curMaj, curMin = 0, 0
+		}
+		if columnFlow {
+			if !it.colAuto {
+				// definite column (minor... in column flow the major axis is columns)
+			}
+		}
+		if !columnFlow {
+			if !it.colAuto { // definite column, auto row
+				if !dense && it.col < curMin {
+					curMaj++
+				}
+				curMin = it.col
+				for !occ.free(it.col, curMaj, it.colSpan, it.rowSpan) {
+					curMaj++
+				}
+				it.row, it.rowAuto = curMaj, false
+			} else {
+				for {
+					if curMin+it.colSpan > max(minorN, it.colSpan) {
+						curMaj++
+						curMin = 0
+						continue
+					}
+					if occ.free(curMin, curMaj, it.colSpan, it.rowSpan) {
+						break
+					}
+					curMin++
+				}
+				it.col, it.row, it.colAuto, it.rowAuto = curMin, curMaj, false, false
+			}
+			occ.mark(it.col, it.row, it.colSpan, it.rowSpan)
+			curMin = it.col + it.colSpan
+			nRows = max(nRows, it.row+it.rowSpan)
+			nCols = max(nCols, it.col+it.colSpan)
+		} else {
+			if !it.rowAuto { // definite row, auto column
+				if !dense && it.row < curMin {
+					curMaj++
+				}
+				curMin = it.row
+				for !occ.free(curMaj, it.row, it.colSpan, it.rowSpan) {
+					curMaj++
+				}
+				it.col, it.colAuto = curMaj, false
+			} else {
+				for {
+					if curMin+it.rowSpan > max(minorN, it.rowSpan) {
+						curMaj++
+						curMin = 0
+						continue
+					}
+					if occ.free(curMaj, curMin, it.colSpan, it.rowSpan) {
+						break
+					}
+					curMin++
+				}
+				it.col, it.row, it.colAuto, it.rowAuto = curMaj, curMin, false, false
+			}
+			occ.mark(it.col, it.row, it.colSpan, it.rowSpan)
+			curMin = it.row + it.rowSpan
+			nRows = max(nRows, it.row+it.rowSpan)
+			nCols = max(nCols, it.col+it.colSpan)
+		}
+	}
+
+	// Implicit tracks (§7.6): grid-auto-columns / -rows patterns, which
+	// repeat forward after the explicit grid and backward before it.
+	autoCols := parseTrackList(cs.raw["grid-auto-columns"], fs).tracks
+	autoRows := parseTrackList(cs.raw["grid-auto-rows"], fs).tracks
+	gr.cols, gr.colCollapse = withImplicit(cols[:colTemplate], autoCols, shiftC, nCols, cFrom, cTo, colList.autoFit, items, true)
+	gr.rows, gr.rowCollapse = withImplicit(rows[:rowTemplate], autoRows, shiftR, nRows, rFrom, rTo, rowList.autoFit, items, false)
+
+	// Size the tracks: columns, then rows at the columns' widths (§12.1).
+	gr.colSize = g.sizeTracks(gr, true, w, wDef, constraint)
+	gr.rowSize = g.sizeTracks(gr, false, h, hDef, 0)
+	return gr
+}
+
+func cloneNames(n [][]string) [][]string {
+	out := make([][]string, len(n))
+	for i := range n {
+		out[i] = append([]string{}, n[i]...)
+	}
+	return out
+}
+
+// withImplicit lays out the final track list: shift implicit tracks before
+// the explicit grid, the explicit tracks, then implicit ones after.
+func withImplicit(explicit, auto []gTrack, shift, n, from, to int, autoFit bool, items []*gItem, column bool) ([]gTrack, []bool) {
+	def := gTrack{min: gTrackFn{kind: gAuto}, max: gTrackFn{kind: gAuto}}
+	pattern := func(i int) gTrack {
+		if len(auto) == 0 {
+			return def
+		}
+		k := i % len(auto)
+		if k < 0 {
+			k += len(auto)
+		}
+		return auto[k]
+	}
+	tracks := make([]gTrack, n)
+	collapse := make([]bool, n)
+	for i := 0; i < n; i++ {
+		e := i - shift
+		switch {
+		case e < 0:
+			tracks[i] = pattern(e) // implicit tracks before count back from the end
+		case e < len(explicit):
+			tracks[i] = explicit[e]
+		default:
+			tracks[i] = pattern(e - len(explicit))
+		}
+	}
+	if autoFit {
+		for e := from; e < to; e++ {
+			i := e + shift
+			used := false
+			for _, it := range items {
+				s, sp := it.row, it.rowSpan
+				if column {
+					s, sp = it.col, it.colSpan
+				}
+				if i >= s && i < s+sp {
+					used = true
+					break
+				}
+			}
+			if !used && i < n {
+				collapse[i] = true
+			}
+		}
+	}
+	return tracks, collapse
+}
+
+// occupancy is the grid's used cells.
+type occupancy map[[2]int]bool
+
+func newOccupancy() occupancy { return occupancy{} }
+func (o occupancy) free(c, r, cs, rs int) bool {
+	for y := r; y < r+rs; y++ {
+		for x := c; x < c+cs; x++ {
+			if o[[2]int{x, y}] {
+				return false
+			}
+		}
+	}
+	return true
+}
+func (o occupancy) mark(c, r, cs, rs int) {
+	for y := r; y < r+rs; y++ {
+		for x := c; x < c+cs; x++ {
+			o[[2]int{x, y}] = true
+		}
+	}
+}
+
+// --- item contributions ---
+
+func (it *gItem) margins(column bool) float32 {
+	m := it.w.Style().Margin
+	if column {
+		return m.Left + m.Right
+	}
+	return m.Top + m.Bottom
+}
+
+// span reports an item's start and span on an axis.
+func (it *gItem) span(column bool) (int, int) {
+	if column {
+		return it.col, it.colSpan
+	}
+	return it.row, it.rowSpan
+}
+
+// areaWidth is the width of an item's column area (for row contributions).
+func (gr *gGrid) areaSize(it *gItem, column bool) float32 {
+	sizes, gap, collapse := gr.colSize, gr.colGap, gr.colCollapse
+	if !column {
+		sizes, gap, collapse = gr.rowSize, gr.rowGap, gr.rowCollapse
+	}
+	s, n := it.span(column)
+	var sum float32
+	cnt := 0
+	for i := s; i < s+n && i < len(sizes); i++ {
+		if collapse[i] {
+			continue
+		}
+		sum += sizes[i]
+		cnt++
+	}
+	if cnt > 1 {
+		sum += gap * float32(cnt-1)
+	}
+	return sum
+}
+
+// contributions returns an item's min-content and max-content
+// contributions on an axis (outer sizes). Rows read the item's height at
+// its column area's width.
+func (g cssGrid) contributions(gr *gGrid, it *gItem, column bool) (minC, maxC float32) {
+	ax := 0
+	if !column {
+		ax = 1
+	}
+	if it.haveC[ax] {
+		return it.minC[ax], it.maxC[ax]
+	}
+	m := it.margins(column)
+	if column {
+		minC = qui.MinContentWidth(it.w) + m
+		maxC = qui.MaxContentWidth(it.w) + m
+	} else {
+		aw := gr.areaSize(it, true) - it.margins(true)
+		h := g.itemHeight(it, max(aw, 0))
+		minC, maxC = h+m, h+m
+	}
+	it.minC[ax], it.maxC[ax], it.haveC[ax] = minC, maxC, true
+	return
+}
+
+// itemWidth is the width an item lays out at in an area of width aw
+// (border box): its definite width, else stretch or fit-content.
+func (g cssGrid) itemWidth(it *gItem, aw float32) float32 {
+	st := it.w.Style()
+	if st.Width > 0 || st.WidthSet {
+		return clampW(st, st.Width)
+	}
+	if st.WidthPct > 0 {
+		return clampW(st, st.WidthPct*aw+st.PctExtra.W)
+	}
+	if g.selfStretch(it, true) && !st.MarginLeftAuto && !st.MarginRightAuto {
+		return clampW(st, aw)
+	}
+	return clampW(st, min(max(qui.MinContentWidth(it.w), aw), qui.MaxContentWidth(it.w)))
+}
+
+func clampW(st *qui.Style, w float32) float32 {
+	if st.MaxWidth > 0 {
+		w = min(w, st.MaxWidth)
+	}
+	return max(w, st.MinWidth, 0)
+}
+
+func clampH(st *qui.Style, h float32) float32 {
+	if st.MaxHeight > 0 {
+		h = min(h, st.MaxHeight)
+	}
+	return max(h, st.MinHeight, 0)
+}
+
+// itemHeight is an item's border-box height laid out at width aw.
+func (g cssGrid) itemHeight(it *gItem, aw float32) float32 {
+	st := it.w.Style()
+	if st.Height > 0 || st.HeightSet {
+		return clampH(st, st.Height)
+	}
+	w := g.itemWidth(it, aw)
+	return clampH(st, qui.MeasureChild(it.w, qui.Size{W: w}).H)
+}
+
+// minimumContribution is an item's minimum contribution (§6.6 automatic
+// minimum size): its explicit min size, else for a non-scroll container
+// the content-based minimum (capped by a definite preferred size).
+func (g cssGrid) minimumContribution(gr *gGrid, it *gItem, column bool) float32 {
+	st := it.w.Style()
+	m := it.margins(column)
+	if column {
+		if st.MinWidth > 0 {
+			return st.MinWidth + m
+		}
+		if it.cs.OverflowScroll || it.cs.raw["overflow"] == "hidden" || it.cs.raw["overflow-x"] == "hidden" {
+			return m
+		}
+		mc, _ := g.contributions(gr, it, true)
+		if st.Width > 0 || st.WidthSet {
+			mc = min(mc, st.Width+m)
+		}
+		return mc
+	}
+	if st.MinHeight > 0 {
+		return st.MinHeight + m
+	}
+	if it.cs.OverflowScroll {
+		return m
+	}
+	mc, _ := g.contributions(gr, it, false)
+	return mc
+}
+
+// --- the track sizing algorithm (§12.3-§12.8) ---
+
+const gInf = float32(math.MaxFloat32)
+
+func (g cssGrid) sizeTracks(gr *gGrid, column bool, avail float32, definite bool, constraint int) []float32 {
+	tracks, collapse, gap := gr.cols, gr.colCollapse, gr.colGap
+	if !column {
+		tracks, collapse, gap = gr.rows, gr.rowCollapse, gr.rowGap
+	}
+	n := len(tracks)
+	base := make([]float32, n)
+	growth := make([]float32, n)
+	pctBase := avail
+	resolve := func(f gTrackFn) (float32, bool) { return f.definite(pctBase, definite) }
+	// Percentages against an indefinite size behave as auto (§7.2.1).
+	norm := make([]gTrack, n)
+	for i, t := range tracks {
+		if t.min.kind == gFixed && t.min.hasPct && !definite {
+			t.min = gTrackFn{kind: gAuto}
+		}
+		if t.max.kind == gFixed && t.max.hasPct && !definite {
+			t.max = gTrackFn{kind: gAuto}
+		}
+		if t.max.kind == gFitContent && t.max.hasPct && !definite {
+			t.max = gTrackFn{kind: gMaxContent}
+		}
+		norm[i] = t
+	}
+	tracks = norm
+	// §12.4 initialize.
+	for i, t := range tracks {
+		if collapse[i] {
+			continue
+		}
+		if v, ok := resolve(t.min); ok {
+			base[i] = v
+		}
+		if v, ok := resolve(t.max); ok {
+			growth[i] = v
+		} else {
+			growth[i] = gInf
+		}
+		if growth[i] < base[i] {
+			growth[i] = base[i]
+		}
+	}
+	isFlex := func(i int) bool { return tracks[i].max.kind == gFlex }
+	intrinsicMin := func(i int) bool {
+		k := tracks[i].min.kind
+		return k == gAuto || k == gMinContent || k == gMaxContent
+	}
+	intrinsicMax := func(i int) bool {
+		k := tracks[i].max.kind
+		return k == gAuto || k == gMinContent || k == gMaxContent || k == gFitContent
+	}
+	// §12.5 resolve intrinsic track sizes: items by increasing span, the
+	// ones crossing a flexible track last.
+	type entry struct {
+		it   *gItem
+		s, n int
+		flex bool
+	}
+	var entries []entry
+	maxSpan := 1
+	for _, it := range gr.items {
+		s, sp := it.span(column)
+		if s+sp > n {
+			continue
+		}
+		flex := false
+		for k := s; k < s+sp; k++ {
+			if isFlex(k) {
+				flex = true
+			}
+		}
+		entries = append(entries, entry{it, s, sp, flex})
+		maxSpan = max(maxSpan, sp)
+	}
+	underMin := constraint < 0
+	underMax := constraint > 0
+	for span := 1; span <= maxSpan; span++ {
+		for _, e := range entries {
+			if e.n != span || e.flex && span > 1 {
+				continue
+			}
+			minC, maxC := g.contributions(gr, e.it, column)
+			minimum := g.minimumContribution(gr, e.it, column)
+			if underMin || underMax {
+				// Sizing under a min/max-content constraint: the limited
+				// contributions (§12.5 2nd bullet) — the contribution
+				// capped by a fixed max sizing function, floored by the
+				// minimum contribution.
+				lim := minC
+				if underMax {
+					lim = maxC
+				}
+				if span == 1 {
+					if v, ok := tracks[e.s].max.definite(pctBase, definite); ok && tracks[e.s].max.kind == gFixed {
+						lim = min(lim, v)
+					}
+				}
+				minimum = max(lim, min(minimum, lim))
+			}
+			if span == 1 {
+				i := e.s
+				if collapse[i] {
+					continue
+				}
+				t := tracks[i]
+				switch t.min.kind {
+				case gMinContent:
+					base[i] = max(base[i], minC)
+				case gMaxContent:
+					base[i] = max(base[i], maxC)
+				case gAuto:
+					base[i] = max(base[i], minimum)
+				}
+				switch t.max.kind {
+				case gMinContent:
+					growth[i] = maxNotInf(growth[i], minC)
+				case gMaxContent, gAuto:
+					growth[i] = maxNotInf(growth[i], maxC)
+				case gFitContent:
+					arg := t.max
+					arg.kind = gFixed
+					lim, _ := arg.definite(pctBase, true)
+					growth[i] = max(base[i], min(maxC, lim))
+				}
+				if growth[i] < base[i] {
+					growth[i] = base[i]
+				}
+				continue
+			}
+			// Spanning items (§12.5.1): distribute the space the item needs
+			// beyond its tracks' current sizes.
+			span := func(sizes []float32) float32 {
+				var s float32
+				for k := e.s; k < e.s+e.n; k++ {
+					if sizes[k] < gInf {
+						s += sizes[k]
+					}
+				}
+				return s + gap*float32(e.n-1)
+			}
+			grow := func(sizes []float32, need float32, pick func(int) bool, limits []float32) {
+				extra := need - span(sizes)
+				if extra <= 0 {
+					return
+				}
+				var idx []int
+				for k := e.s; k < e.s+e.n; k++ {
+					if pick(k) && !collapse[k] {
+						idx = append(idx, k)
+					}
+				}
+				if len(idx) == 0 {
+					return
+				}
+				// Equal shares, frozen at their limits, then the rest
+				// equally beyond (§12.5.1 step 2.3).
+				for extra > 0.001 {
+					var open []int
+					for _, k := range idx {
+						if limits == nil || sizes[k] < limits[k] {
+							open = append(open, k)
+						}
+					}
+					if len(open) == 0 {
+						share := extra / float32(len(idx))
+						for _, k := range idx {
+							sizes[k] += share
+						}
+						return
+					}
+					share := extra / float32(len(open))
+					used := float32(0)
+					for _, k := range open {
+						add := share
+						if limits != nil && limits[k] < gInf && sizes[k]+add > limits[k] {
+							add = limits[k] - sizes[k]
+						}
+						sizes[k] += add
+						used += add
+					}
+					if used <= 0.001 {
+						limits = nil
+						continue
+					}
+					extra -= used
+				}
+			}
+			grow(base, minimum, intrinsicMin, growth)
+			grow(base, minC, func(k int) bool {
+				return tracks[k].min.kind == gMinContent || tracks[k].min.kind == gMaxContent
+			}, growth)
+			grow(base, maxC, func(k int) bool {
+				return tracks[k].min.kind == gMaxContent || tracks[k].min.kind == gAuto && underMax
+			}, growth)
+			gl := make([]float32, n)
+			for k := range gl {
+				gl[k] = growth[k]
+				if gl[k] >= gInf {
+					gl[k] = base[k]
+				}
+			}
+			grow(gl, minC, intrinsicMax, nil)
+			grow(gl, maxC, func(k int) bool {
+				return tracks[k].max.kind == gMaxContent || tracks[k].max.kind == gAuto
+			}, nil)
+			for k := e.s; k < e.s+e.n; k++ {
+				if intrinsicMax(k) {
+					growth[k] = max(gl[k], base[k])
+				}
+			}
+		}
+	}
+	// Items crossing flexible tracks: their minimum contribution goes to
+	// the flexible tracks in proportion to their flex factors.
+	for _, e := range entries {
+		if !e.flex || e.n == 1 {
+			continue
+		}
+		minimum := g.minimumContribution(gr, e.it, column)
+		var sum, flexSum float32
+		for k := e.s; k < e.s+e.n; k++ {
+			sum += base[k]
+			if isFlex(k) {
+				flexSum += tracks[k].max.flex
+			}
+		}
+		extra := minimum - sum - gap*float32(e.n-1)
+		if extra > 0 && flexSum > 0 {
+			for k := e.s; k < e.s+e.n; k++ {
+				if isFlex(k) {
+					base[k] += extra * tracks[k].max.flex / flexSum
+				}
+			}
+		}
+	}
+	for i := range growth {
+		if growth[i] >= gInf {
+			growth[i] = base[i]
+		}
+		if growth[i] < base[i] {
+			growth[i] = base[i]
+		}
+	}
+	gaps := func() float32 {
+		c := 0
+		for i := range tracks {
+			if !collapse[i] {
+				c++
+			}
+		}
+		if c <= 1 {
+			return 0
+		}
+		return gap * float32(c-1)
+	}
+	sum := func(s []float32) float32 {
+		var t float32
+		for i, v := range s {
+			if !collapse[i] && !isFlex(i) {
+				t += v
+			}
+		}
+		return t
+	}
+	// §12.6 maximize tracks.
+	if definite && !underMin {
+		free := avail - gaps()
+		var b float32
+		for i := range base {
+			if !collapse[i] {
+				b += base[i]
+			}
+		}
+		free -= b
+		for free > 0.001 {
+			var open []int
+			for i := range base {
+				if !collapse[i] && base[i] < growth[i]-0.001 && !isFlex(i) {
+					open = append(open, i)
+				}
+			}
+			if len(open) == 0 {
+				break
+			}
+			share := free / float32(len(open))
+			used := float32(0)
+			for _, i := range open {
+				add := min(share, growth[i]-base[i])
+				base[i] += add
+				used += add
+			}
+			free -= used
+			if used <= 0.001 {
+				break
+			}
+		}
+	} else if !definite && !underMin {
+		for i := range base {
+			if !isFlex(i) {
+				base[i] = growth[i]
+			}
+		}
+	}
+	// §12.7 expand flexible tracks.
+	var flexSum float32
+	hasFlex := false
+	for i := range tracks {
+		if isFlex(i) && !collapse[i] {
+			hasFlex = true
+			flexSum += tracks[i].max.flex
+		}
+	}
+	if hasFlex && !underMin {
+		var fr float32
+		if definite {
+			fr = findFrSize(tracks, base, collapse, avail-gaps(), isFlex)
+		} else {
+			for i := range tracks {
+				if isFlex(i) && !collapse[i] {
+					f := tracks[i].max.flex
+					if f > 1 {
+						fr = max(fr, base[i]/f)
+					} else {
+						fr = max(fr, base[i])
+					}
+				}
+			}
+			for _, e := range entries {
+				if !e.flex {
+					continue
+				}
+				_, maxC := g.contributions(gr, e.it, column)
+				if underMin {
+					maxC, _ = g.contributions(gr, e.it, column)
+				}
+				var fixed, fsum float32
+				for k := e.s; k < e.s+e.n; k++ {
+					if isFlex(k) {
+						fsum += tracks[k].max.flex
+					} else {
+						fixed += base[k]
+					}
+				}
+				fixed += gap * float32(e.n-1)
+				if fsum > 0 {
+					left := maxC - fixed
+					if fsum < 1 {
+						fr = max(fr, left)
+					} else {
+						fr = max(fr, left/fsum)
+					}
+				}
+			}
+		}
+		for i := range tracks {
+			if isFlex(i) && !collapse[i] {
+				base[i] = max(base[i], fr*tracks[i].max.flex)
+			}
+		}
+	}
+	// §12.8 stretch auto tracks (content-distribution normal / stretch).
+	prop := "justify-content"
+	if !column {
+		prop = "align-content"
+	}
+	jc := strings.ToLower(strings.TrimSpace(g.cs.raw[prop]))
+	if definite && !underMin && (jc == "" || jc == "normal" || jc == "stretch") {
+		free := avail - gaps() - sum(base)
+		for i := range base {
+			if isFlex(i) && !collapse[i] {
+				free -= base[i]
+			}
+		}
+		var autos []int
+		for i, t := range tracks {
+			if t.max.kind == gAuto && !collapse[i] {
+				autos = append(autos, i)
+			}
+		}
+		if free > 0 && len(autos) > 0 {
+			for _, i := range autos {
+				base[i] += free / float32(len(autos))
+			}
+		}
+	}
+	for i := range base {
+		if collapse[i] {
+			base[i] = 0
+		}
+	}
+	return base
+}
+
+func maxNotInf(a, b float32) float32 {
+	if a >= gInf {
+		return b
+	}
+	return max(a, b)
+}
+
+// findFrSize is §12.7.1: the flex fraction that fills space, treating a
+// flexible track whose base size exceeds its share as inflexible.
+func findFrSize(tracks []gTrack, base []float32, collapse []bool, space float32, isFlex func(int) bool) float32 {
+	inflexible := map[int]bool{}
+	for iter := 0; iter < len(tracks)+1; iter++ {
+		left := space
+		var flexSum float32
+		for i := range tracks {
+			if collapse[i] {
+				continue
+			}
+			if isFlex(i) && !inflexible[i] {
+				flexSum += tracks[i].max.flex
+			} else {
+				left -= base[i]
+			}
+		}
+		if flexSum < 1 {
+			flexSum = max(flexSum, 1)
+		}
+		frac := max(left, 0) / flexSum
+		again := false
+		for i := range tracks {
+			if isFlex(i) && !inflexible[i] && !collapse[i] && frac*tracks[i].max.flex < base[i] {
+				inflexible[i] = true
+				again = true
+			}
+		}
+		if !again {
+			return frac
+		}
+	}
+	return 0
+}
+
+// --- alignment (§10) ---
+
+// contentOffsets applies justify-content / align-content to one axis:
+// the start offset and the gap between tracks.
+func contentOffsets(value string, free float32, n int, gap float32) (start, gapOut float32) {
+	v := strings.ToLower(strings.TrimSpace(value))
+	v = strings.TrimPrefix(strings.TrimPrefix(v, "unsafe "), "safe ")
+	if free <= 0 && !strings.HasPrefix(strings.TrimSpace(value), "unsafe") {
+		switch v {
+		case "center", "end", "flex-end", "right":
+			if free < 0 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), "safe") {
+				return 0, gap
+			}
+		default:
+			return 0, gap
+		}
+	}
+	switch v {
+	case "center":
+		return free / 2, gap
+	case "end", "flex-end", "right":
+		return free, gap
+	case "space-between":
+		if n > 1 {
+			return 0, gap + free/float32(n-1)
+		}
+		return 0, gap
+	case "space-around":
+		if n > 0 {
+			s := free / float32(n)
+			return s / 2, gap + s
+		}
+	case "space-evenly":
+		s := free / float32(n+1)
+		return s, gap + s
+	}
+	return 0, gap
+}
+
+// selfAlign is an item's justify-self / align-self, resolving auto to the
+// container's justify-items / align-items and normal to stretch (start
+// for an item with an aspect ratio or a replaced element).
+func (g cssGrid) selfAlign(it *gItem, column bool) string {
+	self, items := "justify-self", "justify-items"
+	if !column {
+		self, items = "align-self", "align-items"
+	}
+	v := strings.ToLower(strings.TrimSpace(it.cs.raw[self]))
+	if v == "" || v == "auto" {
+		v = strings.ToLower(strings.TrimSpace(g.cs.raw[items]))
+		v = strings.TrimPrefix(v, "legacy ")
+	}
+	v = strings.TrimPrefix(strings.TrimPrefix(v, "unsafe "), "safe ")
+	if v == "" || v == "normal" {
+		if e, ok := it.w.(*El); ok && (e.isImg() || e.hasNaturalSize()) {
+			return "start"
+		}
+		return "stretch"
+	}
+	return v
+}
+
+func (g cssGrid) selfStretch(it *gItem, column bool) bool {
+	return g.selfAlign(it, column) == "stretch"
+}
+
+// --- qui.Layout ---
+
+func (g cssGrid) Apply(children []qui.Widget, bounds qui.Rect) {
+	w, h, wDef, hDef := g.definite(qui.Size{W: bounds.W, H: bounds.H}, false)
+	// Once the container's size is known, percentage tracks resolve
+	// against it and the tracks are sized again (§12.1 last step).
+	hDef = hDef || bounds.H > 0
+	gr := g.build(children, w, h, wDef, hDef, 0)
+	// Content distribution.
+	colsUsed, rowsUsed := 0, 0
+	for i := range gr.colSize {
+		if !gr.colCollapse[i] {
+			colsUsed++
+		}
+	}
+	for i := range gr.rowSize {
+		if !gr.rowCollapse[i] {
+			rowsUsed++
+		}
+	}
+	totalW := sumTracks(gr.colSize, gr.colCollapse, gr.colGap)
+	totalH := sumTracks(gr.rowSize, gr.rowCollapse, gr.rowGap)
+	cx, cgap := contentOffsets(g.cs.raw["justify-content"], bounds.W-totalW, colsUsed, gr.colGap)
+	ry, rgap := contentOffsets(g.cs.raw["align-content"], bounds.H-totalH, rowsUsed, gr.rowGap)
+	colPos := trackPositions(gr.colSize, gr.colCollapse, cgap, bounds.X+cx)
+	rowPos := trackPositions(gr.rowSize, gr.rowCollapse, rgap, bounds.Y+ry)
+	for _, it := range gr.items {
+		if it.col+it.colSpan > len(colPos)-1 || it.row+it.rowSpan > len(rowPos)-1 {
+			continue
+		}
+		ax, ay := colPos[it.col], rowPos[it.row]
+		aw := colPos[it.col+it.colSpan] - ax - gapAfter(it.col+it.colSpan, len(gr.colSize), cgap, gr.colCollapse)
+		ah := rowPos[it.row+it.rowSpan] - ay - gapAfter(it.row+it.rowSpan, len(gr.rowSize), rgap, gr.rowCollapse)
+		it.w.Layout(g.itemRect(it, qui.Rect{X: ax, Y: ay, W: max(aw, 0), H: max(ah, 0)}))
+	}
+}
+
+// gapAfter is the gap included before line i in a positions array (none
+// after the last track).
+func gapAfter(line, n int, gap float32, collapse []bool) float32 {
+	return gap // positions[n] carries a trailing gap too (trackPositions)
+}
+
+func trackPositions(sizes []float32, collapse []bool, gap, start float32) []float32 {
+	pos := make([]float32, len(sizes)+1)
+	x := start
+	for i, s := range sizes {
+		pos[i] = x
+		if collapse[i] {
+			continue
+		}
+		x += s
+		if i < len(sizes)-1 {
+			x += gap
+		}
+	}
+	pos[len(sizes)] = x + gap // so area end = next start - gap
+	return pos
+}
+
+func sumTracks(sizes []float32, collapse []bool, gap float32) float32 {
+	var s float32
+	c := 0
+	for i, v := range sizes {
+		if collapse[i] {
+			continue
+		}
+		s += v
+		c++
+	}
+	if c > 1 {
+		s += gap * float32(c-1)
+	}
+	return s
+}
+
+// itemRect places an item in its grid area: size from its own size or
+// stretch, then self-alignment and auto margins (§10.3-§10.5).
+func (g cssGrid) itemRect(it *gItem, area qui.Rect) qui.Rect {
+	st := it.w.Style()
+	m := st.Margin
+	in := qui.Rect{X: area.X + m.Left, Y: area.Y + m.Top, W: max(area.W-m.Horizontal(), 0), H: max(area.H-m.Vertical(), 0)}
+	w := g.itemWidth(it, in.W)
+	var h float32
+	switch {
+	case st.Height > 0 || st.HeightSet:
+		h = clampH(st, st.Height)
+	case st.HeightPct > 0:
+		h = clampH(st, st.HeightPct*in.H+st.PctExtra.H)
+	case g.selfStretch(it, false) && !st.MarginTopAuto && !st.MarginBottomAuto:
+		h = clampH(st, in.H)
+	default:
+		h = clampH(st, qui.MeasureChild(it.w, qui.Size{W: w}).H)
+	}
+	x := in.X + alignOffset(g.selfAlign(it, true), in.W-w, st.MarginLeftAuto, st.MarginRightAuto)
+	y := in.Y + alignOffset(g.selfAlign(it, false), in.H-h, st.MarginTopAuto, st.MarginBottomAuto)
+	return qui.Rect{X: x, Y: y, W: w, H: h}
+}
+
+func alignOffset(v string, free float32, autoStart, autoEnd bool) float32 {
+	if autoStart || autoEnd {
+		if free <= 0 {
+			return 0
+		}
+		switch {
+		case autoStart && autoEnd:
+			return free / 2
+		case autoStart:
+			return free
+		}
+		return 0
+	}
+	safe := false
+	if free < 0 && safe {
+		return 0
+	}
+	switch v {
+	case "center":
+		return free / 2
+	case "end", "self-end", "flex-end", "right":
+		return free
+	}
+	return 0
+}
+
+// Measure reports the grid's content size for avail (§12.1 with the
+// container's available inline size; rows sized from content).
+func (g cssGrid) Measure(children []qui.Widget, avail qui.Size) qui.Size {
+	w := avail.W
+	wDef := w > 0
+	st := g.el.Style()
+	hDef := st.Height > 0 || st.HeightSet
+	h := avail.H
+	if !hDef {
+		h = 0
+	}
+	gr := g.build(children, w, h, wDef, hDef, 0)
+	// qui's Measure reports the content size the children need: the
+	// width shrinks to fit (a block-level container still fills, which its
+	// parent's flow decides), the height is the rows laid out at avail.
+	cw := sumTracks(gr.colSize, gr.colCollapse, gr.colGap)
+	if wDef {
+		cw = min(max(g.MinContentWidth(children), w), g.MaxContentWidth(children))
+	}
+	return qui.Size{W: cw, H: sumTracks(gr.rowSize, gr.rowCollapse, gr.rowGap)}
+}
+
+// MinContentWidth / MaxContentWidth size the columns under a min- or
+// max-content constraint (§12.1, the grid container's intrinsic sizes).
+func (g cssGrid) MinContentWidth(children []qui.Widget) float32 {
+	gr := g.build(children, 0, 0, false, false, -1)
+	return sumTracks(gr.colSize, gr.colCollapse, gr.colGap)
+}
+
+func (g cssGrid) MaxContentWidth(children []qui.Widget) float32 {
+	gr := g.build(children, 0, 0, false, false, 1)
+	return sumTracks(gr.colSize, gr.colCollapse, gr.colGap)
+}
+
+// gap resolves column-gap / row-gap (normal is 0 in a grid; a percentage
+// resolves against the content box when definite, else 0).
+func (g cssGrid) gap(prop string, base float32, definite bool) float32 {
+	v, ok := g.cs.raw[prop]
+	if !ok {
+		for _, sh := range []string{"gap", "grid-gap"} {
+			if gv, ok2 := g.cs.raw[sh]; ok2 {
+				parts := topLevelValues(gv)
+				if len(parts) > 0 {
+					v = parts[0]
+					if prop == "column-gap" && len(parts) > 1 {
+						v = parts[1]
+					}
+				}
+				break
+			}
+		}
+	}
+	v = strings.TrimSpace(v)
+	if v == "" || strings.EqualFold(v, "normal") {
+		return 0
+	}
+	px, frac, _, ok := parseLengthPct(v, g.fs())
+	if !ok {
+		return 0
+	}
+	if definite {
+		px += frac * base
+	}
+	return max(px, 0)
+}
+
+// topLevelValues splits a value into its top-level component values.
+func topLevelValues(v string) []string {
+	var out []string
+	for _, c := range csssyntax.ParseComponentValues(v) {
+		if c.Type != csssyntax.Whitespace {
+			out = append(out, csssyntax.SerializeComponentValues([]csssyntax.ComponentValue{c}))
+		}
+	}
+	return out
+}

@@ -187,7 +187,14 @@ func TestWPTLayoutBaseline(t *testing.T) {
 
 	seen := map[string]bool{}
 	var results []wptResult
-	for _, dir := range wptBaselineDirs {
+	dirsToRun := wptBaselineDirs
+	if d := os.Getenv("QUI_WPT_DIRS"); d != "" {
+		// Iterate on a subset: QUI_WPT_DIRS=css/css-grid (comma-separated);
+		// the baseline file is never rewritten for a subset.
+		dirsToRun = strings.Split(d, ",")
+		update = false
+	}
+	for _, dir := range dirsToRun {
 		for _, rel := range wptCollect(root, dir) {
 			if seen[rel] {
 				continue

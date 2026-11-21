@@ -1,25 +1,25 @@
 # WPT check-layout baseline for htmlcss (see README.md).
 # Regenerate: QUI_WPT_UPDATE=1 go test ./htmlcss -run TestWPTLayoutBaseline
 #
-# css/css-flexbox                  files  232  pass   28  fail  163  needs-js   41  (pass 28/191 runnable)
-# css/css-grid                     files  567  pass   41  fail  384  needs-js  142  (pass 41/425 runnable)
+# css/css-flexbox                  files  232  pass   34  fail  157  needs-js   41  (pass 34/191 runnable)
+# css/css-grid                     files  567  pass   97  fail  328  needs-js  142  (pass 97/425 runnable)
 # css/css-align                    files  107  pass    0  fail  101  needs-js    6  (pass 0/101 runnable)
 # css/css-position                 files    4  pass    1  fail    2  needs-js    1  (pass 1/3 runnable)
-# css/css-sizing                   files   97  pass   18  fail   55  needs-js   24  (pass 18/73 runnable)
+# css/css-sizing                   files   97  pass   17  fail   56  needs-js   24  (pass 17/73 runnable)
 # css/CSS2/normal-flow             files   12  pass    4  fail    0  needs-js    8  (pass 4/4 runnable)
 # css/CSS2/margin-padding-clear    files    0  pass    0  fail    0  needs-js    0  (pass 0/0 runnable)
-# css/css-tables                   files   45  pass    5  fail   36  needs-js    4  (pass 5/41 runnable)
+# css/css-tables                   files   45  pass    6  fail   35  needs-js    4  (pass 6/41 runnable)
 # css/CSS2/floats                  files    4  pass    4  fail    0  needs-js    0  (pass 4/4 runnable)
 # css/CSS2/positioning             files    1  pass    1  fail    0  needs-js    0  (pass 1/1 runnable)
 # css/CSS2/linebox                 files    1  pass    0  fail    1  needs-js    0  (pass 0/1 runnable)
 # css/css-box                      files    8  pass    0  fail    8  needs-js    0  (pass 0/8 runnable)
-# css/css-overflow                 files   24  pass    6  fail   18  needs-js    0  (pass 6/24 runnable)
+# css/css-overflow                 files   24  pass    7  fail   17  needs-js    0  (pass 7/24 runnable)
 # css/css-inline                   files   14  pass    1  fail   13  needs-js    0  (pass 1/14 runnable)
 # css/css-text                     files    7  pass    1  fail    5  needs-js    1  (pass 1/6 runnable)
 # css/css-logical                  files    4  pass    0  fail    4  needs-js    0  (pass 0/4 runnable)
 # css/css-align/blocks             files   34  pass    0  fail   28  needs-js    6  (pass 0/28 runnable)
-# merged/03 §5 set                 files  255  pass   41  fail  170  needs-js   44  (pass 41/211 runnable)
-# total                            files 1127  pass  110  fail  790  needs-js  227  (pass 110/900 runnable)
+# merged/03 §5 set                 files  255  pass   42  fail  169  needs-js   44  (pass 42/211 runnable)
+# total                            files 1127  pass  173  fail  727  needs-js  227  (pass 173/900 runnable)
 #
 css/CSS2/floats/zero-space-between-floats-001.html	pass
 css/CSS2/floats/zero-space-between-floats-002.html	pass
@@ -108,11 +108,11 @@ css/css-align/abspos/stretch-intrinsic-size-vrl-htb.html	fail	div.item width: go
 css/css-align/abspos/stretch-intrinsic-size-vrl-vrl.html	fail	div.item width: got 40 want 20
 css/css-align/abspos/table-align-self-stretch.html	fail	div.item width: got 30 want 10
 css/css-align/abspos/table-justify-self-stretch.html	fail	div.item height: got 30 want 20
-css/css-align/baseline-rules/synthesized-baseline-flexbox-001.html	fail	div.magenta-dotted-border offsetTop: got 0 want 5
-css/css-align/baseline-rules/synthesized-baseline-grid-001.html	fail	div.magenta-dotted-border offsetTop: got 0 want 5
-css/css-align/baseline-rules/synthesized-baseline-inline-block-001.html	fail	div.magenta-dotted-border offsetTop: got 0 want 5
-css/css-align/blocks/align-content-block-002.html	fail	span.relpos offsetTop: got -2 want 0
-css/css-align/blocks/align-content-block-003.html	fail	span.relpos offsetTop: got -2 want 20
+css/css-align/baseline-rules/synthesized-baseline-flexbox-001.html	fail	div.magenta-dotted-border offsetTop: got 78 want 5
+css/css-align/baseline-rules/synthesized-baseline-grid-001.html	fail	div.magenta-dotted-border offsetTop: got 78 want 5
+css/css-align/baseline-rules/synthesized-baseline-inline-block-001.html	fail	div.magenta-dotted-border offsetTop: got 78 want 5
+css/css-align/blocks/align-content-block-002.html	fail	div.in-flow offsetTop: got 14 want 15
+css/css-align/blocks/align-content-block-003.html	fail	span.abspos offsetTop: got 25 want 20
 css/css-align/blocks/align-content-block-004.html	fail	div.float offsetTop: got 10 want 5
 css/css-align/blocks/align-content-block-005.html	fail	div.float offsetTop: got 40 want 35
 css/css-align/blocks/align-content-block-006.html	needs-js	script logic: { ; document.getElementById('initial').disabled = true; ; } …
@@ -199,7 +199,7 @@ css/css-flexbox/align-content-vert-001b.html	pass
 css/css-flexbox/align-content-vert-002.html	fail	div.a offsetLeft: got 8 want 198
 css/css-flexbox/align-content-wmvert-001.html	fail	div.b width: got 30 want 110
 css/css-flexbox/align-content-wrap-001.html	fail	div offsetLeft: got 0 want 50
-css/css-flexbox/align-content-wrap-002.html	fail	div.item-vertical width: got 100 want 150
+css/css-flexbox/align-content-wrap-002.html	pass
 css/css-flexbox/align-content-wrap-003.html	fail	div offsetTop: got 0 want -30
 css/css-flexbox/align-content-wrap-005.html	fail	div.flexitem offsetTop: got 0 want 50
 css/css-flexbox/align-items-baseline-column-horz.html	fail	div offsetLeft: got 22 want 144
@@ -222,7 +222,7 @@ css/css-flexbox/align-items-baseline-vert-rl-column-horz-flexbox-item.html	fail	
 css/css-flexbox/align-items-baseline-vert-rl-column-horz-grid-item.html	fail	div offsetTop: got 51 want 21
 css/css-flexbox/align-items-baseline-vert-rl-column-horz-items.html	fail	div offsetTop: got 31 want 11
 css/css-flexbox/align-items-baseline-vert-rl-column-horz-table-item.html	fail	div offsetTop: got 57 want 24
-css/css-flexbox/align-self-014.html	fail	div.content offsetLeft: got 200 want 0
+css/css-flexbox/align-self-014.html	pass
 css/css-flexbox/align-self-baseline-with-flex-wrap.html	fail	span.small offsetTop: got 0 want 22
 css/css-flexbox/alignment/flex-align-baseline-001.html	fail	div offsetLeft: got 0 want 120
 css/css-flexbox/alignment/flex-align-baseline-002.html	fail	div offsetLeft: got 0 want 120
@@ -255,7 +255,7 @@ css/css-flexbox/alignment/flex-align-baseline-table-002.html	fail	div offsetLeft
 css/css-flexbox/alignment/flex-align-baseline-table-003.html	fail	div offsetLeft: got 0 want 45
 css/css-flexbox/alignment/flex-content-alignment-with-abspos-001.html	needs-js	script logic: { let item = document.getElementById("item"); item.style.ali…
 css/css-flexbox/alignment/multiline-align-self.html	fail	div offsetTop: got 0 want 5
-css/css-flexbox/balance/balance-negative-margin-002.html	fail	div width: got 43 want 10
+css/css-flexbox/balance/balance-negative-margin-002.html	fail	div width: got 5 want 10
 css/css-flexbox/box-sizing-001.html	needs-js	script logic: function addExpectedSizes(flexItem) { if (!flexItem.hasAttri…
 css/css-flexbox/box-sizing-min-max-sizes-001.html	pass
 css/css-flexbox/canvas-dynamic-change-001.html	needs-js	script logic: var canvas = document.getElementById('canvas'); requestAnima…
@@ -266,10 +266,10 @@ css/css-flexbox/column-reverse-wrap-auto-margins-001.html	fail	div offsetTop: go
 css/css-flexbox/columns-height-set-via-top-bottom.html	pass
 css/css-flexbox/dynamic-grid-flex-abspos.html	needs-js	script logic: ; for (abspos of document.querySelectorAll(".abspos")) { abs…
 css/css-flexbox/fieldset-as-container-justify-center.tentative.html	fail	div.item offsetTop: got 50 want 0
-css/css-flexbox/flex-aspect-ratio-img-column-011.html	fail	img width: got 10 want 5
+css/css-flexbox/flex-aspect-ratio-img-column-011.html	fail	img width: got 100 want 10
 css/css-flexbox/flex-aspect-ratio-img-column-017.html	fail	img height: got 200 want 150
-css/css-flexbox/flex-aspect-ratio-img-row-005.html	fail	img clientWidth: got 200 want 100
-css/css-flexbox/flex-aspect-ratio-img-row-013.html	fail	img width: got 0 want 100
+css/css-flexbox/flex-aspect-ratio-img-row-005.html	fail	img clientWidth: got 60 want 100
+css/css-flexbox/flex-aspect-ratio-img-row-013.html	fail	img width: got 200 want 100
 css/css-flexbox/flex-basis-009.html	fail	div height: got 205 want 225
 css/css-flexbox/flex-basis-013.html	needs-js	script logic: let canvas = document.createElement("canvas"); canvas.width …
 css/css-flexbox/flex-basis-014.html	fail	div.item width: got 0 want 100
@@ -281,24 +281,24 @@ css/css-flexbox/flex-container-min-content-002.tentative.html	fail	div.flex.min 
 css/css-flexbox/flex-direction-column-overlap-001.html	needs-js	script logic: ; document.getElementById("relpos").innerText = " "; ; ;
 css/css-flexbox/flex-factor-less-than-one.html	fail	div.child-flex-grow-0-5 width: got 100 want 50
 css/css-flexbox/flex-flow-013.html	fail	div.first width: got 125 want 75
-css/css-flexbox/flex-item-compressible-001.html	fail	input.test1 width: got 100 want 140
-css/css-flexbox/flex-item-compressible-002.html	fail	input.test1 height: got 100 want 140
+css/css-flexbox/flex-item-compressible-001.html	fail	input.test3 width: got 100 want 140
+css/css-flexbox/flex-item-compressible-002.html	fail	input.test1 height: got 300 want 140
 css/css-flexbox/flex-item-contains-strict.html	fail	div.inline-flex width: got 56 want 0
 css/css-flexbox/flex-item-min-max-width-intrinsic-contribution-001.html	needs-js	script logic: ; for (const container of document.querySelectorAll(".contai…
 css/css-flexbox/flex-item-percentage-height-img-001.html	fail	div.flex-item width: got 410 want 200
 css/css-flexbox/flex-minimum-height-flex-items-009.html	needs-js	script logic: { var container = document.getElementById('container'); cont…
 css/css-flexbox/flex-minimum-height-flex-items-010.html	needs-js	script logic: { var container = document.getElementById('container'); cont…
-css/css-flexbox/flex-minimum-height-flex-items-012.html	pass
-css/css-flexbox/flex-minimum-height-flex-items-025.html	pass
+css/css-flexbox/flex-minimum-height-flex-items-012.html	fail	div height: got 100 want 90
+css/css-flexbox/flex-minimum-height-flex-items-025.html	fail	div height: got 200 want 100
 css/css-flexbox/flex-minimum-height-flex-items-031.html	needs-js	script logic: for (let outerFlexDirection of ["column", "column-reverse"])…
-css/css-flexbox/flex-minimum-size-001.html	fail	div.item width: got 0 want 100
-css/css-flexbox/flex-minimum-size-002.html	fail	div height: got 0 want 13
+css/css-flexbox/flex-minimum-size-001.html	pass
+css/css-flexbox/flex-minimum-size-002.html	pass
 css/css-flexbox/flex-minimum-size-003.html	fail	img width: got 0 want 8000
 css/css-flexbox/flex-minimum-size-single-axis-scroll-container.html	fail	div.item.y-scroller width: got 0 want 100
 css/css-flexbox/flex-minimum-width-flex-items-014.html	fail	div.min-content width: got 10 want 20
 css/css-flexbox/flex-one-sets-flex-basis-to-zero-px.html	fail	div.flex-zero-one-zero-px height: got 14 want 0
 css/css-flexbox/flex-outer-flexbox-column-recalculate-height-on-resize-001.html	needs-js	script logic: { ; document.body.style.height = '50px'; ; document.body.sty…
-css/css-flexbox/flex-shorthand-flex-basis-middle.html	fail	div width: got 167 want 50
+css/css-flexbox/flex-shorthand-flex-basis-middle.html	pass
 css/css-flexbox/flexbox-ignores-first-letter.html	pass
 css/css-flexbox/flexbox-justify-content-wmvert-002.html	fail	div.flexitem offsetLeft: got 0 want 50
 css/css-flexbox/flexbox-justify-content-wmvert-003.html	fail	div.flexitem offsetTop: got 0 want 50
@@ -315,8 +315,8 @@ css/css-flexbox/gap-018.html	fail	button.button width: got 784 want 100
 css/css-flexbox/height-percentage-with-dynamic-container-size.html	needs-js	script logic: ; document.body.classList.add("changed"); ; ;
 css/css-flexbox/image-as-flexitem-size-001.html	fail	img height: got 16 want 30
 css/css-flexbox/image-as-flexitem-size-001v.html	fail	img height: got 16 want 30
-css/css-flexbox/image-as-flexitem-size-002.html	fail	img height: got 16 want 30
-css/css-flexbox/image-as-flexitem-size-002v.html	fail	img height: got 16 want 30
+css/css-flexbox/image-as-flexitem-size-002.html	fail	img width: got 16 want 30
+css/css-flexbox/image-as-flexitem-size-002v.html	fail	img width: got 16 want 30
 css/css-flexbox/image-as-flexitem-size-003.html	fail	img width: got 16 want 40
 css/css-flexbox/image-as-flexitem-size-003v.html	fail	img width: got 16 want 40
 css/css-flexbox/image-as-flexitem-size-004.html	fail	img height: got 16 want 40
@@ -361,31 +361,31 @@ css/css-flexbox/overflow-auto-003.html	needs-js	script logic: ; document.getElem
 css/css-flexbox/overflow-auto-004.html	pass
 css/css-flexbox/overflow-auto-006.html	needs-js	script logic: var measure = document.getElementById('measure'); var scroll…
 css/css-flexbox/percentage-heights-000.html	fail	div offsetLeft: got 0 want 40
-css/css-flexbox/percentage-heights-001.html	fail	div.flexbox height: got 400 want 50
-css/css-flexbox/percentage-heights-003.html	fail	span height: got 100 want 0
+css/css-flexbox/percentage-heights-001.html	fail	div height: got 50 want 25
+css/css-flexbox/percentage-heights-003.html	fail	span height: got 0 want 100
 css/css-flexbox/percentage-heights-011.html	needs-js	script logic: { var outer = document.getElementById("outer"); outer.style.…
 css/css-flexbox/percentage-heights-012.html	needs-js	script logic: { document.getElementById('dynamicHorizontalChild').style.he…
-css/css-flexbox/percentage-heights-013.html	pass
+css/css-flexbox/percentage-heights-013.html	fail	img height: got 100 want 150
 css/css-flexbox/percentage-margins-001.html	fail	div width: got 400 want 320
 css/css-flexbox/percentage-max-width-cross-axis.html	pass
 css/css-flexbox/percentage-padding-001.html	fail	div offsetLeft: got 0 want 50
 css/css-flexbox/percentage-size-quirks-002.html	fail	div.pct height: got 10 want 50
-css/css-flexbox/percentage-size-quirks.html	fail	div height: got 43 want 10
-css/css-flexbox/percentage-size.html	fail	div height: got 43 want 10
+css/css-flexbox/percentage-size-quirks.html	pass
+css/css-flexbox/percentage-size.html	pass
 css/css-flexbox/position-relative-percentage-top-001.html	fail	label.top-50 offsetTop: got 0 want 151
-css/css-flexbox/quirks-auto-block-size-with-percentage-item.html	fail	div height: got 456 want 100
+css/css-flexbox/quirks-auto-block-size-with-percentage-item.html	fail	div height: got 100 want 0
 css/css-flexbox/relayout-align-items.html	needs-js	script logic: ; document.getElementById("from-stretch").style.alignItems =…
 css/css-flexbox/relayout-image-load.html	needs-js	script logic: { document.getElementById("image").src = "support/100x100-gr…
 css/css-flexbox/relayout-input.html	needs-js	script logic: test( { ; document.getElementById('target').value = 'text'; …
 css/css-flexbox/shrinking-column-flexbox.html	needs-js	script logic: { ; document.getElementById("target").classList.add("small")…
 css/css-flexbox/stretch-after-sibling-size-change.html	needs-js	script logic: { document.getElementById("a").style.height = "20px"; ; }; ;
 css/css-flexbox/stretched-child-shrink-on-relayout.html	needs-js	script logic: ; var targets = document.getElementsByClassName('largeitem')…
-css/css-flexbox/svg-root-as-flex-item-006.html	fail	svg getBoundingClientRect().height: got 150 want 300
+css/css-flexbox/svg-root-as-flex-item-006.html	pass
 css/css-flexbox/svg-root-as-flex-item-007.html	pass
 css/css-flexbox/table-as-item-cross-size.html	pass
 css/css-flexbox/table-with-percent-intrinsic-width.html	pass
 css/css-flexbox/text-as-flexitem-size-001.html	fail	div width: got 40 want 50
-css/css-flexbox/total-min-max-violation-zero.html	fail	div.item width: got 257 want 250
+css/css-flexbox/total-min-max-violation-zero.html	pass
 css/css-grid/abspos/absolute-positioning-definite-sizes-001.html	pass
 css/css-grid/abspos/absolute-positioning-grid-container-containing-block-001.html	fail	div.sizedToGridArea.absolute.autoRowAutoColumn offsetLeft: got 15 want 0
 css/css-grid/abspos/absolute-positioning-grid-container-parent-001.html	fail	div.sizedToGridArea.absolute.autoRowAutoColumn offsetLeft: got 15 want 0
@@ -408,7 +408,7 @@ css/css-grid/abspos/grid-positioned-items-implicit-grid-001.html	fail	div.sizedT
 css/css-grid/abspos/grid-positioned-items-implicit-grid-line-001.html	fail	div.absolute.sizedToGridArea.startImplicitLine offsetLeft: got 15 want 0
 css/css-grid/abspos/grid-positioned-items-padding-001.html	fail	div.absolute width: got 530 want 15
 css/css-grid/abspos/grid-positioned-items-unknown-named-grid-line-001.html	fail	div.absolute.sizedToGridArea.startAndEndUnknownLines offsetLeft: got 15 want 0
-css/css-grid/abspos/grid-positioned-items-within-grid-implicit-track-001.html	fail	div.sixRowsAndSixColumns width: got 700 want 900
+css/css-grid/abspos/grid-positioned-items-within-grid-implicit-track-001.html	fail	div.absolute width: got 830 want 215
 css/css-grid/abspos/grid-sizing-positioned-items-001.html	fail	div.absolute.autoRowAutoColumn.sizedToGridArea offsetLeft: got 15 want 0
 css/css-grid/abspos/orthogonal-positioned-grid-descendants-001.html	needs-js	script logic: import {runTests} from "./support/positioned-grid-descendant…
 css/css-grid/abspos/orthogonal-positioned-grid-descendants-002.html	needs-js	script logic: import {runTests} from "./support/positioned-grid-descendant…
@@ -442,7 +442,7 @@ css/css-grid/abspos/positioned-grid-descendants-013.html	needs-js	script logic: 
 css/css-grid/abspos/positioned-grid-descendants-014.html	needs-js	script logic: import {runTests} from "./support/positioned-grid-descendant…
 css/css-grid/abspos/positioned-grid-descendants-015.html	needs-js	script logic: import {runTests} from "./support/positioned-grid-descendant…
 css/css-grid/abspos/positioned-grid-descendants-016.html	needs-js	script logic: import {runTests} from "./support/positioned-grid-descendant…
-css/css-grid/abspos/positioned-grid-items-should-not-create-implicit-tracks-001.html	fail	div.autoRowAutoColumn width: got 400 want 100
+css/css-grid/abspos/positioned-grid-items-should-not-create-implicit-tracks-001.html	pass
 css/css-grid/abspos/positioned-grid-items-should-not-take-up-space-001.html	fail	div.sizedToGridArea.fixed.autoRowAutoColumn offsetLeft: got 18 want 0
 css/css-grid/alignment/grid-align-baseline-001.html	fail	div offsetLeft: got 0 want 120
 css/css-grid/alignment/grid-align-baseline-002.html	fail	div offsetLeft: got 0 want 120
@@ -475,9 +475,9 @@ css/css-grid/alignment/grid-align-baseline-table-003.html	fail	div offsetLeft: g
 css/css-grid/alignment/grid-align-baseline-vertical-mixed.html	needs-js	script logic: ; ; { var baseline1 = document.getElementById("baseline1"); …
 css/css-grid/alignment/grid-align-baseline-vertical.html	needs-js	script logic: ; ; { var baseline1 = document.getElementById("baseline1"); …
 css/css-grid/alignment/grid-align-baseline.html	needs-js	script logic: ; ; { var baseline1 = document.getElementById("baseline1"); …
-css/css-grid/alignment/grid-align-content-distribution-vertical-lr.html	fail	div.firstRowFirstColumn width: got 380 want 40
-css/css-grid/alignment/grid-align-content-distribution-vertical-rl.html	fail	div.firstRowFirstColumn width: got 380 want 40
-css/css-grid/alignment/grid-align-content-distribution.html	fail	div.firstRowFirstColumn width: got 180 want 20
+css/css-grid/alignment/grid-align-content-distribution-vertical-lr.html	fail	div.firstRowFirstColumn width: got 20 want 40
+css/css-grid/alignment/grid-align-content-distribution-vertical-rl.html	fail	div.firstRowFirstColumn width: got 20 want 40
+css/css-grid/alignment/grid-align-content-distribution.html	fail	div.firstRowFirstColumn offsetLeft: got 0 want 180
 css/css-grid/alignment/grid-align-content-vertical-lr.html	fail	div.cell.firstRowFirstColumn offsetLeft: got 0 want 50
 css/css-grid/alignment/grid-align-content-vertical-rl.html	fail	div.cell.firstRowFirstColumn offsetLeft: got 0 want 230
 css/css-grid/alignment/grid-align-content.html	fail	div.cell.firstRowFirstColumn offsetLeft: got 0 want 180
@@ -487,7 +487,7 @@ css/css-grid/alignment/grid-align-justify-margin-border-padding.html	fail	div.gr
 css/css-grid/alignment/grid-align-justify-overflow.html	fail	div.grid.fit-content.alignItemsCenter.justifyItemsCenter width: got 784 want 300
 css/css-grid/alignment/grid-align-justify-stretch-with-orthogonal-flows.html	fail	div.grid.fit-content width: got 784 want 200
 css/css-grid/alignment/grid-align-justify-stretch.html	fail	div.grid.fit-content width: got 800 want 200
-css/css-grid/alignment/grid-align-stretching-replaced-items.html	fail	img width: got 500 want 100
+css/css-grid/alignment/grid-align-stretching-replaced-items.html	fail	img width: got 0 want 100
 css/css-grid/alignment/grid-align.html	fail	div.grid.fit-content width: got 784 want 200
 css/css-grid/alignment/grid-alignment-implies-size-change-001.html	needs-js	external script support/style-change.js
 css/css-grid/alignment/grid-alignment-implies-size-change-002.html	needs-js	external script support/style-change.js
@@ -541,7 +541,7 @@ css/css-grid/alignment/grid-alignment-style-changes-005.html	needs-js	external s
 css/css-grid/alignment/grid-alignment-style-changes-006.html	needs-js	external script support/style-change.js
 css/css-grid/alignment/grid-alignment-style-changes-007.html	needs-js	external script support/style-change.js
 css/css-grid/alignment/grid-alignment-style-changes-008.html	needs-js	external script support/style-change.js
-css/css-grid/alignment/grid-baseline-004.html	fail	div.container height: got 75 want 120
+css/css-grid/alignment/grid-baseline-004.html	fail	div.container height: got 102 want 120
 css/css-grid/alignment/grid-block-axis-alignment-auto-margins-001.html	needs-js	script logic: ; { item1.setAttribute("data-offset-y", "75"); item2.setAttr…
 css/css-grid/alignment/grid-block-axis-alignment-auto-margins-002.html	needs-js	script logic: ; { item1.setAttribute("data-offset-y", "75"); item2.setAttr…
 css/css-grid/alignment/grid-block-axis-alignment-auto-margins-003.html	needs-js	script logic: ; { item1.setAttribute("data-offset-y", "75"); item2.setAttr…
@@ -568,25 +568,25 @@ css/css-grid/alignment/grid-column-axis-alignment-positioned-items-016.html	fail
 css/css-grid/alignment/grid-column-axis-alignment-positioned-items-017.html	fail	div.firstRowSecondColumn offsetLeft: got 0 want 100
 css/css-grid/alignment/grid-column-axis-alignment-sticky-positioned-items-001.html	pass
 css/css-grid/alignment/grid-column-axis-alignment-sticky-positioned-items-002.html	pass
-css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-001.html	fail	div.firstRowSecondColumn.bigFont height: got 200 want 100
-css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-002.html	fail	div.firstRowSecondColumn.bigFont height: got 200 want 100
-css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-003.html	fail	div.firstRowSecondColumn.bigFont height: got 200 want 100
-css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-004.html	fail	div.firstRowSecondColumn.bigFont height: got 125 want 100
+css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-001.html	fail	div.firstRowFirstColumn.verticalRL height: got 48 want 200
+css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-002.html	fail	div.firstRowSecondColumn.bigFont offsetTop: got 0 want 85
+css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-003.html	fail	div.firstRowFirstColumn.relativeHeight height: got 0 want 100
+css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-004.html	fail	div.firstRowSecondColumn.bigFont offsetTop: got 0 want 85
 css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-005.html	fail	div.firstRowFirstColumn.verticalLR width: got 50 want 35
-css/css-grid/alignment/grid-container-baseline-001.html	fail	div offsetTop: got 215 want 40
+css/css-grid/alignment/grid-container-baseline-001.html	fail	div offsetTop: got 90 want 40
 css/css-grid/alignment/grid-content-alignment-and-self-alignment-001.html	fail	div.firstRowFirstColumn offsetLeft: got 95 want 395
-css/css-grid/alignment/grid-content-alignment-and-self-alignment-002.html	fail	div.a.cell.justifySelfCenter offsetLeft: got 90 want 70
+css/css-grid/alignment/grid-content-alignment-and-self-alignment-002.html	fail	div.a.cell.justifySelfCenter offsetLeft: got 70 want 210
 css/css-grid/alignment/grid-content-alignment-auto-sized-tracks-001.html	pass
-css/css-grid/alignment/grid-content-alignment-overflow-001.html	fail	div.firstRowFirstColumn offsetLeft: got 0 want -20
-css/css-grid/alignment/grid-content-alignment-overflow-002.html	fail	div.grid.overflowWidth.contentCenter scrollWidth: got 130 want 110
+css/css-grid/alignment/grid-content-alignment-overflow-001.html	pass
+css/css-grid/alignment/grid-content-alignment-overflow-002.html	fail	div.grid.overflowWidth.contentCenter scrollWidth: got 80 want 110
 css/css-grid/alignment/grid-content-alignment-second-pass-001.html	fail	div.firstRowFirstColumn.verticalLR width: got 100 want 50
-css/css-grid/alignment/grid-content-alignment-second-pass-002.html	fail	div.grid width: got 0 want 100
+css/css-grid/alignment/grid-content-alignment-second-pass-002.html	pass
 css/css-grid/alignment/grid-content-alignment-with-abspos-001.html	needs-js	script logic: { let item = document.getElementById("item"); item.style.ali…
-css/css-grid/alignment/grid-content-alignment-with-span-001.html	fail	div.a width: got 200 want 160
-css/css-grid/alignment/grid-content-alignment-with-span-vertical-lr-001.html	fail	div.a width: got 133 want 40
-css/css-grid/alignment/grid-content-alignment-with-span-vertical-rl-001.html	fail	div.a width: got 133 want 40
+css/css-grid/alignment/grid-content-alignment-with-span-001.html	fail	div.a offsetLeft: got 0 want 140
+css/css-grid/alignment/grid-content-alignment-with-span-vertical-lr-001.html	fail	div.a width: got 110 want 40
+css/css-grid/alignment/grid-content-alignment-with-span-vertical-rl-001.html	fail	div.a width: got 110 want 40
 css/css-grid/alignment/grid-content-distribution-stretch-different-sized-tracks-001.html	pass
-css/css-grid/alignment/grid-fit-content-tracks-dont-stretch-001.html	fail	div width: got 200 want 225
+css/css-grid/alignment/grid-fit-content-tracks-dont-stretch-001.html	pass
 css/css-grid/alignment/grid-gutters-and-alignment.html	fail	div.grid.grid100And200.fit-content.alignItemsCenter.gridRowColumnGaps width: got 784 want 220
 css/css-grid/alignment/grid-inline-axis-alignment-auto-margins-001.html	needs-js	script logic: ; { item1.setAttribute("data-offset-x", "75"); item2.setAttr…
 css/css-grid/alignment/grid-inline-axis-alignment-auto-margins-002.html	needs-js	script logic: ; { item1.setAttribute("data-offset-x", "75"); item2.setAttr…
@@ -597,7 +597,7 @@ css/css-grid/alignment/grid-inline-axis-alignment-auto-margins-006.html	needs-js
 css/css-grid/alignment/grid-inline-axis-alignment-auto-margins-007.html	needs-js	script logic: ; { item1.setAttribute("data-offset-x", "75"); item2.setAttr…
 css/css-grid/alignment/grid-item-alignment-with-orthogonal-flows-vertical-lr.html	fail	div.item.firstRowFirstColumn.horizontalTB.selfEnd offsetLeft: got 50 want 100
 css/css-grid/alignment/grid-item-alignment-with-orthogonal-flows-vertical-rl.html	fail	div.item.firstRowFirstColumn.horizontalTB.selfEnd offsetLeft: got 50 want 300
-css/css-grid/alignment/grid-item-alignment-with-orthogonal-flows.html	fail	div.item.secondRowSecondColumn.verticalRL.selfSelfEnd offsetTop: got 150 want 250
+css/css-grid/alignment/grid-item-alignment-with-orthogonal-flows.html	fail	div.item.secondRowSecondColumn.verticalRL.selfSelfEnd offsetLeft: got 180 want 100
 css/css-grid/alignment/grid-item-aspect-ratio-justify-self-001.html	fail	div.item.start width: got 0 want 16
 css/css-grid/alignment/grid-item-aspect-ratio-justify-self-002.html	fail	div.item.start width: got 0 want 16
 css/css-grid/alignment/grid-item-auto-margins-alignment-vertical-lr.html	fail	div.item.autoMarginTop.firstRowFirstColumn offsetLeft: got 40 want 90
@@ -614,13 +614,13 @@ css/css-grid/alignment/grid-justify-baseline-003.html	fail	div offsetTop: got 0 
 css/css-grid/alignment/grid-justify-baseline-004.html	fail	div offsetTop: got 0 want 40
 css/css-grid/alignment/grid-justify-baseline-005.html	fail	div offsetLeft: got 0 want 100
 css/css-grid/alignment/grid-justify-content-001.html	fail	div.cell.firstRowFirstColumn offsetLeft: got 50 want 130
-css/css-grid/alignment/grid-justify-content-distribution-001.html	fail	div.firstRowFirstColumn width: got 280 want 20
-css/css-grid/alignment/grid-justify-content-distribution-vertical-lr-001.html	fail	div.firstRowFirstColumn width: got 380 want 40
-css/css-grid/alignment/grid-justify-content-distribution-vertical-rl-001.html	fail	div.firstRowFirstColumn width: got 380 want 40
+css/css-grid/alignment/grid-justify-content-distribution-001.html	fail	div.firstRowFirstColumn offsetLeft: got 0 want 280
+css/css-grid/alignment/grid-justify-content-distribution-vertical-lr-001.html	fail	div.firstRowFirstColumn width: got 20 want 40
+css/css-grid/alignment/grid-justify-content-distribution-vertical-rl-001.html	fail	div.firstRowFirstColumn width: got 20 want 40
 css/css-grid/alignment/grid-justify-content-vertical-lr-001.html	fail	div.cell.firstRowFirstColumn offsetLeft: got 100 want 0
 css/css-grid/alignment/grid-justify-content-vertical-rl-001.html	fail	div.cell.firstRowFirstColumn offsetLeft: got 100 want 280
 css/css-grid/alignment/grid-justify-self-cell-001.html	fail	div.grid.fit-content width: got 10 want 200
-css/css-grid/alignment/grid-place-content-001.html	fail	div offsetLeft: got 40 want 20
+css/css-grid/alignment/grid-place-content-001.html	pass
 css/css-grid/alignment/grid-row-axis-alignment-positioned-items-001.html	fail	div.firstRowSecondColumn offsetLeft: got 0 want 100
 css/css-grid/alignment/grid-row-axis-alignment-positioned-items-002.html	fail	div.firstRowFirstColumn offsetLeft: got 0 want 40
 css/css-grid/alignment/grid-row-axis-alignment-positioned-items-003.html	fail	div.firstRowSecondColumn offsetLeft: got 0 want 100
@@ -644,35 +644,35 @@ css/css-grid/alignment/grid-row-axis-self-baseline-synthesized-001.html	fail	div
 css/css-grid/alignment/grid-row-axis-self-baseline-synthesized-002.html	fail	div.firstRowFirstColumn.fixedWidth offsetLeft: got 0 want 30
 css/css-grid/alignment/grid-row-axis-self-baseline-synthesized-003.html	fail	div.firstRowFirstColumn.relativeWidth offsetLeft: got 0 want 30
 css/css-grid/alignment/grid-row-axis-self-baseline-synthesized-004.html	fail	div.inline-grid.justifyItemsBaseline width: got 345 want 180
-css/css-grid/alignment/grid-row-axis-self-baseline-synthesized-005.html	fail	div.firstRowFirstColumn width: got 150 want 20
+css/css-grid/alignment/grid-row-axis-self-baseline-synthesized-005.html	fail	div.firstRowFirstColumn width: got 120 want 20
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-001.html	fail	div.firstRowSecondColumn offsetTop: got 0 want 120
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-002.html	fail	div.firstRowSecondColumn offsetTop: got 5 want 105
-css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-003.html	fail	div.firstRowFirstColumn width: got 60 want 90
+css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-003.html	fail	div.firstRowSecondColumn offsetTop: got 0 want 100
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-004.html	fail	div.firstRowSecondColumn offsetTop: got 0 want 100
-css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-005.html	fail	div.firstRowFirstColumn width: got 67 want 76
-css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-006.html	fail	div.firstRowFirstColumn width: got 67 want 76
+css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-005.html	fail	div.firstRowSecondColumn offsetTop: got 2 want 104
+css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-006.html	fail	div.firstRowFirstColumn offsetLeft: got 13 want 16
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-007.html	fail	div.firstRowFirstColumn.verticalLR width: got 60 want 10
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-008.html	fail	div.firstRowFirstColumn.verticalLR width: got 60 want 10
-css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-009.html	fail	div.firstRowFirstColumn.verticalLR width: got 60 want 40
+css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-009.html	fail	div.firstRowFirstColumn.verticalLR width: got 90 want 40
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-010.html	fail	div.firstRowFirstColumn.verticalLR width: got 90 want 40
-css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-011.html	fail	div.firstRowFirstColumn.verticalLR width: got 67 want 26
-css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-012.html	fail	div.firstRowFirstColumn.verticalLR width: got 67 want 26
+css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-011.html	fail	div.firstRowFirstColumn.verticalLR width: got 76 want 26
+css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-012.html	fail	div.firstRowFirstColumn.verticalLR width: got 76 want 26
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-001.html	fail	div.firstRowFirstColumn offsetLeft: got 20 want 30
-css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-002.html	fail	div.firstRowFirstColumn width: got 60 want 90
+css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-002.html	fail	div.firstRowFirstColumn offsetLeft: got 0 want 10
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-003.html	fail	div.firstRowFirstColumn offsetLeft: got 0 want 10
-css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-004.html	fail	div.firstRowFirstColumn width: got 67 want 76
-css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-005.html	fail	div.firstRowFirstColumn width: got 67 want 76
+css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-004.html	fail	div.firstRowFirstColumn offsetLeft: got 8 want 20
+css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-005.html	fail	div.firstRowFirstColumn offsetLeft: got 11 want 23
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-006.html	fail	div.firstRowFirstColumn.verticalLR width: got 60 want 10
-css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-007.html	fail	div.firstRowFirstColumn.verticalLR width: got 60 want 40
+css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-007.html	fail	div.firstRowFirstColumn.verticalLR width: got 90 want 40
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-008.html	fail	div.firstRowFirstColumn.verticalLR width: got 90 want 40
-css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-009.html	fail	div.firstRowFirstColumn.verticalLR width: got 67 want 26
-css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-010.html	fail	div.firstRowFirstColumn.verticalLR width: got 67 want 26
+css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-009.html	fail	div.firstRowFirstColumn.verticalLR width: got 76 want 26
+css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-010.html	fail	div.firstRowFirstColumn.verticalLR width: got 76 want 26
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-011.html	fail	div.firstRowFirstColumn offsetLeft: got 0 want 40
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-012.html	fail	div.firstRowFirstColumn offsetLeft: got 20 want 30
-css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-013.html	fail	div.firstRowFirstColumn width: got 60 want 90
+css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-013.html	fail	div.firstRowFirstColumn offsetLeft: got 0 want 10
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-014.html	fail	div.firstRowFirstColumn offsetLeft: got 0 want 10
-css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-015.html	fail	div.firstRowFirstColumn width: got 67 want 76
-css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-016.html	fail	div.firstRowFirstColumn width: got 67 want 76
+css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-015.html	fail	div.firstRowFirstColumn offsetLeft: got 8 want 20
+css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-016.html	fail	div.firstRowFirstColumn offsetLeft: got 11 want 23
 css/css-grid/alignment/grid-self-alignment-stretch-001.html	pass
 css/css-grid/alignment/grid-self-alignment-stretch-002.html	pass
 css/css-grid/alignment/grid-self-alignment-stretch-003.html	pass
@@ -681,14 +681,14 @@ css/css-grid/alignment/grid-self-alignment-stretch-005.html	fail	div.firstRowFir
 css/css-grid/alignment/grid-self-alignment-stretch-006.html	fail	div.firstRowFirstColumn height: got 10 want 60
 css/css-grid/alignment/grid-self-alignment-stretch-007.html	fail	div.firstRowFirstColumn height: got 10 want 60
 css/css-grid/alignment/grid-self-alignment-stretch-008.html	fail	div.firstRowFirstColumn height: got 10 want 60
-css/css-grid/alignment/grid-self-alignment-stretch-009.html	fail	div.firstRowFirstColumn width: got 170 want 125
-css/css-grid/alignment/grid-self-alignment-stretch-010.html	fail	div.firstRowFirstColumn width: got 140 want 110
-css/css-grid/alignment/grid-self-alignment-stretch-011.html	fail	div.firstRowFirstColumn width: got 170 want 120
-css/css-grid/alignment/grid-self-alignment-stretch-012.html	fail	div.firstRowFirstColumn width: got 150 want 120
-css/css-grid/alignment/grid-self-alignment-stretch-013.html	fail	div.firstRowFirstColumn width: got 170 want 125
-css/css-grid/alignment/grid-self-alignment-stretch-014.html	fail	div.firstRowFirstColumn width: got 140 want 110
-css/css-grid/alignment/grid-self-alignment-stretch-015.html	fail	div.firstRowFirstColumn width: got 170 want 120
-css/css-grid/alignment/grid-self-alignment-stretch-016.html	fail	div.firstRowFirstColumn width: got 150 want 120
+css/css-grid/alignment/grid-self-alignment-stretch-009.html	pass
+css/css-grid/alignment/grid-self-alignment-stretch-010.html	pass
+css/css-grid/alignment/grid-self-alignment-stretch-011.html	pass
+css/css-grid/alignment/grid-self-alignment-stretch-012.html	pass
+css/css-grid/alignment/grid-self-alignment-stretch-013.html	fail	div.firstRowFirstColumn height: got 20 want 80
+css/css-grid/alignment/grid-self-alignment-stretch-014.html	fail	div.firstRowFirstColumn height: got 20 want 80
+css/css-grid/alignment/grid-self-alignment-stretch-015.html	fail	div.firstRowFirstColumn height: got 20 want 80
+css/css-grid/alignment/grid-self-alignment-stretch-016.html	fail	div.firstRowFirstColumn height: got 20 want 80
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-001.html	fail	div.firstRowFirstColumn width: got 100 want 10
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-002.html	fail	div.firstRowFirstColumn width: got 100 want 10
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-003.html	fail	div.firstRowFirstColumn width: got 100 want 10
@@ -697,14 +697,14 @@ css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-005.html	fail	div
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-006.html	fail	div.firstRowFirstColumn width: got 100 want 60
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-007.html	fail	div.firstRowFirstColumn width: got 100 want 60
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-008.html	fail	div.firstRowFirstColumn width: got 100 want 60
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-009.html	fail	div.firstRowFirstColumn width: got 170 want 20
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-010.html	fail	div.firstRowFirstColumn width: got 150 want 20
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-011.html	fail	div.firstRowFirstColumn width: got 170 want 20
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-012.html	fail	div.firstRowFirstColumn width: got 150 want 20
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-013.html	fail	div.firstRowFirstColumn width: got 170 want 80
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-014.html	fail	div.firstRowFirstColumn width: got 150 want 80
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-015.html	fail	div.firstRowFirstColumn width: got 170 want 80
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-016.html	fail	div.firstRowFirstColumn width: got 150 want 80
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-009.html	fail	div.firstRowFirstColumn width: got 125 want 20
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-010.html	fail	div.firstRowFirstColumn width: got 115 want 20
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-011.html	fail	div.firstRowFirstColumn width: got 115 want 20
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-012.html	fail	div.firstRowFirstColumn width: got 115 want 20
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-013.html	fail	div.firstRowFirstColumn width: got 125 want 80
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-014.html	fail	div.firstRowFirstColumn width: got 115 want 80
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-015.html	fail	div.firstRowFirstColumn width: got 115 want 80
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-lr-016.html	fail	div.firstRowFirstColumn width: got 115 want 80
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-001.html	fail	div.firstRowFirstColumn width: got 100 want 10
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-002.html	fail	div.firstRowFirstColumn width: got 100 want 10
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-003.html	fail	div.firstRowFirstColumn width: got 100 want 10
@@ -713,68 +713,68 @@ css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-005.html	fail	div
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-006.html	fail	div.firstRowFirstColumn width: got 100 want 60
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-007.html	fail	div.firstRowFirstColumn width: got 100 want 60
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-008.html	fail	div.firstRowFirstColumn width: got 100 want 60
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-009.html	fail	div.firstRowFirstColumn width: got 170 want 20
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-010.html	fail	div.firstRowFirstColumn width: got 150 want 20
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-011.html	fail	div.firstRowFirstColumn width: got 170 want 20
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-012.html	fail	div.firstRowFirstColumn width: got 150 want 20
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-013.html	fail	div.firstRowFirstColumn width: got 170 want 80
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-014.html	fail	div.firstRowFirstColumn width: got 150 want 80
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-015.html	fail	div.firstRowFirstColumn width: got 170 want 80
-css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-016.html	fail	div.firstRowFirstColumn width: got 150 want 80
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-009.html	fail	div.firstRowFirstColumn width: got 125 want 20
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-010.html	fail	div.firstRowFirstColumn width: got 115 want 20
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-011.html	fail	div.firstRowFirstColumn width: got 115 want 20
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-012.html	fail	div.firstRowFirstColumn width: got 115 want 20
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-013.html	fail	div.firstRowFirstColumn width: got 125 want 80
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-014.html	fail	div.firstRowFirstColumn width: got 115 want 80
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-015.html	fail	div.firstRowFirstColumn width: got 115 want 80
+css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-016.html	fail	div.firstRowFirstColumn width: got 115 want 80
 css/css-grid/alignment/grid-self-alignment.html	fail	div.child offsetLeft: got 0 want 10
-css/css-grid/alignment/grid-self-baseline-not-applied-if-sizing-cyclic-dependency-001.html	fail	div.firstRowSpanning2AutoColumn.verticalRL.width25 height: got 0 want 200
-css/css-grid/alignment/grid-self-baseline-not-applied-if-sizing-cyclic-dependency-002.html	fail	div.firstRowFirstColumn.bigFont.paddingBottom height: got 125 want 75
-css/css-grid/alignment/grid-self-baseline-not-applied-if-sizing-cyclic-dependency-003.html	fail	div.item1.verticalLR height: got 80 want 30
+css/css-grid/alignment/grid-self-baseline-not-applied-if-sizing-cyclic-dependency-001.html	fail	div.firstRowSecondColumn.height200Percent height: got 0 want 100
+css/css-grid/alignment/grid-self-baseline-not-applied-if-sizing-cyclic-dependency-002.html	fail	div.firstRowFirstColumn.bigFont.paddingBottom offsetTop: got 0 want 95
+css/css-grid/alignment/grid-self-baseline-not-applied-if-sizing-cyclic-dependency-003.html	fail	div.item1.verticalLR offsetTop: got 0 want 34
 css/css-grid/alignment/self-baseline/grid-self-baseline-two-dimensional.html	fail	span.firstRowFirstColumn.horizontalTB.font20.extraTopPadding offsetTop: got 10 want 18
-css/css-grid/grid-definition/explicit-grid-size-001.html	fail	div.autoRowAutoColumn width: got 784 want 10
+css/css-grid/grid-definition/explicit-grid-size-001.html	pass
 css/css-grid/grid-definition/flex-content-distribution-001.html	pass
-css/css-grid/grid-definition/flex-content-resolution-columns-001.html	fail	div.sizedToGridArea.firstRowFirstColumn width: got 5 want 30
-css/css-grid/grid-definition/flex-content-resolution-columns-002.html	fail	div.sizedToGridArea.firstRowSecondColumn width: got 0 want 20
-css/css-grid/grid-definition/flex-content-resolution-rows-001.html	fail	div.sizedToGridArea.firstRowFirstColumn height: got 5 want 30
-css/css-grid/grid-definition/flex-content-resolution-rows-002.html	fail	div.sizedToGridArea.secondRowFirstColumn height: got 0 want 20
+css/css-grid/grid-definition/flex-content-resolution-columns-001.html	pass
+css/css-grid/grid-definition/flex-content-resolution-columns-002.html	pass
+css/css-grid/grid-definition/flex-content-resolution-rows-001.html	pass
+css/css-grid/grid-definition/flex-content-resolution-rows-002.html	pass
 css/css-grid/grid-definition/flex-factor-sum-less-than-1-001.html	pass
 css/css-grid/grid-definition/grid-auto-explicit-rows-001.html	pass
-css/css-grid/grid-definition/grid-auto-fill-columns-001.html	fail	div.item width: got 30 want 180
-css/css-grid/grid-definition/grid-auto-fill-rows-001.html	fail	div.item height: got 157 want 180
-css/css-grid/grid-definition/grid-auto-fit-columns-001.html	fail	div.item width: got 30 want 180
-css/css-grid/grid-definition/grid-auto-fit-rows-001.html	fail	div.item height: got 942 want 180
+css/css-grid/grid-definition/grid-auto-fill-columns-001.html	pass
+css/css-grid/grid-definition/grid-auto-fill-rows-001.html	pass
+css/css-grid/grid-definition/grid-auto-fit-columns-001.html	pass
+css/css-grid/grid-definition/grid-auto-fit-rows-001.html	pass
 css/css-grid/grid-definition/grid-auto-repeat-intrinsic-001.html	fail	div.grid.gridAutoFillFixed.paddingTop.max-content width: got 784 want 104
-css/css-grid/grid-definition/grid-auto-repeat-max-size-001.tentative.html	fail	div.grid height: got 0 want 200
-css/css-grid/grid-definition/grid-auto-repeat-max-size-002.html	fail	div.grid height: got 0 want 200
-css/css-grid/grid-definition/grid-auto-repeat-min-max-size-001.html	fail	div.item height: got 125 want 50
-css/css-grid/grid-definition/grid-auto-repeat-min-size-001.html	fail	div.item height: got 200 want 50
-css/css-grid/grid-definition/grid-auto-repeat-min-size-002.html	fail	div.item height: got 200 want 50
-css/css-grid/grid-definition/grid-auto-repeat-min-size-003.html	fail	div.grid height: got 500 want 200
-css/css-grid/grid-definition/grid-auto-repeat-min-size-004.html	fail	div.grid width: got 43 want 100
+css/css-grid/grid-definition/grid-auto-repeat-max-size-001.tentative.html	fail	div.grid.border.border-box height: got 200 want 170
+css/css-grid/grid-definition/grid-auto-repeat-max-size-002.html	fail	div.grid height: got 50 want 200
+css/css-grid/grid-definition/grid-auto-repeat-min-max-size-001.html	pass
+css/css-grid/grid-definition/grid-auto-repeat-min-size-001.html	fail	div.grid.border width: got 420 want 320
+css/css-grid/grid-definition/grid-auto-repeat-min-size-002.html	pass
+css/css-grid/grid-definition/grid-auto-repeat-min-size-003.html	pass
+css/css-grid/grid-definition/grid-auto-repeat-min-size-004.html	pass
 css/css-grid/grid-definition/grid-auto-repeat-rows-dynamic-height-001.html	needs-js	script logic: ; for (const target of document.querySelectorAll(".target"))…
 css/css-grid/grid-definition/grid-change-auto-repeat-tracks.html	needs-js	script logic: function setGridTemplate(id, gridTemplateRows, gridTemplateC…
 css/css-grid/grid-definition/grid-change-fit-content-argument-001.html	needs-js	script logic: ; function setGridTemplate(id, gridTemplateRows, gridTemplat…
 css/css-grid/grid-definition/grid-change-intrinsic-size-with-auto-repeat-tracks-001.html	needs-js	script logic: function setGridTemplate(id, gridTemplateRows, gridTemplateC…
-css/css-grid/grid-definition/grid-percentage-max-size-flex-rows-001.html	fail	div.grid height: got 100 want 200
+css/css-grid/grid-definition/grid-percentage-max-size-flex-rows-001.html	pass
 css/css-grid/grid-definition/grid-percentage-max-size-flex-rows-002.html	fail	div.grid width: got 60 want 300
-css/css-grid/grid-definition/grid-percentage-rows-indefinite-height-001.html	fail	div.grid height: got 0 want 25
+css/css-grid/grid-definition/grid-percentage-rows-indefinite-height-001.html	pass
 css/css-grid/grid-definition/grid-percentage-rows-indefinite-height-002.html	pass
 css/css-grid/grid-definition/grid-template-columns-rows-changes-001.html	needs-js	checkLayout called with a computed selector
 css/css-grid/grid-items/grid-automatic-minimum-intrinsic-aspect-ratio-001.html	fail	div.container.min-content width: got 784 want 60
-css/css-grid/grid-items/grid-item-children-percentage-resolution-001.html	fail	div.positioned width: got 784 want 0
+css/css-grid/grid-items/grid-item-children-percentage-resolution-001.html	fail	div.percentSize100 height: got 0 want 100
 css/css-grid/grid-items/grid-item-fixed-margin-001.html	pass
 css/css-grid/grid-items/grid-item-fixed-max-height-001.html	pass
 css/css-grid/grid-items/grid-item-fixed-max-width-001.html	pass
 css/css-grid/grid-items/grid-item-flex-container-001.html	needs-js	script logic: ; for (let el of document.querySelectorAll(".height200")) { …
 css/css-grid/grid-items/grid-item-min-contribution-behaves-as-auto-001.html	pass
 css/css-grid/grid-items/grid-item-min-contribution-fit-content-001.html	fail	div.inline-grid width: got 50 want 100
-css/css-grid/grid-items/grid-item-min-height-border-box-001.html	fail	div.grid height: got 10 want 52
+css/css-grid/grid-items/grid-item-min-height-border-box-001.html	fail	div.grid height: got 35 want 10
 css/css-grid/grid-items/grid-item-min-max-width-contribution-001.html	pass
 css/css-grid/grid-items/grid-item-min-width-height-auto-001.html	pass
-css/css-grid/grid-items/grid-item-min-width-margin-box-001.html	fail	div.grid height: got 85 want 92
+css/css-grid/grid-items/grid-item-min-width-margin-box-001.html	fail	div.item width: got 100 want 0
 css/css-grid/grid-items/grid-item-minimum-size-single-axis-scroll-container.html	fail	div.item.x-scroller width: got 100 want 0
 css/css-grid/grid-items/grid-item-percentage-height-auto-height-grid-001.html	pass
 css/css-grid/grid-items/grid-item-percentage-resolution-writing-modes-001.html	fail	div.firstRowFirstColumn.percentWidth width: got 100 want 50
 css/css-grid/grid-items/grid-item-percentage-resolution-writing-modes-quirks-001.html	fail	div.firstRowFirstColumn.percentWidth width: got 100 want 50
-css/css-grid/grid-items/grid-items-minimum-height-orthogonal-001.html	fail	div height: got 0 want 60
-css/css-grid/grid-items/grid-items-minimum-width-001.html	fail	div width: got 0 want 60
+css/css-grid/grid-items/grid-items-minimum-height-orthogonal-001.html	pass
+css/css-grid/grid-items/grid-items-minimum-width-001.html	pass
 css/css-grid/grid-items/grid-items-minimum-width-002.html	fail	div.grid width: got 10 want 70
-css/css-grid/grid-items/grid-items-minimum-width-orthogonal-001.html	fail	div width: got 0 want 60
+css/css-grid/grid-items/grid-items-minimum-width-orthogonal-001.html	pass
 css/css-grid/grid-items/grid-items-minimum-width-orthogonal-002.html	fail	div.grid width: got 10 want 70
 css/css-grid/grid-items/grid-items-minimum-width-vertical-lr-001.html	fail	div width: got 10 want 60
 css/css-grid/grid-items/grid-items-minimum-width-vertical-lr-002.html	fail	div.grid width: got 30 want 70
@@ -797,9 +797,9 @@ css/css-grid/grid-items/grid-items-percentage-paddings-vertical-rl-001.html	fail
 css/css-grid/grid-items/grid-items-percentage-paddings-vertical-rl-002.html	fail	div.paddingLeft50Percent width: got 10 want 60
 css/css-grid/grid-items/grid-items-relative-offsets-001.html	fail	div.firstRowFirstColumn offsetLeft: got 10 want 410
 css/css-grid/grid-items/grid-items-relative-offsets-002.html	fail	div.firstRowFirstColumn offsetLeft: got 0 want 10
-css/css-grid/grid-items/grid-minimum-size-grid-items-022.html	fail	div width: got 0 want 10
+css/css-grid/grid-items/grid-minimum-size-grid-items-022.html	fail	div width: got 100 want 0
 css/css-grid/grid-items/grid-minimum-size-grid-items-023.html	fail	div.verticalLR height: got 50 want 100
-css/css-grid/grid-items/grid-minimum-size-grid-items-024.html	fail	div width: got 50 want 100
+css/css-grid/grid-items/grid-minimum-size-grid-items-024.html	fail	div width: got 100 want 0
 css/css-grid/grid-items/grid-minimum-size-grid-items-025.html	fail	div.verticalLR height: got 50 want 100
 css/css-grid/grid-lanes/grid-lanes-container-minimum-size-single-axis-scroll-container.html	fail	div.masonry.rows.y-scroller height: got 100 want 0
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-009.html	needs-js	script logic: const reference = document.getElementById("reference"); cons…
@@ -821,8 +821,8 @@ css/css-grid/grid-lanes/items/row-minimum-size-grid-items-002.html	fail	div.vert
 css/css-grid/grid-lanes/items/row-minimum-size-grid-items-003.html	fail	div.verticalLR height: got 10 want 100
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/column-subgrid-placement-invalidation-001.html	needs-js	script logic: ; let grid_lanes = document.getElementById("grid-lanes"); le…
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/row-subgrid-placement-invalidation-001.html	needs-js	script logic: ; let grid_lanes = document.getElementById("grid-lanes"); le…
-css/css-grid/grid-lanes/tentative/intrinsic-sizing/grid-lanes-baseline-alignment-affects-intrinsic-size-006.html	fail	div.grid-lanes height: got 800 want 80
-css/css-grid/grid-lanes/tentative/intrinsic-sizing/grid-lanes-baseline-alignment-affects-intrinsic-size-009.html	fail	div.grid-lanes height: got 2880 want 128
+css/css-grid/grid-lanes/tentative/intrinsic-sizing/grid-lanes-baseline-alignment-affects-intrinsic-size-006.html	fail	div.grid-lanes height: got 100 want 80
+css/css-grid/grid-lanes/tentative/intrinsic-sizing/grid-lanes-baseline-alignment-affects-intrinsic-size-009.html	fail	div.grid-lanes height: got 160 want 128
 css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-008.html	fail	div.item width: got 300 want 100
 css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-009.html	fail	div.item width: got 300 want 100
 css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-010.html	fail	div.item width: got 300 want 75
@@ -832,36 +832,36 @@ css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-au
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-auto-010.html	fail	div.item offsetLeft: got 0 want 75
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-009.html	fail	div.item offsetTop: got 0 want 112.5
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-010.html	fail	div.item offsetTop: got 0 want 37.5
-css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-007.html	fail	div.item height: got 200 want 50
-css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-008.html	fail	div.grid-lanes height: got 250 want 200
-css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-009.html	fail	div.grid-lanes height: got 5000 want 500
-css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-010.html	fail	div.item height: got 200 want 50
-css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-011.html	fail	div.item height: got 125 want 50
+css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-007.html	fail	div.item height: got 0 want 50
+css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-008.html	fail	div.item height: got 0 want 50
+css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-009.html	fail	div.item height: got 22 want 100
+css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-010.html	fail	div.grid-lanes height: got 0 want 200
+css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-011.html	fail	div.item height: got 0 want 50
 css/css-grid/grid-model/compute-intrinsic-widths-scrollbar-001.html	fail	div.grid.min-content clientWidth: got 784 want 200
 css/css-grid/grid-model/fixed-width-intrinsic-width-should-exclude-scrollbar-001.html	pass
-css/css-grid/grid-model/grid-box-sizing-001.html	fail	div.grid.wholeWidth height: got 124 want 144
+css/css-grid/grid-model/grid-box-sizing-001.html	fail	div.grid.wholeWidth height: got 100 want 144
 css/css-grid/grid-model/grid-button-001.html	pass
 css/css-grid/grid-model/grid-container-ignores-first-letter-001.html	pass
 css/css-grid/grid-model/grid-container-ignores-first-line-001.html	pass
 css/css-grid/grid-model/grid-container-margin-border-padding-scrollbar-001.html	needs-js	script logic: var measure = document.getElementById('measure'); var scroll…
-css/css-grid/grid-model/grid-container-padding-border-size-001.html	fail	div.grid.padding width: got 60 want 160
-css/css-grid/grid-model/grid-container-rows-or-columns-only-001.html	fail	div.grid.gridNoRow width: got 0 want 50
+css/css-grid/grid-model/grid-container-padding-border-size-001.html	fail	div.grid.padding height: got 50 want 100
+css/css-grid/grid-model/grid-container-rows-or-columns-only-001.html	fail	div.grid.gridNoColumn height: got 0 want 130
 css/css-grid/grid-model/grid-container-sizing-constraints-001.html	fail	div.grid.grid-columns-minmax-50-100.grid-rows-minmax-50-100 height: got 0 want 100
-css/css-grid/grid-model/grid-float-002.html	fail	div.gridItem.firstRowSecondColumn offsetLeft: got 734 want 50
-css/css-grid/grid-model/grid-gutters-and-flex-content-001.html	fail	div.grid.gridRowsTwoDoubleMaxFlexContent.gridRowColumnGaps height: got 53 want 63
+css/css-grid/grid-model/grid-float-002.html	pass
+css/css-grid/grid-model/grid-gutters-and-flex-content-001.html	fail	div width: got 41 want 40
 css/css-grid/grid-model/grid-gutters-and-tracks-001.html	fail	div.grid.normalGap.gridMultipleCols.fit-content width: got 800 want 170
-css/css-grid/grid-model/grid-gutters-as-percentage-001.html	fail	div.firstRowFirstColumn width: got 300 want 180
+css/css-grid/grid-model/grid-gutters-as-percentage-001.html	fail	div.grid.fit-content.heightAuto.columnGap10Percent.rowGap20Percent width: got 400 want 200
 css/css-grid/grid-model/grid-item-accepts-first-letter-001.html	fail	div.item height: got 22 want 100
 css/css-grid/grid-model/grid-item-accepts-first-line-001.html	fail	div.item height: got 22 want 100
 css/css-grid/grid-model/grid-min-max-height-001.html	fail	div.grid.maxHeightGrid height: got 0 want 100
 css/css-grid/grid-model/grid-min-max-width-001.html	fail	div.grid.minWidthGrid height: got 0 want 40
 css/css-grid/grid-model/grid-size-shrink-to-fit-001.html	pass
 css/css-grid/grid-tracks-stretched-with-different-flex-factors-sum.html	pass
-css/css-grid/implicit-grids/grid-auto-columns-rows-auto-flow-resolution-001.html	fail	div.sizedToGridArea.firstRowAutoColumn width: got 10 want 50
-css/css-grid/implicit-grids/grid-auto-columns-rows-resolution-001.html	fail	div.sizedToGridArea.secondRowSecondColumn width: got 100 want 300
-css/css-grid/implicit-grids/grid-implicit-columns-auto-resolution-001.html	fail	div.firstRowFirstColumn width: got 10 want 30
+css/css-grid/implicit-grids/grid-auto-columns-rows-auto-flow-resolution-001.html	pass
+css/css-grid/implicit-grids/grid-auto-columns-rows-resolution-001.html	pass
+css/css-grid/implicit-grids/grid-implicit-columns-auto-resolution-001.html	pass
 css/css-grid/implicit-grids/grid-implicit-rows-auto-resolution-001.html	pass
-css/css-grid/implicit-grids/grid-implicit-tracks-before-explicit-001.html	fail	div.firstNegativeRowFirstColumn height: got 50 want 10
+css/css-grid/implicit-grids/grid-implicit-tracks-before-explicit-001.html	pass
 css/css-grid/implicit-grids/grid-item-placed-in-trailing-implicit-column-001.html	pass
 css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-001.html	needs-js	checkLayout called with a computed selector
 css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-002.html	needs-js	checkLayout called with a computed selector
@@ -871,17 +871,17 @@ css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-005.html
 css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-006.html	needs-js	checkLayout called with a computed selector
 css/css-grid/layout-algorithm/flex-and-intrinsic-sizes-001.html	fail	div.grid.min-content width: got 100 want 30
 css/css-grid/layout-algorithm/flex-sizing-columns-min-max-width-001.html	pass
-css/css-grid/layout-algorithm/flex-sizing-rows-min-max-height-001.html	fail	div.grid.float height: got 67 want 84
-css/css-grid/layout-algorithm/flex-sizing-rows-min-max-height-border-box-001.html	fail	div.grid.float height: got 67 want 84
+css/css-grid/layout-algorithm/flex-sizing-rows-min-max-height-001.html	pass
+css/css-grid/layout-algorithm/flex-sizing-rows-min-max-height-border-box-001.html	pass
 css/css-grid/layout-algorithm/grid-auto-columns-content-resolution-001.html	pass
 css/css-grid/layout-algorithm/grid-auto-rows-content-resolution-001.html	pass
-css/css-grid/layout-algorithm/grid-container-percentage-001.html	fail	div.grid.float.oneColumn100 width: got 0 want 40
+css/css-grid/layout-algorithm/grid-container-percentage-001.html	fail	div.grid.max-content.oneColumn100 width: got 784 want 40
 css/css-grid/layout-algorithm/grid-container-percentage-002.html	fail	div.grid.oneRow100 width: got 784 want 40
 css/css-grid/layout-algorithm/grid-content-distribution-must-account-for-track-sizing-001.html	fail	div.grid.justifyContentSpaceBetween height: got 80 want 40
 css/css-grid/layout-algorithm/grid-content-distribution-must-account-for-track-sizing-002.html	fail	div.grid.justifyContentStart.alignContentSpaceBetween width: got 340 want 40
 css/css-grid/layout-algorithm/grid-content-distribution-must-account-for-track-sizing-003.html	pass
-css/css-grid/layout-algorithm/grid-content-distribution-must-account-for-track-sizing-004.html	fail	div.grid.justifyContentSpaceBetween width: got 60 want 220
-css/css-grid/layout-algorithm/grid-find-fr-size-gutters-001.html	fail	div height: got 60 want 100
+css/css-grid/layout-algorithm/grid-content-distribution-must-account-for-track-sizing-004.html	pass
+css/css-grid/layout-algorithm/grid-find-fr-size-gutters-001.html	pass
 css/css-grid/layout-algorithm/grid-find-fr-size-gutters-002.html	pass
 css/css-grid/layout-algorithm/grid-flex-rows-container-height-change-001.html	needs-js	script logic: ; document.getElementById("toIndefinite").style.height = "au…
 css/css-grid/layout-algorithm/grid-flex-tracks-item-with-border-001.html	fail	div.grid.borderMargin.fit-content.frRowsGrid width: got 724 want 140
@@ -898,43 +898,43 @@ css/css-grid/layout-algorithm/grid-item-sizing-orthogonal-flows-001.html	fail	di
 css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim-vertical-lr.html	fail	div.item2 offsetLeft: got 0 want 50
 css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim-vertical-rl.html	fail	div.item1 offsetLeft: got 0 want -25
 css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim.html	fail	div.item2 offsetTop: got 0 want 50
-css/css-grid/layout-algorithm/grid-minmax-content-tracks-multiple-items-001.html	fail	div.sizedToGridArea.firstRowFirstColumn width: got 170 want 110
-css/css-grid/layout-algorithm/grid-minmax-spanning-items-columns-001.html	fail	div.sizedToGridArea.firstRowBothColumn width: got 10 want 30
-css/css-grid/layout-algorithm/grid-minmax-spanning-items-rows-001.html	fail	div.sizedToGridArea.bothRowFirstColumn height: got 10 want 30
+css/css-grid/layout-algorithm/grid-minmax-content-tracks-multiple-items-001.html	pass
+css/css-grid/layout-algorithm/grid-minmax-spanning-items-columns-001.html	pass
+css/css-grid/layout-algorithm/grid-minmax-spanning-items-rows-001.html	pass
 css/css-grid/layout-algorithm/grid-percentage-of-indefinite-auto-track-size-001.html	fail	div.grid.min-content.gridWithPercent width: got 784 want 30
 css/css-grid/layout-algorithm/grid-percentage-of-indefinite-track-size-001.html	fail	div.grid.min-content.gridWithPercent width: got 784 want 30
 css/css-grid/layout-algorithm/grid-percentage-tracks-container-margin-border-padding-001.html	pass
-css/css-grid/layout-algorithm/grid-percentage-tracks-container-size-001.html	fail	div.firstRowFirstColumn.sizedToGridArea height: got 10 want 4
+css/css-grid/layout-algorithm/grid-percentage-tracks-container-size-001.html	fail	div.firstRowFirstColumn.sizedToGridArea width: got 157 want 20
 css/css-grid/layout-algorithm/grid-percentage-tracks-intrinsic-container-001.html	pass
 css/css-grid/layout-algorithm/grid-relayout-orthogonal-items-same-result-001.html	needs-js	script logic: { ; document.body.style.width = "99%"; ; document.body.style…
-css/css-grid/layout-algorithm/grid-spanning-items-orthogonal-flows-001.html	fail	div.verticalLR width: got 0 want 20
-css/css-grid/layout-algorithm/grid-spanning-items-percentage-grid-001.html	fail	div.sizedToGridArea.negativeOverflowRowFirstColumn height: got 90 want 500
+css/css-grid/layout-algorithm/grid-spanning-items-orthogonal-flows-001.html	fail	div.verticalLR width: got 87 want 20
+css/css-grid/layout-algorithm/grid-spanning-items-percentage-grid-001.html	pass
 css/css-grid/layout-algorithm/grid-track-sizing-item-addition-001.html	needs-js	checkLayout called with a computed selector
 css/css-grid/layout-algorithm/grid-track-sizing-item-removal-001.html	needs-js	checkLayout called with a computed selector
 css/css-grid/placement/grid-auto-flow-dynamic-change-001.html	needs-js	script logic: function testGrid(flow, positionAndSize) { var gridElement =…
-css/css-grid/placement/grid-auto-flow-resolution-001.html	fail	div.sizedToGridArea.secondRowAutoColumn width: got 100 want 50
-css/css-grid/placement/grid-auto-flow-sparse-001.html	fail	div.sizedToGridArea.secondRowAutoColumn width: got 100 want 50
-css/css-grid/placement/grid-auto-placement-automatic-span-001.html	fail	div.sizedToGridArea.autoRowAutoColumnSpanning2 width: got 684 want 200
-css/css-grid/placement/grid-auto-placement-definite-span-001.html	fail	div.sizedToGridArea.autoRowFirstColumnSpanning2 width: got 684 want 200
-css/css-grid/placement/grid-auto-placement-fixed-row-column-001.html	fail	div.sizedToGridArea.firstRowSecondColumn offsetLeft: got 734 want 50
-css/css-grid/placement/grid-auto-placement-implicit-tracks-001.html	fail	div width: got 664 want 100
+css/css-grid/placement/grid-auto-flow-resolution-001.html	pass
+css/css-grid/placement/grid-auto-flow-sparse-001.html	pass
+css/css-grid/placement/grid-auto-placement-automatic-span-001.html	pass
+css/css-grid/placement/grid-auto-placement-definite-span-001.html	pass
+css/css-grid/placement/grid-auto-placement-fixed-row-column-001.html	pass
+css/css-grid/placement/grid-auto-placement-implicit-tracks-001.html	pass
 css/css-grid/placement/grid-auto-placement-item-addition-001.html	needs-js	checkLayout called with a computed selector
 css/css-grid/placement/grid-auto-placement-item-removal-001.html	needs-js	checkLayout called with a computed selector
 css/css-grid/placement/grid-auto-placement-order-change-001.html	needs-js	script logic: function testGridItemsOrder(firstGridItemData, secondGridIte…
 css/css-grid/placement/grid-container-change-grid-tracks-recompute-child-positions-001.html	needs-js	script logic: function testGridDefinitions(gridTemplateRows, gridTemplateC…
 css/css-grid/placement/grid-container-change-named-grid-recompute-child-positions-001.html	needs-js	script logic: function testGridDefinitions(gridTemplateRows, gridTemplateC…
-css/css-grid/placement/grid-implicit-columns-for-items-locked-to-row-001.html	fail	div width: got 50 want 30
-css/css-grid/placement/grid-implicit-track-placement-001.html	fail	div height: got 40 want 20
-css/css-grid/placement/grid-negative-line-placement-001.html	fail	div offsetTop: got 0 want 40
+css/css-grid/placement/grid-implicit-columns-for-items-locked-to-row-001.html	fail	div.grid.twoRows.maxContent width: got 784 want 180
+css/css-grid/placement/grid-implicit-track-placement-001.html	pass
+css/css-grid/placement/grid-negative-line-placement-001.html	pass
 css/css-grid/placement/grid-placement-dynamic-change-001.html	needs-js	script logic: function testPosition(position, size) { gridItem = document.…
-css/css-grid/placement/grid-placement-huge-negative-indexes-001.html	fail	div.sizedToGridArea.negativeStartBeforePositionIndexes width: got 1000 want 120
+css/css-grid/placement/grid-placement-huge-negative-indexes-001.html	pass
 css/css-grid/placement/grid-placement-invalid-double-span-001.html	pass
-css/css-grid/placement/grid-placement-named-grid-area-resolution-001.html	fail	div.sizedToGridArea.gridItemSixthArea width: got 40 want 0
-css/css-grid/placement/grid-placement-named-lines-and-areas-001.html	fail	div.sizedToGridArea width: got 200 want 50
-css/css-grid/placement/grid-placement-negative-integer-explicit-grid-001.html	fail	div.sizedToGridArea.autoLastRowAutoLastColumn width: got 50 want 100
-css/css-grid/placement/grid-placement-negative-position-resolution-001.html	fail	div.grid height: got 350 want 950
-css/css-grid/placement/grid-placement-unknown-named-area-001.html	fail	div.sizedToGridArea.bothNamedGridLineRow height: got 20 want 5
-css/css-grid/placement/grid-placement-unknown-named-grid-line-001.html	fail	div width: got 50 want 10
+css/css-grid/placement/grid-placement-named-grid-area-resolution-001.html	pass
+css/css-grid/placement/grid-placement-named-lines-and-areas-001.html	pass
+css/css-grid/placement/grid-placement-negative-integer-explicit-grid-001.html	pass
+css/css-grid/placement/grid-placement-negative-position-resolution-001.html	fail	div.grid height: got 1350 want 750
+css/css-grid/placement/grid-placement-unknown-named-area-001.html	pass
+css/css-grid/placement/grid-placement-unknown-named-grid-line-001.html	fail	panic: runtime error: index out of range [-1]
 css/css-grid/subgrid/align-self-baseline-with-subgrid-mbp.html	fail	div.first-baseline offsetTop: got 1 want 31
 css/css-grid/subgrid/alignment-in-subgridded-axes-001.html	fail	div.item width: got 0 want 40
 css/css-grid/subgrid/placement-invalidation-001.html	needs-js	script logic: ; let grid = document.getElementById("grid"); let item = doc…
@@ -943,23 +943,23 @@ css/css-grid/subgrid/subgrid-baseline-006.html	fail	div.item.first offsetLeft: g
 css/css-grid/subgrid/subgrid-baseline-007.html	fail	div.item.last offsetTop: got 114 want 58
 css/css-grid/subgrid/subgrid-baseline-008.html	fail	div.item.first offsetLeft: got 10 want 514
 css/css-grid/subgrid/subgrid-baseline-009.html	fail	div.item.first offsetLeft: got 42 want 292
-css/css-grid/subgrid/subgrid-baseline-010.html	fail	div.item height: got 30 want 15
+css/css-grid/subgrid/subgrid-baseline-010.html	fail	div.item offsetTop: got 0 want 12
 css/css-grid/subgrid/subgrid-baseline-011.html	fail	div.item offsetTop: got 0 want 12
-css/css-grid/subgrid/subgrid-baseline-013.html	fail	div.inner-subgrid.item offsetLeft: got 6 want 46
-css/css-grid/subgrid/subgrid-baseline-014.html	fail	div.inner-subgrid.item offsetLeft: got 8 want 48
-css/css-grid/subgrid/subgrid-baseline-015.html	fail	div.inner-subgrid.item offsetLeft: got 6 want 46
-css/css-grid/subgrid/subgrid-baseline-016.html	fail	div.item.mid offsetLeft: got 32 want 30
-css/css-grid/subgrid/subgrid-baseline-017.html	fail	div.item.axis-item.small offsetLeft: got 65 want 60
-css/css-grid/subgrid/subgrid-baseline-018.html	fail	div.item.mid offsetLeft: got 32 want 30
+css/css-grid/subgrid/subgrid-baseline-013.html	pass
+css/css-grid/subgrid/subgrid-baseline-014.html	pass
+css/css-grid/subgrid/subgrid-baseline-015.html	pass
+css/css-grid/subgrid/subgrid-baseline-016.html	fail	div.item.mid offsetTop: got 0 want 8
+css/css-grid/subgrid/subgrid-baseline-017.html	fail	div.item.axis-item.small offsetLeft: got 125 want 60
+css/css-grid/subgrid/subgrid-baseline-018.html	fail	div.item.mid offsetTop: got 0 want 8
 css/css-grid/subgrid/subgrid-item-aspect-ratio-001.html	fail	div.subgrid width: got 0 want 100
 css/css-grid/subgrid/subgridded-axis-content-distribution-001.html	fail	div.subitem width: got 400 want 100
-css/css-inline/baseline-source/baseline-source-first-001.html	fail	span offsetTop: got 80 want 35
+css/css-inline/baseline-source/baseline-source-first-001.html	fail	span offsetTop: got 46 want 35
 css/css-inline/baseline-source/baseline-source-first-002.html	fail	span offsetLeft: got 10 want 60
 css/css-inline/baseline-source/baseline-source-first-003.html	fail	span offsetLeft: got 10 want 30
 css/css-inline/baseline-source/baseline-source-first-textarea-001.tentative.html	fail	span offsetTop: got 80 want 29
 css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html	fail	span offsetLeft: got 10 want 60
 css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html	fail	span offsetLeft: got 10 want 30
-css/css-inline/baseline-source/baseline-source-last-001.html	fail	span offsetTop: got 80 want 65
+css/css-inline/baseline-source/baseline-source-last-001.html	fail	span offsetTop: got 46 want 65
 css/css-inline/baseline-source/baseline-source-last-002.html	fail	span offsetLeft: got 10 want 30
 css/css-inline/baseline-source/baseline-source-last-003.html	fail	span offsetLeft: got 10 want 60
 css/css-inline/baseline-source/baseline-source-last-textarea-001.tentative.html	pass
@@ -974,7 +974,7 @@ css/css-logical/logicalprops-inline-size.html	fail	div#table1_cell.tablecell cli
 css/css-overflow/overflow-empty-child-box.html	pass
 css/css-overflow/overflow-replaced-element-001.html	fail	div#wrapper scrollWidth: got 200 want 400
 css/css-overflow/scrollable-overflow-float.html	pass
-css/css-overflow/scrollable-overflow-padding-inline.html	fail	div.scroller scrollHeight: got 380 want 280
+css/css-overflow/scrollable-overflow-padding-inline.html	pass
 css/css-overflow/scrollable-overflow-padding-input.html	fail	textarea.test scrollHeight: got 120 want 125
 css/css-overflow/scrollable-overflow-padding.html	fail	scrollable-container scrollWidth: got 110 want 260
 css/css-overflow/scrollable-overflow-self-collapsing.html	pass
@@ -1001,26 +1001,26 @@ css/css-position/position-absolute-scrollable-overflow-001.html	pass
 css/css-position/position-absolute-with-negative-sized-imcb.html	fail	div.abspos.case1 width: got 20 want 18
 css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html	needs-js	script logic: test( { ; document.getElementById("container").style.height …
 css/css-sizing/aspect-ratio/aspect-ratio-minimum-size-single-axis-scroll-container.html	fail	div.target.inline.x-scroller width: got 200 want 100
-css/css-sizing/aspect-ratio/box-sizing-dimensions.html	fail	img.item.aspect.border-box height: got 90 want 50
-css/css-sizing/aspect-ratio/box-sizing-squashed.html	fail	img.item.horizontal height: got 90 want 40
+css/css-sizing/aspect-ratio/box-sizing-dimensions.html	fail	img.item.aspect.border-box height: got 70 want 50
+css/css-sizing/aspect-ratio/box-sizing-squashed.html	fail	img.item.horizontal height: got 45 want 40
 css/css-sizing/aspect-ratio/fractional-aspect-ratio.html	pass
 css/css-sizing/aspect-ratio/replaced-element-042.html	fail	canvas height: got 70 want 50
 css/css-sizing/aspect-ratio/replaced-element-043.html	fail	canvas height: got 10 want 5
 css/css-sizing/aspect-ratio/replaced-element-044.html	pass
 css/css-sizing/aspect-ratio/replaced-element-intrinsic-contribution-transferred-min-width-001.html	fail	div.container width: got 100 want 200
-css/css-sizing/available-height-for-replaced-content-001.html	pass
+css/css-sizing/available-height-for-replaced-content-001.html	fail	img height: got 0 want 20
 css/css-sizing/contain-intrinsic-size/auto-007.html	needs-js	script logic: { return new Promise(resolve => { requestAnimationFrame( req…
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-009.html	needs-js	script logic: const reference = document.getElementById("reference"); cons…
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-028.html	fail	div.test.cis-none clientWidth: got 40 want 0
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-029.html	fail	button.test.cis-none clientWidth: got 40 want 0
-css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-030.html	fail	div.test.small-contents.overflow-auto.cis-none clientWidth: got 40 want 0
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-030.html	fail	div.test.small-contents.overflow-auto.cis-none scrollWidth: got 0 want 40
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-031.html	fail	div.test.columns-60px-1.cis-none clientWidth: got 0 want 60
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-032.html	needs-js	script logic: const reference = document.getElementById("reference"); cons…
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-033.html	needs-js	script logic: addEventListener("load", async { const wrapper = document.ge…
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-logical-003.html	fail	div.test.cis-none clientWidth: got 40 want 0
 css/css-sizing/intrinsic-percent-replaced-028.html	fail	div.wrapper clientWidth: got 100 want 0
 css/css-sizing/intrinsic-percent-replaced-033.html	fail	canvas width: got 784 want 100
-css/css-sizing/intrinsic-size-fallback-replaced.html	fail	iframe.test width: got 784 want 300
+css/css-sizing/intrinsic-size-fallback-replaced.html	fail	iframe.test width: got 0 want 300
 css/css-sizing/intrinsic-size-fallback-video.html	fail	div.wrapper clientWidth: got 0 want 300
 css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html	fail	div.container width: got 10 want 200
 css/css-sizing/keyword-sizes-for-intrinsic-contributions-002.html	fail	div.test width: got 774 want 60
@@ -1044,8 +1044,8 @@ css/css-sizing/stretch/auto-margins-1.html	fail	div width: got 25 want 100
 css/css-sizing/stretch/auto-margins-2.html	pass
 css/css-sizing/stretch/block-height-001.html	fail	div height: got 20 want 100
 css/css-sizing/stretch/block-height-002.html	fail	div height: got 0 want 180
-css/css-sizing/stretch/block-height-004.html	fail	div.inner height: got 2 want 100
-css/css-sizing/stretch/block-height-005.html	fail	div height: got 2 want 100
+css/css-sizing/stretch/block-height-004.html	fail	div.inner height: got 6 want 100
+css/css-sizing/stretch/block-height-005.html	fail	div height: got 6 want 100
 css/css-sizing/stretch/block-height-007.html	fail	div.child height: got 14 want 49
 css/css-sizing/stretch/block-height-008.html	needs-js	script logic: ; for (let container of document.querySelectorAll(".containe…
 css/css-sizing/stretch/block-height-011.html	needs-js	script logic: let borderGroup = document.querySelector(".group"); let outl…
@@ -1093,7 +1093,7 @@ css/css-sizing/svg-intrinsic-size-008.html	fail	svg clientWidth: got 0 want 300
 css/css-sizing/svg-intrinsic-size-009.html	fail	div.block clientWidth: got 780 want 300
 css/css-sizing/svg-intrinsic-size-010.html	fail	div.block clientWidth: got 780 want 300
 css/css-sizing/svg-intrinsic-size-011.html	fail	svg clientWidth: got 0 want 300
-css/css-sizing/table-percentage-max-width-beside-float.html	fail	div width: got 0 want 50
+css/css-sizing/table-percentage-max-width-beside-float.html	fail	div width: got 40 want 50
 css/css-sizing/table-percentage-min-width-below-float.html	pass
 css/css-sizing/table-percentage-min-width-beside-float.html	pass
 css/css-tables/absolute-tables-001.html	fail	span.cell clientWidth: got 0 want 40
@@ -1115,7 +1115,7 @@ css/css-tables/fixed-layout-excess-width-distribution-001.html	fail	td width: go
 css/css-tables/fractional-percent-width.html	fail	td.cell clientWidth: got 18 want 2
 css/css-tables/height-distribution/extra-height-given-to-all-row-groups-003.html	fail	tbody height: got 0 want 50
 css/css-tables/height-distribution/extra-height-given-to-all-row-groups-004.html	fail	thead height: got 0 want 50
-css/css-tables/percent-height-overflow-auto-in-restricted-block-size-cell.html	fail	div.cell height: got 0 want 100
+css/css-tables/percent-height-overflow-auto-in-restricted-block-size-cell.html	pass
 css/css-tables/percent-width-ignored-001.tentative.html	fail	td width: got 20 want 100
 css/css-tables/percent-width-ignored-002.tentative.html	fail	div#stf width: got 150 want 300
 css/css-tables/percent-width-ignored-003.tentative.html	fail	td width: got 20 want 100
@@ -1137,7 +1137,7 @@ css/css-tables/tentative/table-rows-with-zero-columns.html	fail	tr width: got 0 
 css/css-tables/tentative/table-width-redistribution-fixed-padding.html	fail	table width: got 50 want 248
 css/css-tables/tentative/table-width-redistribution-fixed.html	fail	table width: got 784 want 324
 css/css-tables/tentative/table-width-redistribution.html	fail	table width: got 50 want 124
-css/css-tables/tentative/tbody-height-redistribution.html	fail	table#one width: got 20 want 0
+css/css-tables/tentative/tbody-height-redistribution.html	fail	table#one width: got 10 want 0
 css/css-tables/tentative/td-box-sizing-001.html	fail	table width: got 232 want 310
 css/css-tables/tentative/td-box-sizing-002.html	fail	table.t width: got 180 want 130
 css/css-tables/tentative/td-box-sizing-003.html	fail	tr width: got 0 want 120
@@ -1147,4 +1147,4 @@ css/css-text/overflow-wrap/overflow-wrap-anywhere-span-002.html	fail	div#contain
 css/css-text/overflow-wrap/overflow-wrap-break-word-nowrap-span-001.html	fail	span offsetTop: got -8 want 0
 css/css-text/overflow-wrap/overflow-wrap-break-word-span-002.html	fail	div#container height: got 10 want 20
 css/css-text/text-indent/percentage-value-intrinsic-size.html	needs-js	script logic: ; foo.style.textIndent = "100%"; ; ;
-css/css-text/white-space/white-space-intrinsic-size-021.html	fail	div.preserve.wrap clientWidth: got 10 want 0
+css/css-text/white-space/white-space-intrinsic-size-021.html	fail	div.preserve.nowrap clientWidth: got 0 want 10

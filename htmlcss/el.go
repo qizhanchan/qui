@@ -3116,7 +3116,11 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	// Content layout from computed display.
 	var contentLayout qui.Layout
 	if isGridDisplay(cs.Display) {
-		contentLayout = gridLayout(cs, len(e.renderKids()))
+		if e.web() && os.Getenv("QUI_OLD_GRID") != "1" {
+			contentLayout = cssGrid{el: e, cs: cs}
+		} else {
+			contentLayout = gridLayout(cs, len(e.renderKids()))
+		}
 	} else {
 		contentLayout = chooseLayout(cs)
 	}
