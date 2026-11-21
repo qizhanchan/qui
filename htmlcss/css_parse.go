@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/qizhanchan/qui/htmlcss/internal/csssyntax"
+	"github.com/qizhanchan/qui/htmlcss/internal/selector"
 )
 
 // The stylesheet front end: css-syntax-3 parses the source into a rule
@@ -107,48 +108,52 @@ func (c *cssParseCtx) descriptorDecls(b *csssyntax.Block) []Declaration {
 }
 
 // rules adds a list of rules: a stylesheet's, a conditional group rule's
-// body or — with parents — the rules nested in a style rule.
-func (c *cssParseCtx) rules(rs []csssyntax.Rule, sheet *Stylesheet, layer int, parents []string) {
+// body or — with parent — the rules nested in a style rule.
+func (c *cssParseCtx) rules(rs []csssyntax.Rule, sheet *Stylesheet, layer int, parent *selector.List) {
 	for _, r := range rs {
 		switch r := r.(type) {
 		case *csssyntax.QualifiedRule:
-			c.styleRule(c.text(r.Prelude), &r.Block, sheet, layer, parents)
+			c.styleRule(r.Prelude, &r.Block, sheet, layer, parent)
 		case *csssyntax.NestedDeclarations:
 			// Declarations after a nested rule keep their place in the
 			// cascade order (css-nesting-1 §3.3): a rule of their own.
-			if parents != nil {
-				c.addStyleRule(strings.Join(parents, ", "), r.Decls, sheet, layer)
+			if parent != nil {
+				c.addStyleRule(parent, r.Decls, sheet, layer)
 			}
 		case *csssyntax.AtRule:
-			c.atRule(r, sheet, layer, parents)
+			c.atRule(r, sheet, layer, parent)
 		}
 	}
 }
 
-// styleRule adds a style rule and the rules nested in it.
-func (c *cssParseCtx) styleRule(selText string, b *csssyntax.Block, sheet *Stylesheet, layer int, parents []string) {
-	if parents != nil {
-		selText = strings.Join(nestSelectors(parents, splitTopLevel(selText, ',')), ", ")
+// styleRule adds a style rule and the rules nested in it. The prelude is
+// parsed as a <selector-list> — relative to parent for a nested rule
+// (css-nesting-1 §2) — and a list with any invalid selector makes the
+// whole rule, nested rules included, invalid (selectors-4 §3.9).
+func (c *cssParseCtx) styleRule(prelude []csssyntax.ComponentValue, b *csssyntax.Block, sheet *Stylesheet, layer int, parent *selector.List) {
+	opt := selector.Options{}
+	if parent != nil {
+		opt.Nest = &selector.NestParent{List: parent}
 	}
-	if selText == "" {
+	list, err := selector.Parse(c.src, selector.FromSyntax(prelude), opt)
+	if err != nil || list == nil || len(list.Items) == 0 {
 		return
 	}
-	c.addStyleRule(selText, b.Decls, sheet, layer)
+	c.addStyleRule(list, b.Decls, sheet, layer)
 	if len(b.Rules) > 0 {
-		own := []string{}
-		for _, g := range splitTopLevel(selText, ',') {
-			if g = strings.TrimSpace(g); g != "" {
-				own = append(own, g)
-			}
-		}
-		c.rules(b.Rules, sheet, layer, own)
+		c.rules(b.Rules, sheet, layer, list)
 	}
 }
 
-func (c *cssParseCtx) addStyleRule(selText string, ds []csssyntax.Declaration, sheet *Stylesheet, layer int) {
+// addStyleRule adds a rule for list's selectors. The matcher reads them
+// as text, '&' resolved to :is(<parent selectors>).
+func (c *cssParseCtx) addStyleRule(list *selector.List, ds []csssyntax.Declaration, sheet *Stylesheet, layer int) {
+	if len(ds) == 0 {
+		return
+	}
 	rule := Rule{
 		Containers:   append([]string(nil), c.containers...),
-		Selectors:    parseSelectorList(selText),
+		Selectors:    parseSelectorList(list.ResolvedString()),
 		Declarations: c.propertyDecls(ds),
 		Layer:        layer,
 	}
@@ -160,21 +165,20 @@ func (c *cssParseCtx) addStyleRule(selText string, ds []csssyntax.Declaration, s
 // group adds a conditional group rule's body: rules at top level, or —
 // inside a style rule — declarations for the parent selectors plus more
 // nested rules (css-nesting-1 §3.2).
-func (c *cssParseCtx) group(b *csssyntax.Block, sheet *Stylesheet, layer int, parents []string) {
+func (c *cssParseCtx) group(b *csssyntax.Block, sheet *Stylesheet, layer int, parent *selector.List) {
 	if b == nil {
 		return
 	}
-	if parents == nil {
-		c.rules(b.Rules, sheet, layer, nil)
-		return
+	if parent != nil {
+		c.addStyleRule(parent, b.Decls, sheet, layer)
 	}
-	c.styleRule(strings.Join(parents, ", "), b, sheet, layer, nil)
+	c.rules(b.Rules, sheet, layer, parent)
 }
 
 // atRule handles an at-rule: conditional group rules recurse when their
 // condition holds, @layer opens (or orders) cascade layers, @font-face,
 // @property and @keyframes are collected, the rest is skipped.
-func (c *cssParseCtx) atRule(r *csssyntax.AtRule, sheet *Stylesheet, layer int, parents []string) {
+func (c *cssParseCtx) atRule(r *csssyntax.AtRule, sheet *Stylesheet, layer int, parents *selector.List) {
 	cond := c.text(r.Prelude)
 	switch strings.ToLower(r.Name) {
 	case "media":
@@ -198,6 +202,12 @@ func (c *cssParseCtx) atRule(r *csssyntax.AtRule, sheet *Stylesheet, layer int, 
 		c.containers = c.containers[:len(c.containers)-1]
 	case "layer":
 		if r.Block == nil {
+			if parents != nil {
+				// Inside a style rule only group rules holding style
+				// rules are valid (css-nesting-1 §3.2): a statement
+				// @layer there is ignored.
+				return
+			}
 			// `@layer a, b;` fixes the layers' order.
 			for _, n := range strings.Split(cond, ",") {
 				if n = strings.TrimSpace(n); n != "" {

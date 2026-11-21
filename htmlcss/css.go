@@ -398,28 +398,6 @@ func (c *cssParseCtx) rankLayers(sheet *Stylesheet) {
 	}
 }
 
-// nestSelectors expands nested selectors against their parents: `&` is
-// replaced by the parent, and a selector without `&` is a descendant of it
-// (a leading combinator relates it to the parent).
-func nestSelectors(parents, nested []string) []string {
-	var out []string
-	for _, n := range nested {
-		n = strings.TrimSpace(n)
-		if n == "" {
-			continue
-		}
-		for _, p := range parents {
-			switch {
-			case strings.Contains(n, "&"):
-				out = append(out, strings.ReplaceAll(n, "&", p))
-			default:
-				out = append(out, p+" "+n)
-			}
-		}
-	}
-	return out
-}
-
 // addRule appends a parsed style rule and records what it needs from the
 // matcher (state pseudo-classes, structural selectors, :has).
 func (sheet *Stylesheet) addRule(rule Rule) {

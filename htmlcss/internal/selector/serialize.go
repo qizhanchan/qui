@@ -11,14 +11,30 @@ import (
 // leading combinator, and '&' (explicit or implicit) serializes as "&"
 // (css-nesting-1 §6: nested relative selectors are absolutized).
 
-// String serializes the list ("serialize a group of selectors").
-func (l *List) String() string {
-	var b strings.Builder
+// sbuf is the serializer's output buffer; resolveNesting writes '&' as
+// the :is() of its parent selectors instead of "&".
+type sbuf struct {
+	strings.Builder
+	resolveNesting bool
+}
+
+// ResolvedString serializes the list with every '&' replaced by what it
+// stands for: :is(<parent selectors>), recursively, or :scope at the top
+// level. The engine's matcher reads this form.
+func (l *List) ResolvedString() string {
+	b := sbuf{resolveNesting: true}
 	l.write(&b)
 	return b.String()
 }
 
-func (l *List) write(b *strings.Builder) {
+// String serializes the list ("serialize a group of selectors").
+func (l *List) String() string {
+	var b sbuf
+	l.write(&b)
+	return b.String()
+}
+
+func (l *List) write(b *sbuf) {
 	for i, c := range l.Items {
 		if i > 0 {
 			b.WriteString(", ")
@@ -29,12 +45,12 @@ func (l *List) write(b *strings.Builder) {
 
 // String serializes one complex selector ("serialize a selector").
 func (c *Complex) String() string {
-	var b strings.Builder
+	var b sbuf
 	c.write(&b)
 	return b.String()
 }
 
-func (c *Complex) write(b *strings.Builder) {
+func (c *Complex) write(b *sbuf) {
 	if c.Unparsed {
 		b.WriteString(c.Raw)
 		return
@@ -61,12 +77,12 @@ func (c *Complex) write(b *strings.Builder) {
 
 // String serializes the compound selector.
 func (cp *Compound) String() string {
-	var b strings.Builder
+	var b sbuf
 	cp.write(&b)
 	return b.String()
 }
 
-func (cp *Compound) write(b *strings.Builder) {
+func (cp *Compound) write(b *sbuf) {
 	for i, s := range cp.Simples {
 		// cssom-1: a universal selector is written only when it is the only
 		// simple selector or its namespace must be shown.
@@ -79,12 +95,12 @@ func (cp *Compound) write(b *strings.Builder) {
 
 // String serializes the simple selector ("serialize a simple selector").
 func (s *Simple) String() string {
-	var b strings.Builder
+	var b sbuf
 	s.write(&b)
 	return b.String()
 }
 
-func writeNS(b *strings.Builder, ns Namespace) {
+func writeNS(b *sbuf, ns Namespace) {
 	switch ns.Kind {
 	case NSAny:
 		b.WriteString("*|")
@@ -96,7 +112,7 @@ func writeNS(b *strings.Builder, ns Namespace) {
 	}
 }
 
-func (s *Simple) write(b *strings.Builder) {
+func (s *Simple) write(b *sbuf) {
 	switch s.Kind {
 	case KindType:
 		writeNS(b, s.NS)
@@ -128,7 +144,25 @@ func (s *Simple) write(b *strings.Builder) {
 		}
 		b.WriteByte(']')
 	case KindNesting:
-		b.WriteByte('&')
+		if !b.resolveNesting {
+			b.WriteByte('&')
+			break
+		}
+		// '&' matches what :is(<parent list>) matches (css-nesting-1 §3);
+		// outside a nested rule it is :scope.
+		items := s.Parent.Resolved()
+		if s.Parent == nil || s.Parent.List == nil {
+			b.WriteString(":scope")
+			break
+		}
+		b.WriteString(":is(")
+		for i, c := range items {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			c.write(b)
+		}
+		b.WriteByte(')')
 	case KindPseudoClass, KindPseudoElement:
 		b.WriteByte(':')
 		if s.Kind == KindPseudoElement {
@@ -143,7 +177,7 @@ func (s *Simple) write(b *strings.Builder) {
 	}
 }
 
-func (s *Simple) writeArgs(b *strings.Builder) {
+func (s *Simple) writeArgs(b *sbuf) {
 	if s.Nth != nil {
 		b.WriteString(serializeANB(s.Nth.A, s.Nth.B))
 		if s.Args != nil {
@@ -208,7 +242,7 @@ func (s *Simple) writeArgs(b *strings.Builder) {
 
 // SerializeIdent implements cssom-1 "serialize an identifier".
 func SerializeIdent(s string) string {
-	var b strings.Builder
+	var b sbuf
 	rs := []rune(s)
 	for i, r := range rs {
 		switch {
@@ -233,7 +267,7 @@ func SerializeIdent(s string) string {
 
 // SerializeString implements cssom-1 "serialize a string".
 func SerializeString(s string) string {
-	var b strings.Builder
+	var b sbuf
 	b.WriteByte('"')
 	for _, r := range s {
 		switch {
