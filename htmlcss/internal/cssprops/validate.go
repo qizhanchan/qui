@@ -54,6 +54,11 @@ var substitutionFunctions = map[string]bool{"var": true, "env": true, "attr": tr
 func Validate(property string, value []ComponentValue) Result {
 	vals := stripWS(value)
 	if strings.HasPrefix(property, "--") {
+		// css-variables-1 §2: a custom property name is a <dashed-ident>;
+		// "--" alone is reserved.
+		if !isDashedIdent(property) {
+			return Result{Status: Invalid}
+		}
 		// Custom properties accept any <declaration-value>?
 		// (css-variables-1 §2).
 		if !validDeclarationValue(value) {
@@ -279,6 +284,22 @@ func firstTimeNonNegative(vals []ComponentValue) bool {
 			if mathFunctions[strings.ToLower(v.Text())] {
 				seen = true // a typed time math function; its sign is a computed-value matter
 			}
+		}
+	}
+	return true
+}
+
+// isDashedIdent reports whether s is one <ident-token> starting with "--"
+// and longer than "--" (escapes are not expected in property names here).
+func isDashedIdent(s string) bool {
+	if len(s) <= 2 || !strings.HasPrefix(s, "--") {
+		return false
+	}
+	for _, r := range s[2:] {
+		switch {
+		case r == '-', r == '_', r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= 0x80:
+		default:
+			return false
 		}
 	}
 	return true

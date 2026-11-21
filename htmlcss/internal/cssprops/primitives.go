@@ -159,6 +159,8 @@ func init() {
 // cssWideKeywords are css-values-4 §7.3 (plus revert-layer, css-cascade-5).
 var cssWideKeywords = map[string]bool{
 	"initial": true, "inherit": true, "unset": true, "revert": true, "revert-layer": true,
+	// css-cascade-6 revert-rule, shipped in Chrome.
+	"revert-rule": true,
 }
 
 // isCustomIdent implements css-values-4 §4.2: any identifier except the

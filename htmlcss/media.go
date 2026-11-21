@@ -372,30 +372,6 @@ func parseRatio(v string) float32 {
 	return float32(x / y)
 }
 
-// supportsMatches evaluates an @supports condition. A declaration test
-// `(prop: value)` holds when the property is one htmlcss knows or a
-// widely supported one; selector() tests hold; `not` negates. Erring
-// toward "supported" matches Chrome, which supports nearly everything a
-// stylesheet feature-tests.
-func supportsMatches(cond string) bool {
-	cond = strings.ToLower(strings.TrimSpace(cond))
-	return evalCondition(cond, 0, func(f string, _ float32) bool {
-		if strings.HasPrefix(f, "selector(") {
-			return true
-		}
-		prop, _, ok := strings.Cut(f, ":")
-		if !ok {
-			return true
-		}
-		prop = strings.TrimSpace(prop)
-		switch prop {
-		case "-webkit-touch-callout", "-ms-ime-align", "-moz-appearance", "-ms-high-contrast":
-			return false // engine sniffs for other browsers
-		}
-		return true
-	})
-}
-
 // containerMatches evaluates an @container prelude (`[name] (cond)`)
 // against the viewport — an upper bound for any container's size.
 func containerMatches(prelude string, vw float32) bool {
