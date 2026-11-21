@@ -28,6 +28,7 @@ var frameworkCSS struct {
 	// has / siblingComb / structural mirror Stylesheet.HasHas,
 	// HasSiblingCombinator and HasStructural for the framework rules.
 	has, siblingComb, structural bool
+	formState                    bool
 	structKeys                   structKeys
 	hasKeys                      structKeys
 	hasCtxKeys                   structKeys
@@ -41,6 +42,7 @@ func RegisterFrameworkCSS(css string) {
 	frameworkCSS.mu.Lock()
 	frameworkCSS.rules = append(frameworkCSS.rules, sheet.Rules...)
 	frameworkCSS.has = frameworkCSS.has || sheet.HasHas
+	frameworkCSS.formState = frameworkCSS.formState || sheet.HasFormState
 	frameworkCSS.siblingComb = frameworkCSS.siblingComb || sheet.HasSiblingCombinator
 	frameworkCSS.structural = frameworkCSS.structural || sheet.HasStructural
 	frameworkCSS.structKeys.merge(sheet.structKeys)

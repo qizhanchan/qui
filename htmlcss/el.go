@@ -259,6 +259,12 @@ type El struct {
 	suggestOff      float32 // the popup's scroll offset, kept across rebuilds
 	suggestApplying bool
 	radioGrp        *widgets.RadioGroup // set for <input type=radio>, keyed by name
+	// nativeDeco snapshots the backing control's own box decorations
+	// before any CSS reached it (nativeFor is the backing it describes):
+	// a restyle starts from them, so a border or background a rule no
+	// longer sets goes back to the native chrome instead of lingering.
+	nativeDeco *qui.Style
+	nativeFor  qui.Widget
 	// fileValue holds the absolute path chosen through the native file
 	// dialog for <input type=file> (empty = nothing picked yet). The
 	// element renders as a push button whose label is the base filename.
@@ -793,6 +799,16 @@ func (e *El) setAttr(k, v string) {
 	// type arrived (inserted into a live tree, its id set first restyles it
 	// at once) was built as a text field: rebuild it as what it now is.
 	if k == "type" && e.tag == "input" && e.backing != nil {
+		// Leaving value mode "value" for "default" or "default/on" (HTML
+		// type change steps): a non-empty value becomes the value
+		// attribute, which the next text control starts from.
+		if in, ok := e.backing.(*widgets.Input); ok && in.GetText() != "" {
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "hidden", "submit", "reset", "button", "image", "checkbox", "radio":
+				e.storeAttr("value", in.GetText())
+				e.node.Attrs["value"] = in.GetText()
+			}
+		}
 		e.backing = nil
 		e.ensureBacking()
 		e.syncChildren()
@@ -953,6 +969,7 @@ func (e *El) setCheckedState(on bool) {
 		}
 	}
 	e.markDirty()
+	e.formStateChanged()
 }
 
 // SetDisabled toggles the HTML `disabled` attribute at runtime: it disables
@@ -974,6 +991,7 @@ func (e *El) SetDisabled(v bool) {
 	}
 	e.applyDisabledState(false)
 	e.markDirty()
+	e.formStateChanged()
 }
 
 // applyDisabledState pushes the current `disabled` attribute onto the
@@ -2062,7 +2080,7 @@ func (e *El) ensureBacking() {
 		ta := widgets.NewTextArea(e.attrs["placeholder"])
 		ta.BoxModel = true // CSS padding sits inside the border
 		ta.Cols = intAttr(e.attrs["cols"], 20)
-		ta.OnChange = e.onInput
+		ta.OnChange = e.textEdited
 		ta.OnCommit = func(s string) {
 			if e.onCommit != nil {
 				e.onCommit(s)
@@ -2163,6 +2181,7 @@ func (e *El) ensureBacking() {
 			}
 			in := widgets.NewInput(placeholder)
 			in.WebMetrics = e.web()
+			in.OnChange = e.textEdited
 			in.Chars = intAttr(e.attrs["size"], 20)
 			// Enter fires the input's own onSubmit, then submits the enclosing
 			// <form> (if any) so form-level handlers see the field values.
@@ -2284,6 +2303,15 @@ func (e *El) installEditGuards() {
 // SetInputValue sets the value of an <input>/<textarea> without
 // re-triggering an edit loop (skips when unchanged).
 func (e *El) SetInputValue(s string) {
+	// Value mode "default" (hidden, submit, reset, button, image): the
+	// value IDL attribute reflects the content attribute.
+	if e.tag == "input" {
+		switch strings.ToLower(strings.TrimSpace(e.attrs["type"])) {
+		case "hidden", "submit", "reset", "button", "image":
+			e.SetAttr("value", s)
+			return
+		}
+	}
 	// Color inputs store their value on the element, not a backing
 	// text widget. Programmatic sets update the swatch silently —
 	// onInput fires only for user picks (setColorValue).
@@ -2299,10 +2327,12 @@ func (e *El) SetInputValue(s string) {
 	case *widgets.Input:
 		if w.GetText() != s {
 			w.SetText(s)
+			e.valueChanged()
 		}
 	case *widgets.TextArea:
 		if w.GetText() != s {
 			w.SetText(s)
+			e.valueChanged()
 		}
 	case *widgets.Slider:
 		// A range input's value is its slider position. Programmatic sets
@@ -2367,17 +2397,11 @@ func (e *El) SetOnInput(fn func(string)) {
 // widget: author handler first (so it sees the value like a DOM input event),
 // then the engine's autocomplete refresh.
 func (e *El) bindInputChange() {
-	onChange := func(s string) {
-		if e.onInput != nil {
-			e.onInput(s)
-		}
-		e.refreshSuggestions(s)
-	}
 	switch w := e.backing.(type) {
 	case *widgets.Input:
-		w.OnChange = onChange
+		w.OnChange = e.textEdited
 	case *widgets.TextArea:
-		w.OnChange = onChange
+		w.OnChange = e.textEdited
 	}
 }
 
@@ -2658,6 +2682,9 @@ func (e *El) SyncOptions(selected *El) []*El {
 
 // SetSelectedIndex sets a <select>'s current selection.
 func (e *El) SetSelectedIndex(i int) {
+	if e.selectedIdx != i {
+		defer e.valueChanged()
+	}
 	e.selectedIdx = i
 	e.selectedSet = true
 	if sel, ok := e.backing.(*widgets.Select); ok && sel.SelectedIdx != i {
@@ -3261,6 +3288,7 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		e.flowKids = nil
 		e.ensureBacking()
 		if e.backing != nil {
+			e.restoreNativeDecorations()
 			applyCommon(e.backing, cs)
 			// A control's own line-height sizes its text line (padded
 			// raw-HTML fields grow to border + padding + line); an
@@ -7879,4 +7907,21 @@ func (e *El) applyPlaceholderStyle(cs *ComputedStyle) {
 	if *focus == nil {
 		*focus = *rest
 	}
+}
+
+// restoreNativeDecorations resets the backing control's box decorations
+// to what it had before CSS (see nativeDeco), recording that on first use.
+func (e *El) restoreNativeDecorations() {
+	if e.nativeFor != e.backing || e.nativeDeco == nil {
+		snap := *e.backing.Style()
+		e.nativeDeco, e.nativeFor = &snap, e.backing
+		return
+	}
+	n := e.nativeDeco
+	qui.UpdateStyle(e.backing, func(st *qui.Style) {
+		st.Background = n.Background
+		st.Border, st.BorderSize, st.BorderStyle = n.Border, n.BorderSize, n.BorderStyle
+		st.BorderWidths, st.BorderColors = n.BorderWidths, n.BorderColors
+		st.Radius, st.Corners = n.Radius, n.Corners
+	})
 }

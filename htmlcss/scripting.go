@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/qizhanchan/qui"
+	"github.com/qizhanchan/qui/htmlcss/internal/csssyntax"
+	"github.com/qizhanchan/qui/htmlcss/internal/selector"
 )
 
 // The scripting surface: what a script engine (q-browser's DOM bindings)
@@ -49,6 +51,13 @@ func (e *El) Engine() *StyleEngine { return e.engine }
 // to `a`. Only :is() / :where() arguments are forgiving, and they keep
 // their own parse.
 func CompileSelectors(sel string) (SelectorList, bool) {
+	// Validity is the selectors-4 grammar (internal/selector, as for
+	// style rules); the matcher reads the resolved text.
+	parsed, err := selector.Parse(sel, selector.FromSyntax(csssyntax.ParseComponentValues(sel)), selector.Options{})
+	if err != nil || parsed == nil || len(parsed.Items) == 0 {
+		return nil, false
+	}
+	sel = parsed.ResolvedString()
 	var list SelectorList
 	for _, group := range splitTopLevel(sel, ',') {
 		group = strings.TrimSpace(group)

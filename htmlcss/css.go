@@ -80,6 +80,13 @@ const (
 	pseudoNthLastOfType                      // :nth-last-of-type(An+B)
 	pseudoPlaceholderShown                   // :placeholder-shown
 	pseudoLang                               // :lang(xx) — uses raw arg (lang)
+	pseudoValid                              // :valid (formstate.go)
+	pseudoInvalid                            // :invalid
+	pseudoInRange                            // :in-range
+	pseudoOutOfRange                         // :out-of-range
+	pseudoDefault                            // :default
+	pseudoIndeterminate                      // :indeterminate
+	pseudoDir                                // :dir(ltr|rtl) — raw holds the direction
 	pseudoAlways                             // pseudo-classes that always hold here (:defined, :valid, :dir(ltr))
 	pseudoHost
 	pseudoHostContext
@@ -222,6 +229,12 @@ type Stylesheet struct {
 	// selectors, :has makes an element's match depend on descendants, so a
 	// mutation may invalidate every ancestor up to its top-level style root.
 	HasHas bool
+	// HasFormState is true when a selector uses a pseudo-class whose
+	// match can change with ANOTHER element's form state (:valid on a
+	// form or fieldset, :checked / :default on an option, a radio
+	// group's :indeterminate, :disabled through a fieldset) or with a
+	// control's live value (:placeholder-shown, :in-range, :dir).
+	HasFormState bool
 	// HasSiblingCombinator is true when any selector uses "+" or "~": an
 	// element's attributes then decide how its following siblings match.
 	HasSiblingCombinator bool
@@ -416,6 +429,9 @@ func (sheet *Stylesheet) addRule(rule Rule) {
 					addHasSubject(&sheet.hasKeys, &sheet.hasCtxKeys, sel.parts, i)
 				}
 			}
+		}
+		if sel.usesFormState() {
+			sheet.HasFormState = true
 		}
 		sib := sel.hasSiblingCombinator()
 		sheet.HasSiblingCombinator = sheet.HasSiblingCombinator || sib
@@ -652,6 +668,27 @@ func (s Selector) hasStructuralPseudo() bool {
 		if simpleHasPseudoFunc(part.sel, isStructuralPseudo) {
 			return true
 		}
+	}
+	return false
+}
+
+// usesFormState reports whether s mentions a form-state pseudo-class
+// (see Stylesheet.HasFormState).
+func (s Selector) usesFormState() bool {
+	for _, part := range s.parts {
+		if simpleHasPseudoFunc(part.sel, isFormStatePseudo) {
+			return true
+		}
+	}
+	return false
+}
+
+func isFormStatePseudo(k pseudoKind) bool {
+	switch k {
+	case pseudoValid, pseudoInvalid, pseudoInRange, pseudoOutOfRange, pseudoDefault,
+		pseudoIndeterminate, pseudoChecked, pseudoDisabled, pseudoEnabled,
+		pseudoPlaceholderShown, pseudoDir:
+		return true
 	}
 	return false
 }
@@ -1170,13 +1207,23 @@ func classifyPseudo(name, arg string) pseudoSelector {
 		ps.kind, ps.raw = pseudoLang, strings.ToLower(strings.Trim(strings.TrimSpace(arg), `"'`))
 	case "scope":
 		ps.kind = pseudoScope
-	case "defined", "valid", "in-range", "user-valid":
+	case "defined":
 		ps.kind = pseudoAlways
+	case "valid":
+		ps.kind = pseudoValid
+	case "invalid":
+		ps.kind = pseudoInvalid
+	case "in-range":
+		ps.kind = pseudoInRange
+	case "out-of-range":
+		ps.kind = pseudoOutOfRange
+	case "default":
+		ps.kind = pseudoDefault
+	case "indeterminate":
+		ps.kind = pseudoIndeterminate
 	case "dir":
-		ps.kind = pseudoUnsupported
-		if strings.EqualFold(strings.TrimSpace(arg), "ltr") {
-			ps.kind = pseudoAlways
-		}
+		// :dir() takes any identifier; only ltr and rtl can match.
+		ps.kind, ps.raw = pseudoDir, strings.ToLower(strings.TrimSpace(arg))
 	default:
 		// :visited (no history), :target, :invalid, :fullscreen, :modal,
 		// :popover-open, vendor pseudos… never match.
@@ -1737,17 +1784,12 @@ func (ps pseudoSelector) matches(n *Node, st selectorState) bool {
 	case pseudoNthOfType:
 		return nthMatches(elementIndexOfType(n)+1, ps.a, ps.b) // 1-based, same-tag
 	case pseudoChecked:
-		_, ok := n.Attr("checked")
-		return ok
+		return isCheckedNode(n)
 	case pseudoDisabled:
-		_, ok := n.Attr("disabled")
-		return ok
+		return isDisableableNode(n) && actuallyDisabled(n)
 	case pseudoEnabled:
-		if !isFormControlNode(n) {
-			return false // :enabled only applies to elements that CAN be disabled
-		}
-		_, disabled := n.Attr("disabled")
-		return !disabled
+		// :enabled only applies to elements that CAN be disabled.
+		return isDisableableNode(n) && !actuallyDisabled(n)
 	case pseudoRequired:
 		if !isFormControlNode(n) {
 			return false
@@ -1810,8 +1852,7 @@ func (ps pseudoSelector) matches(n *Node, st selectorState) bool {
 			return false
 		}
 		_, has := n.Attr("placeholder")
-		v, _ := n.Attr("value")
-		return has && v == ""
+		return has && controlValue(n) == ""
 	case pseudoLang:
 		for a := n; a != nil; a = a.Parent {
 			if l, ok := a.Attr("lang"); ok {
@@ -1820,6 +1861,20 @@ func (ps pseudoSelector) matches(n *Node, st selectorState) bool {
 			}
 		}
 		return false
+	case pseudoValid:
+		return validityState(n, true)
+	case pseudoInvalid:
+		return validityState(n, false)
+	case pseudoInRange:
+		return isInRangeNode(n, true)
+	case pseudoOutOfRange:
+		return isInRangeNode(n, false)
+	case pseudoDefault:
+		return isDefaultNode(n)
+	case pseudoIndeterminate:
+		return isIndeterminateNode(n)
+	case pseudoDir:
+		return (ps.raw == "ltr" || ps.raw == "rtl") && directionality(n) == ps.raw
 	case pseudoAlways:
 		return true
 	default: // pseudoUnsupported

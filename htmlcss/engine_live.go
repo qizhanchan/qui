@@ -506,12 +506,16 @@ func (e *El) markAttributeDirty(name string, previous ...string) {
 		e.markDirty()
 		return
 	}
+	if formStateAttr(name) {
+		defer e.formStateChanged()
+	}
 	if !eng.hasHasRule() && name != "style" {
 		e.markDirty()
 		return
 	}
 	switch name {
-	case "type", "checked", "selected", "disabled", "required", "readonly", "contenteditable", "placeholder", "value", "open", "dir", "lang", "href":
+	case "type", "checked", "selected", "disabled", "required", "readonly", "contenteditable", "placeholder", "value", "open", "dir", "lang", "href",
+		"min", "max", "step", "multiple", "size", "form":
 		e.markDirty()
 		return
 	}
