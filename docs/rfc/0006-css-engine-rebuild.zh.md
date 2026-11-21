@@ -423,3 +423,21 @@ P2 剩余：
 - 内联 style 属性改走 csssyntax 的声明列表解析；
 - quirks 模式下的无单位长度（quirky length）；
 - 对齐值模型的类型化（04 第 1 步的数据模型部分，留给 P3）。
+
+### 2026-11-21 第三轮：P3 层叠与类型化计算值（主 session）
+
+| 步骤 | 提交 | 结果 |
+|---|---|---|
+| 优先级链级联、revert 家族、`all`、属性元数据表、按文档 webCompat | b03471d | 01:H4、H5、H9 的允许项清零；qui:native-border 清零 |
+| token 级 `var()` / `env()` | e003d5f | 只替换真正的函数 token，字符串和 url 里的 `var(` 不再误替换；替换值与相邻 token 之间不会粘连（01:M15） |
+| token 级长度绝对化、inherit 取计算值、逻辑简写 pending 值 | 06c4e64 | `units.go` 一个转换上下文覆盖 vw/cq/rem/em/ch/ex/ic/cap，新增 lh/rlh/rch/rex/ric/rcap 以及 s/l/d 视口变体，正则改写全部删除（01:M9 的字符串与 url 部分、M18）；inherit 取父元素的计算值（M11）；`margin-inline: var(--x)` 等逻辑简写在替换后再拆分（M4）；替换后不合语法即计算期无效（IACVT）；替换后只剩 CSS 全局关键字时按关键字生效（含 revert-layer 回滚）；`ident()`。顺带修复：解析文档中 html 的父节点是 #document，rem 以前从不跟随根元素字号。WPT css-variables 294 → 321 |
+| 类型化 `@property` 与 `CSS.registerProperty` | dc09fa0 | syntax 描述符按 properties-values-api §5 解析，initial-value 校验语法并要求与上下文无关；脚本注册优先于 @property；注册属性的长度在声明处计算成 px，后代继承 px；文档注册表与进程级 `RegisterProperty` 共用一次查找（01:M24）。新基线 properties-values-api 344/1085 |
+| 类型化数学函数 | da9a7f4 | `internal/cssmath`：按 css-values-4 §10.7 的类型向量求值（支持 `calc(4px * 4em / 1px)` 这类带类型的乘除），覆盖全部数学函数和常量；长度-百分比保持 px + pct% 线性形式，供布局期解析（01:M16、L10、L11）。WPT css-values 1912 → 2086 |
+| 颜色模型 | 4b03446、d0e66b9 | `internal/csscolor`：css-color-4/5 全部语法（遗留/现代 rgb、hsl、hwb、lab、lch、oklab、oklch、`color()`、相对颜色、`color-mix()`、`light-dark()`、`contrast-color()`、系统颜色）；色彩空间转换经 XYZ D65；currentcolor 以及基于它的函数延迟到使用点解析（Blink StyleColor 的模型）；继承的颜色属性保留 currentcolor 关键字（05:H01、M23、M24、M25、M49、M50、L21）。WPT css-color/parsing 1236 → 5387 |
+| media 与容器查询 | 856d4fb | 基于 token 的三值逻辑求值器；容器的块轴在 `container-type: size` 下按尺寸包含给出高度，`inline-size` 容器的高度查询为 unknown，不再回落到视口；容器 style() 查询（01:M19、M21）。WPT mediaqueries 427 → 486，container-queries 395 → 411 |
+
+本轮 WPT “下降”的子测试都已核实是 Chrome 同样拒绝的写法：`color-layers()`（未发布）、多参数 `color-mix()`（CSSColorMixVariadic 仍是 experimental）、`opacity: auto`。`presentational-hints-rollback`、`calc-size-replaced-element`、`random-*` 结果随图片加载时机和随机数波动，不计入回归。
+
+P3 剩余并入后续阶段：
+- 动画与过渡作为级联 origin（M10）：需要按类型插值才有意义，和 05 的插值一起在 P7 做；
+- ComputedStyle 去掉“0 表示未设置”（S5 / 01 §2.4）：样式侧提供类型化的 Length 读取，由 P4.0 的新布局直接消费，旧的 qui.Style 映射随 widget 路径一起删除。
