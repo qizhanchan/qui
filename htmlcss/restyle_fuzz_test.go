@@ -44,9 +44,9 @@ var fuzzSheets = []fuzzSheet{
 		.c::after { color: #ff0000 }`},
 	{name: "inline-fold", inline: true, known: "F01: an inline child whose fold eligibility changes (id, display, box decoration) does not rebuild its parent's inline runs",
 		css: `.a { color: #ff0000 } .b { border: 1px solid #000000 } .c { display: block } [data-k] { font-size: 20px }`},
-	{name: "of-type", known: "H01: *-of-type missing from the structural pseudo lists",
+	{name: "of-type",
 		css: `p:first-of-type { color: #ff0000 } span:last-of-type { padding: 2px } :only-of-type { margin: 3px } li:nth-last-of-type(2) { color: #00ff00 }`},
-	{name: "logical-sibling", known: "H01: `+` / `~` inside :is() / :not() not marked structural",
+	{name: "logical-sibling",
 		css: `:is(.a ~ .b) { color: #ff0000 } p:not(.a + p) { padding: 2px } :where(.c + *) { margin: 3px }`},
 }
 

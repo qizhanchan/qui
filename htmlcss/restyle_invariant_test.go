@@ -47,19 +47,19 @@ func TestRestyleInvariantAttributes(t *testing.T) {
 				d.el(t, "l2").SetClass("a")
 				step("add .a to second")
 			}},
-		{name: "class/sibling-in-is", known: "H01: `~` inside :is() does not mark the sheet structural",
+		{name: "class/sibling-in-is",
 			html: invList, css: `li:is(.a ~ li) { color: #ff0000 }`,
 			mutate: func(t *testing.T, d *invDoc, step func(string)) {
 				d.el(t, "l1").SetClass("")
 				step("drop .a from the first li")
 			}},
-		{name: "class/adjacent-in-not", known: "H01: `+` inside :not() does not mark the sheet structural",
+		{name: "class/adjacent-in-not",
 			html: invList, css: `li:not(.a + li) { color: #ff0000 }`,
 			mutate: func(t *testing.T, d *invDoc, step func(string)) {
 				d.el(t, "l1").SetClass("")
 				step("drop .a from the first li")
 			}},
-		{name: "class/sibling-in-where", known: "H01: `~` inside :where() does not mark the sheet structural",
+		{name: "class/sibling-in-where",
 			html: invList, css: `:where(.a ~ .x) { color: #ff0000 }`,
 			mutate: func(t *testing.T, d *invDoc, step func(string)) {
 				d.el(t, "l3").SetClass("x")
@@ -193,20 +193,20 @@ func TestRestyleInvariantChildren(t *testing.T) {
 		{name: "only-child", html: `<ul id="list"><li id="l1">one</li></ul>`, css: `li:only-child { color: #ff0000 }`, mutate: appendLi},
 		{name: "adjacent", html: invList, css: `li + li { color: #ff0000 }`, mutate: prepend},
 		{name: "empty-parent", html: `<ul id="list"></ul>`, css: `ul:empty { padding: 9px } ul { color: #ff0000 }`, mutate: appendLi},
-		{name: "first-of-type", known: "H01: :first-of-type is missing from the structural pseudo lists",
+		{name: "first-of-type",
 			html: invMixed, css: `p:first-of-type { color: #ff0000 }`, mutate: middleP},
-		{name: "last-of-type", known: "H01: :last-of-type is missing from the structural pseudo lists",
+		{name: "last-of-type",
 			html: invMixed, css: `p:last-of-type { color: #ff0000 }`, mutate: middleP},
-		{name: "only-of-type", known: "H01: :only-of-type is missing from the structural pseudo lists",
+		{name: "only-of-type",
 			html: `<div id="box"><p id="p1">one</p><span>x</span></div>`, css: `p:only-of-type { color: #ff0000 }`,
 			mutate: func(t *testing.T, d *invDoc, step func(string)) {
 				d.insertAt(d.el(t, "box"), 99, `<p id="p9">nine</p>`)
 				step("append a second p")
 			}},
 		{name: "nth-of-type", html: invMixed, css: `p:nth-of-type(2) { color: #ff0000 }`, mutate: middleP},
-		{name: "nth-last-of-type", known: "H01: :nth-last-of-type is missing from the structural pseudo lists",
+		{name: "nth-last-of-type",
 			html: invMixed, css: `p:nth-last-of-type(1) { color: #ff0000 }`, mutate: middleP},
-		{name: "of-type-in-not", known: "H01: :first-of-type inside :not() is missing from the structural pseudo lists",
+		{name: "of-type-in-not",
 			html: invMixed, css: `p:not(:first-of-type) { color: #ff0000 }`, mutate: middleP},
 		{name: "reorder/nth-child", html: invList, css: `li:nth-child(odd) { color: #ff0000 }`,
 			mutate: func(t *testing.T, d *invDoc, step func(string)) {
