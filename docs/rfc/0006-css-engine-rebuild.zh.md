@@ -1,6 +1,6 @@
 # RFC 0006：按规范完整重建 htmlcss 的 CSS 引擎（以 Blink 为结构参照）
 
-状态：草案（2026-11-21），待评审
+状态：已定稿（2026-11-21），第 8 节的决策已确认
 关联：RFC 0005（页面线程）、`htmlcss/COVERAGE.md`（已过时，见 §6 P0）、审计材料 `docs/audit/`
 
 ## 1. 问题
@@ -27,6 +27,7 @@
 | WHATWG HTML（渲染章节、表单状态等） | `/opt/cpp_work/specs/whatwg-html/source` | 0e292f4 |
 | Chromium / Blink 源码 | `/opt/cpp_work/chromium/src` | 24c111ff，2026-11-18 |
 | WPT | `…/third_party/blink/web_tests/external/wpt/css`（随 Chromium） | 同上 |
+| CSS Houdini 草案（properties-values-api、typed-om 等） | `/opt/cpp_work/specs/css-houdini-drafts` | 48dfca5，2026-11-11（审计后补齐） |
 
 - **简报**（`docs/audit/briefs/`）：`00-common.md` 规定通用规则、引用格式和许可证要求，01–06 是各模块的范围与问题清单，`merge.md` 规定合并口径。
 - **两份独立报告**：
@@ -131,7 +132,21 @@ CSSOM：wrapper 共享规则对象；所有读取先经过 style-clean / layout-
 5. **同一套状态语义。** cascade、`matches()`/`querySelectorAll`、getComputedStyle 共用元素状态位和同一个匹配上下文。
 6. **`webCompat` 改成按文档区分。** 跟随 quirks 模式和页面线程走，不再是进程全局。
 
-`widgets` 和 `qui.Style` 仍是渲染原语层。htmlcss 负责把 LayoutResult 映射成 widget 位置。这一步也让 RFC 0005 的页面线程只依赖 htmlcss 的数据结构，不依赖 widget 的全局状态。
+### 4.1 三棵树：DOM、布局树、片段树（按 Chrome 划分，见 §8 决策 D3）
+
+htmlcss 不再让“每个元素对应一个 qui widget”，改成和 Chrome 一样的三层结构：
+
+| 层 | htmlcss | Chrome 对应（许可证） |
+|---|---|---|
+| DOM 与样式 | `El` 持有带类型的 ComputedStyle 和状态位，不是 widget | `Element` + `ComputedStyle` |
+| 布局树 | 按 `display` 从 DOM 建出的盒树：匿名盒、伪元素盒、表格包装盒、`display:contents` 省略 | `LayoutObject` 树（`layout_object.h`，LGPL，只借鉴划分方式） |
+| 片段树 | 布局算法的不可变输出：`BoxFragment` 加行内的 `FragmentItems`（text / generated text / line / box 四类） | `PhysicalBoxFragment`、`FragmentItem(s)`（`layout/inline/fragment_item.h`、`fragment_items.h`，BSD） |
+
+- **绘制、命中测试、选区、可访问性树都基于片段树。** 每个文档只有一个宿主 widget（`DocumentView`），由它把片段树绘制成显示列表；这条路和 RFC 0004 的显示列表、RFC 0005 的页面线程是同一条。
+- **事件分发与焦点** 在 DOM 上进行：命中测试得到 `El`，再按 DOM 的捕获、目标、冒泡三个阶段分发。
+- **qui widget 只用于 htmlcss 自己还画不了的替换内容**，例如 `<video>`、GPU canvas、`<iframe>` 和 webview。它们作为替换元素嵌入，由片段树确定位置。
+- **表单控件** 最终和 Chrome 一样，用 UA shadow DOM 加 CSS 渲染（`html/forms/`），文本编辑底下仍用 qui 的 typeset 引擎。迁移期间可以先把它们作为替换元素嵌入现有的 widgets。
+- **qui 原生布局引擎**（`FlexLayout`/`GridLayout`/`FlowLayout`）和 `qui.Style` 只服务直接用 widgets 写的应用，htmlcss 不再经过它们（决策 D1）。
 
 ## 5. 考虑过、没有采用的方案
 
@@ -232,6 +247,8 @@ CSSOM：wrapper 共享规则对象；所有读取先经过 style-clean / layout-
 
 ### P4 布局协议与各格式化上下文（R4 布局侧、R5；可与 P5 并行）
 
+先做 **P4.0 三层结构**（DOM、布局树、片段树，以及 `DocumentView` 宿主），内容和验收见 §8 决策 D3。下面各项都建立在片段树之上。
+
 内容：
 
 1. LengthPct 在布局期解析，淘汰 `zeroMax`、`explicitZeroWidth`、`0.001`（03-2、04-4）。
@@ -272,7 +289,7 @@ CSSOM：wrapper 共享规则对象；所有读取先经过 style-clean / layout-
 - 随机 mutation fuzz 与全量结果零差异；
 - stripe 首页 class 切换不再全文档重算。
 
-### P6 CSSOM（R7；几何层只依赖 P0，可以提前）
+### P6 CSSOM（R7；读取屏障可以提前，几何层依赖 P4.0）
 
 内容：
 
@@ -304,32 +321,55 @@ CSSOM：wrapper 共享规则对象；所有读取先经过 style-clean / layout-
 
 ```
 P0 ──┬─ P1
-     ├─ P2 ── P3 ──┬─ P4（布局）
-     │             ├─ P7（字体/绘制/动画）
-     │             └─ P6.3–P6.4（resolved value / 声明块）
+     ├─ P2 ── P3 ── P4.0（三层结构）──┬─ P4.1–（各格式化上下文）
+     │                                ├─ P7（字体/绘制/动画）
+     │                                ├─ P6.1（几何层：读片段树）
+     │                                └─ P6.3–P6.4（resolved value / 声明块）
      ├─ P2 ─────────── P5（失效与匹配）
-     └─ P6.1–P6.2（几何层、读取屏障）
+     └─ P6.2（读取屏障）
 ```
 
-P0、P2、P3 是串行的主干。主干完成后，P4、P5、P6、P7 互不改动同一批文件，可以分给不同会话并行推进。
+P0、P2、P3、P4.0 是串行的主干。主干完成后，P4 的后续步骤、P5、P6、P7 互不改动同一批文件，可以分给不同会话并行推进。P6 的几何层要等 P4.0，因为 Chrome 的几何查询都读片段树。
 
 ## 7. 风险
 
 | 风险 | 缓解 |
 |---|---|
 | 主干（P2、P3）改动面大，与站点修复冲突 | 主干期间站点问题只允许走 P1 式的小修，而且必须对应差距表中的编号；不再新增哨兵或全局开关 |
-| 类型化计算值迁移牵动 `qui.Style` 和 widgets | 先在 htmlcss 内部引入类型，到映射成 widget 时再降级；`qui.Style` 最后再改 |
+| 脱离“每个元素一个 widget”后，依赖 widget 的能力要重建：跨 widget 选区、AX 树、agent 的 `@N` 选择器和 DOM 域、焦点、事件分发 | P4.0 一次性迁到片段树和 DOM 上，不保留双路径（不考虑兼容性，见 §8）；agent 和 AX 的测试在 P4.0 验收里列出 |
 | 性能退化（tokenizer、优先级链、ConstraintSpace 的分配） | 每步跑 q-browser 核心站点的 perfbench 和 `restyled/op` 计数；对象池化；对 CascadeMap 做小数组优化 |
 | WPT 在 htmlcss 里无法原样运行 | 适配器分三档：testharness（q-browser）、check-layout（htmlcss）、移植为 golden。三档分开计数，不混在一起 |
 | 审计结论本身有误 | 合并报告标注了核实状态。“据 A”“据 B”的行号在实现前要重开核对；遇到被否定的结论，查第 7 节 |
 | LGPL 污染 | 实现 PR 只引用规范章节和 BSD 文件；需要参考 LGPL 文件时，只在 PR 描述里写行为结论，不贴代码 |
 
-## 8. 待定问题
+## 8. 已定决策（2026-11-21）
 
-1. **`qui.Style` 是否直接采用类型化 Length**，还是由 htmlcss 在映射时把它降级成 px？这影响 `reactive/html` 之外直接使用 widgets 的应用。
-2. **表格是否完全脱离 GridLayout**：03 建议用独立算法，但这需要在 `widgets` 里新增 table 容器，或把表格布局放进 htmlcss 自己的 LayoutResult 层。
-3. **InlineItems 与“每个元素一个 widget”的关系**：Blink 的绘制和命中基于 FragmentItem。htmlcss 若保留 widget-per-element，需要说明行内片段如何参与选区和命中。
-4. **本地补齐 Houdini 规范**（css-properties-values-api、css-typed-om）：01-6 和 06-10 都需要。补齐前，相关步骤只做记录。
+原先的四个待定问题，用户确认按建议、对齐 Chrome 的实现来定，**先不考虑兼容性**：不为旧的 widget 路径保留双实现，`reactive/html` 和 q-browser 一起迁移。
+
+| # | 问题 | 决策 | Chrome 依据（已在 24c111ff 中核对） |
+|---|---|---|---|
+| D1 | `qui.Style` 是否采用类型化 Length | **不改 `qui.Style`。** htmlcss 拥有自己的类型化 ComputedStyle 和布局，不再映射到 `qui.Style` 和 qui 的布局引擎；`qui.Style` 只服务原生 widgets 应用 | Chrome 没有“通用 UI 布局”中间层：`ComputedStyle` 直接交给 LayoutNG 的各算法，`Length` 在布局期解析 |
+| D2 | 表格是否脱离 GridLayout | **脱离。** 在 htmlcss 布局层实现独立的 table、section、row 三个算法，加上边框冲突解析；不新增 widgets 容器 | `layout/table/table_layout_algorithm.cc`、`table_section_layout_algorithm.cc`、`table_row_layout_algorithm.cc`、`table_borders.cc`（均为 BSD） |
+| D3 | InlineItems 与“每个元素一个 widget” | **改成 DOM、布局树、片段树三层**（§4.1）。行内内容编码为 InlineItems，输出 FragmentItems；绘制、命中、选区、AX 都基于片段；每个文档一个宿主 widget | `inline_items_builder.cc`、`inline_node.cc`、`fragment_item.h`（kText/kGeneratedText/kLine/kBox）、`box_fragment_painter.cc`、`text_fragment_painter.cc`（BSD）；`layout_object.h`、`layout_selection.cc`、`hit_test_result.cc`、`paint_layer.cc`（LGPL，只借鉴设计） |
+| D4 | 本地补齐 Houdini 规范 | **已补齐**：`/opt/cpp_work/specs/css-houdini-drafts`（48dfca5，2026-11-11），含 css-properties-values-api、css-typed-om。01-6 和 06-10 不再阻塞 | — |
+
+D3 对第 6 节的影响：P4 开头新增 **P4.0 三层结构**，作为其余布局步骤的前提。
+
+- **内容**：
+  - 建布局树和片段树；
+  - 写 `DocumentView` 宿主；
+  - 基于片段实现绘制、命中、选区和 AX；
+  - 事件分发与焦点改在 DOM 上；
+  - agent 的 DOM 域和 `@N` 改为指向 `El`；
+  - 替换元素的嵌入；
+  - 先迁 block 流和现有的行内排版，其余格式化上下文暂时用适配器包住现有实现，再在 P4 的后续步骤里逐个替换。
+- **验收**：
+  - 131 对布局 golden 和计算样式 golden 不回退；
+  - q-browser 核心站点 sitecheck 不回退；
+  - 跨元素选区、AX snapshot、agent click/fill 的现有测试改写后通过；
+  - 不再存在逐元素的 widget。
+
+D2 并入 P4 第 7 项，不再依赖 GridLayout。
 
 ## 9. 实施记录
 
