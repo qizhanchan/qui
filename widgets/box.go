@@ -72,6 +72,18 @@ type Box struct {
 	// content-box); its corners keep the radius less the inset.
 	BackgroundColorBox func(Rect) Rect
 
+	// Outline paints the box's outline after its content, inside its
+	// effect group (transform, clip-path, opacity, filter, mask) but
+	// outside the overflow clip; OutlineExtent is how far it reaches past
+	// the border box, for paint bounds.
+	Outline       func(Canvas, Rect)
+	OutlineExtent float32
+	// SkipOwnPaint paints none of the box's own decorations or outline
+	// (CSS visibility: hidden) while its children still draw, filtered by
+	// ChildFilter when set (an invisible box's visible descendants show).
+	SkipOwnPaint bool
+	ChildFilter  func(Widget) bool
+
 	// Transform applies a CSS-style 2D affine transform. It does not affect
 	// layout, but it does affect painting, hit-testing, and PaintBounds.
 	// nil = identity.
@@ -431,9 +443,19 @@ func (b *Box) untransformedPaintBounds() Rect {
 	return b.paintBounds
 }
 
+// drawOutline paints the outline hook unless the box's own paint is off.
+func (b *Box) drawOutline(canvas Canvas, bounds Rect) {
+	if b.Outline != nil && !b.SkipOwnPaint {
+		b.Outline(canvas, bounds)
+	}
+}
+
 func (b *Box) computePaintBounds() Rect {
 	bounds := b.Bounds()
 	visual := bounds
+	if e := b.OutlineExtent; b.Outline != nil && e > 0 {
+		visual = Rect{X: bounds.X - e, Y: bounds.Y - e, W: bounds.W + 2*e, H: bounds.H + 2*e}
+	}
 	if !b.ClipChildren {
 		for _, child := range b.ChildList() {
 			if boxChildHidden(child) {
@@ -472,6 +494,7 @@ func (b *Box) Draw(canvas Canvas) {
 	if !hasOpacity && b.Transform == nil && b.VisualTransform == nil && b.Filter == nil &&
 		b.ClipPath == nil && b.Mask == nil && b.BackdropFilter == nil {
 		b.drawContent(canvas, bounds)
+		b.drawOutline(canvas, bounds)
 		return
 	}
 	base := canvas.Save()
@@ -516,6 +539,7 @@ func (b *Box) Draw(canvas Canvas) {
 		filterDepth = canvas.SaveLayer(layerBounds, Paint{ImageFilter: ScaleImageFilter(b.Filter, canvasScale(canvas))})
 	}
 	b.drawContent(canvas, bounds)
+	b.drawOutline(canvas, bounds)
 	if b.Mask != nil {
 		if filterDepth >= 0 {
 			canvas.RestoreTo(filterDepth) // composite the filtered content first
@@ -589,7 +613,7 @@ func (b *Box) drawContent(canvas Canvas, bounds Rect) {
 	// neighbor dirties only our shadow halo, Container still calls Draw
 	// (PaintBounds intersects), and culling on Bounds would clear the halo
 	// without repainting it.
-	if clip.IsEmpty() || b.PaintBounds().Intersects(clip) {
+	if !b.SkipOwnPaint && (clip.IsEmpty() || b.PaintBounds().Intersects(clip)) {
 		b.paintDecorations(canvas, bounds)
 	}
 	// overflow: hidden — clip descendants to the box's bounds. A per-corner
@@ -626,6 +650,9 @@ func (b *Box) drawContent(canvas Canvas, bounds Rect) {
 			if !clip.IsEmpty() && !PaintBoundsOf(w).Intersects(clip) {
 				continue
 			}
+			if b.ChildFilter != nil && !b.ChildFilter(w) {
+				continue
+			}
 			if b.layerDrawing {
 				b.drawChildRaster(canvas, w)
 				continue
@@ -639,6 +666,9 @@ func (b *Box) drawContent(canvas Canvas, bounds Rect) {
 			continue // positioned children paint with their stacking context
 		}
 		if !clip.IsEmpty() && !PaintBoundsOf(child).Intersects(clip) {
+			continue
+		}
+		if b.ChildFilter != nil && !b.ChildFilter(child) {
 			continue
 		}
 		if b.layerDrawing {
@@ -731,6 +761,11 @@ func boxChildHidden(child Widget) bool {
 		return true
 	}
 	if hidden, ok := child.(VisibilityHider); ok && hidden.VisibilityHidden() {
+		// An invisible box with a visible descendant still draws: it
+		// paints only that descendant (CSS visibility).
+		if v, ok := child.(interface{ HasVisibleDescendants() bool }); ok && v.HasVisibleDescendants() {
+			return false
+		}
 		return true
 	}
 	return false

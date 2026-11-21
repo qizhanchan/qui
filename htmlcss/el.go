@@ -401,6 +401,9 @@ type El struct {
 	bgImgNatural qui.Size
 	bgImgRatio   float32
 	bgImgs       map[string]*bgImage // loaded background-image layers by URL
+	// visibleDesc marks a visibility: hidden element with a visible
+	// descendant, which it must still draw.
+	visibleDesc bool
 	// mask-image: url() source, cached by URL (applyMasking).
 	maskSrc    maskSource
 	maskSrcURL string
@@ -3232,6 +3235,14 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	// visibility:hidden — keeps the layout box but paints nothing (El.Draw
 	// resolves the effective value per frame via effectiveHidden).
 	e.hidden = cs.Hidden
+	if !cs.Hidden {
+		// Visible under a hidden ancestor: those ancestors must still
+		// draw down to it (a stale mark only costs a walk).
+		for p := e.elParent; p != nil && p.lastCS != nil && p.lastCS.Hidden && !p.visibleDesc; p = p.elParent {
+			p.visibleDesc = true
+		}
+	}
+	e.applyOutline(cs)
 
 	// HTML `title` attribute → hover tooltip (window-level TooltipProvider).
 	// Elements folded into an inline text run don't materialize as widgets,
@@ -6247,6 +6258,13 @@ func (e *El) Draw(canvas qui.Canvas) {
 	// per frame; it drives visibility, the box overlay and the text swap.
 	v := e.ancestorStateVariant()
 	if e.effectiveHidden(v) {
+		// visibility: hidden hides the box's own paint and text, not its
+		// descendants: one with visibility: visible still shows
+		// (css-display-3 §4.1). Only child elements draw, each deciding
+		// for itself.
+		e.Box.SkipOwnPaint, e.Box.ChildFilter = true, isElWidget
+		e.Box.Draw(canvas)
+		e.Box.SkipOwnPaint, e.Box.ChildFilter = false, nil
 		return
 	}
 	// Push the trigger-scoped box override onto the Box so paintDecorations
@@ -6274,17 +6292,6 @@ func (e *El) Draw(canvas qui.Canvas) {
 		canvas.RestoreTo(layer)
 	} else {
 		e.Box.Draw(canvas)
-	}
-	// Outline: a ring just outside the border box (no layout effect).
-	if e.lastCS != nil && e.lastCS.HasOutline && e.lastCS.OutlineWidth > 0 {
-		b := e.Bounds()
-		w := e.lastCS.OutlineWidth
-		ring := qui.Rect{X: b.X - w, Y: b.Y - w, W: b.W + 2*w, H: b.H + 2*w}
-		if r := e.Style().Radius; r > 0 {
-			canvas.StrokeRoundedRect(ring, r+w, e.lastCS.OutlineColor, w)
-		} else {
-			canvas.StrokeRect(ring, e.lastCS.OutlineColor, w)
-		}
 	}
 	e.drawEditing(canvas) // contenteditable caret (edit_view.go)
 }
@@ -7965,3 +7972,75 @@ func (e *El) restoreNativeDecorations() {
 		st.Radius, st.Corners = n.Radius, n.Corners
 	})
 }
+
+func isElWidget(w qui.Widget) bool {
+	_, ok := w.(*El)
+	return ok
+}
+
+// applyOutline installs the element's outline painter on its box: a ring
+// outline-offset outside the border box, outline-width wide, in the
+// outline's style, following the corner radius when the offset is not
+// negative (css-ui-4 §3). It paints in the box's effect group, so a
+// transform, opacity or clip-path applies to it as to the rest of the box.
+func (e *El) applyOutline(cs *ComputedStyle) {
+	if !cs.HasOutline || cs.OutlineWidth <= 0 {
+		e.Box.Outline, e.Box.OutlineExtent = nil, 0
+		return
+	}
+	w, off, color, style := cs.OutlineWidth, cs.OutlineOffset, cs.OutlineColor, cs.OutlineStyle
+	e.Box.OutlineExtent = max(0, w+off)
+	e.Box.Outline = func(canvas qui.Canvas, b qui.Rect) {
+		radius := e.Style().Radius
+		paintOutlineRing(canvas, b, w, off, radius, color, style)
+	}
+}
+
+// paintOutlineRing paints an outline ring around border box b.
+func paintOutlineRing(canvas qui.Canvas, b qui.Rect, w, off, radius float32, color qui.Color, style string) {
+	grow := func(r qui.Rect, d float32) qui.Rect {
+		return qui.Rect{X: r.X - d, Y: r.Y - d, W: max(0, r.W+2*d), H: max(0, r.H+2*d)}
+	}
+	ring := func(in, out float32) {
+		outer, inner := grow(b, out), grow(b, in)
+		p := qui.NewPath()
+		if radius > 0 && off >= 0 {
+			p.AddRRect(outer, radius+out)
+			p.AddRRect(inner, max(0, radius+in))
+		} else {
+			p.AddRect(outer)
+			p.AddRect(inner)
+		}
+		canvas.DrawShape(qui.ShapePath{Path: p}, qui.Paint{Style: qui.PaintFill, Color: color, AntiAlias: true, FillRule: qui.FillEvenOdd})
+	}
+	switch style {
+	case "double":
+		third := w / 3
+		ring(off, off+third)
+		ring(off+w-third, off+w)
+	case "dashed", "dotted":
+		// Dashes along each side of the ring (square corners).
+		r := grow(b, off+w)
+		dash, gap := w*3, w*2
+		if style == "dotted" {
+			dash, gap = w, w
+		}
+		dash = max(dash, 1)
+		for x := r.X; x < r.X+r.W; x += dash + gap {
+			seg := min(dash, r.X+r.W-x)
+			canvas.FillRect(qui.Rect{X: x, Y: r.Y, W: seg, H: w}, color)
+			canvas.FillRect(qui.Rect{X: x, Y: r.Y + r.H - w, W: seg, H: w}, color)
+		}
+		for y := r.Y + w; y < r.Y+r.H-w; y += dash + gap {
+			seg := min(dash, r.Y+r.H-w-y)
+			canvas.FillRect(qui.Rect{X: r.X, Y: y, W: w, H: seg}, color)
+			canvas.FillRect(qui.Rect{X: r.X + r.W - w, Y: y, W: w, H: seg}, color)
+		}
+	default: // solid, auto, groove, ridge, inset, outset
+		ring(off, off+w)
+	}
+}
+
+// HasVisibleDescendants reports a hidden element that still has to draw a
+// visible descendant (widgets.boxChildHidden).
+func (e *El) HasVisibleDescendants() bool { return e.visibleDesc }

@@ -202,6 +202,10 @@ type ComputedStyle struct {
 	// outline-width): it also suppresses a text control's native focus
 	// ring, the way browsers let a stylesheet drop the default ring.
 	OutlineNone bool
+	// OutlineStyle is outline-style ("solid", "dashed", "dotted",
+	// "double", "auto", …) and OutlineOffset outline-offset (px).
+	OutlineStyle  string
+	OutlineOffset float32
 
 	// Sizing.
 	Width     float32
@@ -2019,23 +2023,40 @@ func parseOutline(m map[string]string, cs *ComputedStyle, fs float32) {
 	width := float32(3) // medium
 	color := cs.Color
 	style := "none"
+	lineWidth := func(f string) (float32, bool) {
+		switch strings.ToLower(strings.TrimSpace(f)) {
+		case "thin":
+			return 1, true
+		case "medium":
+			return 3, true
+		case "thick":
+			return 5, true
+		}
+		return parseLength(f, fs, 0)
+	}
 	if v, ok := m["outline"]; ok {
 		for _, f := range fieldsTopLevel(v) {
-			if _, ok := borderStyleKeyword(f); ok || f == "auto" {
-				style = f
+			if _, ok := borderStyleKeyword(f); ok || strings.EqualFold(f, "auto") {
+				style = strings.ToLower(f)
 			} else if c, ok := parseColor(f); ok {
 				color = c
-			} else if px, ok := parseLength(f, fs, 0); ok {
+			} else if px, ok := lineWidth(f); ok {
 				width = px
 			}
 		}
 	}
 	if v, ok := m["outline-style"]; ok {
-		style = strings.TrimSpace(v)
+		style = strings.ToLower(strings.TrimSpace(v))
 	}
 	if v, ok := m["outline-width"]; ok {
-		if px, ok := parseLength(v, fs, 0); ok {
+		if px, ok := lineWidth(v); ok {
 			width = px
+		}
+	}
+	cs.OutlineOffset = 0
+	if v, ok := m["outline-offset"]; ok {
+		if px, ok := parseLength(v, fs, 0); ok {
+			cs.OutlineOffset = px
 		}
 	}
 	if v, ok := m["outline-color"]; ok {
@@ -2050,7 +2071,7 @@ func parseOutline(m map[string]string, cs *ComputedStyle, fs float32) {
 		cs.OutlineNone = shorthand || longhand || width <= 0
 		return
 	}
-	cs.OutlineWidth, cs.OutlineColor, cs.HasOutline = width, color, true
+	cs.OutlineWidth, cs.OutlineColor, cs.HasOutline, cs.OutlineStyle = width, color, true, style
 }
 
 // boxSizingExtra returns how much padding + border to ADD to the declared
