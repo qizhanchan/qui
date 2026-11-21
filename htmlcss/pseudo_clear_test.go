@@ -54,3 +54,29 @@ body { margin: 0 }
 		}
 	}
 }
+
+// A line holding only an inline element whose content is out of flow is
+// a phantom line (CSS 2.1 §9.4.2), and the absolutely positioned box
+// still renders against its containing block.
+func TestOutOfFlowInsideInlineMakesNoLine(t *testing.T) {
+	g := wptRender(`<!DOCTYPE html><style>body { margin: 0 }</style>
+<div id="c" style="position: relative"><div style="height: 50px"></div><span><div id="a" style="position: absolute; top: 0; right: 0; width: 60px; height: 100%"></div></span></div>`, "", false)
+	var c, a *El
+	for _, e := range g.all() {
+		switch e.attrs["id"] {
+		case "c":
+			c = e
+		case "a":
+			a = e
+		}
+	}
+	if c == nil || a == nil {
+		t.Fatal("elements not found")
+	}
+	if h := c.Bounds().H; h != 50 {
+		t.Errorf("container height = %v, want 50 (no line for the span)", h)
+	}
+	if r := a.Bounds(); r.W != 60 || r.H != 50 {
+		t.Errorf("abspos box = %v, want 60x50 at the right", r)
+	}
+}

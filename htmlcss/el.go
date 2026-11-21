@@ -640,6 +640,57 @@ func (e *El) resolveChildPctMargins(borderW float32) {
 	visit(kids)
 }
 
+// hasGeneratedContent reports an inline-level ::before / ::after box on e
+// with cs as its style (resolved here: the element's own pass may not have
+// run yet).
+func (e *El) hasGeneratedContent(cs *ComputedStyle) bool {
+	inlineLevel := func(pcs *ComputedStyle) bool {
+		return pcs != nil && (pcs.Display == "" || strings.HasPrefix(pcs.Display, "inline"))
+	}
+	if inlineLevel(e.pbCS) || inlineLevel(e.paCS) {
+		return true
+	}
+	if cs == nil || e.engine == nil || e.engine.sheet == nil || e.node == nil || e.isTextSeg() {
+		return false
+	}
+	for _, which := range [...]string{"before", "after"} {
+		pcs, content, has := pseudoStyleContent(e.node, e.engine.sheet, which, cs)
+		// A block-level one is a block inside the inline, not line content.
+		if pcs == nil || !has || !inlineLevel(pcs) {
+			continue
+		}
+		if c := strings.TrimSpace(content); c != "none" && c != "normal" {
+			return true
+		}
+	}
+	return false
+}
+
+// foldedOutOfFlow collects the absolutely positioned and fixed descendants
+// of a folded inline element (one whose content became runs of an
+// InlineBox), looking through further folded inline elements only.
+func (e *El) foldedOutOfFlow(ke *El, kcs *ComputedStyle, depth int) []qui.Widget {
+	if kcs == nil || depth > 32 {
+		return nil
+	}
+	var out []qui.Widget
+	for _, k := range ke.renderKids() {
+		kke, ok := k.(*El)
+		if !ok || kke.isTextSeg() {
+			continue
+		}
+		kkcs := e.childStyle(kke, kcs)
+		switch {
+		case kkcs == nil || kkcs.Display == "none":
+		case kkcs.Position == "absolute" || kkcs.Position == "fixed":
+			out = append(out, kke)
+		case kkcs.Display == "inline" && foldableInline(kke, kkcs):
+			out = append(out, e.foldedOutOfFlow(kke, kkcs, depth+1)...)
+		}
+	}
+	return out
+}
+
 // lineClamp is the legacy -webkit-line-clamp of a `display: -webkit-box;
 // -webkit-box-orient: vertical` box (css-overflow-4 §webkit-line-clamp):
 // its text keeps that many lines, the last ending in an ellipsis. 0 for
@@ -4105,6 +4156,15 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 			}
 		}
 		if !meaningfulText && len(atomics) == 0 {
+			// No line box: its empty inline elements have no box of their
+			// own either, so their out-of-flow descendants stay this
+			// box's asides rather than reattaching to them.
+			for _, i := range run {
+				if ke, ok := elementKids[i].(*El); ok && kinds[i] == kindFold && !ke.isTextSeg() &&
+					len(e.foldedOutOfFlow(ke, styles[i], 0)) > 0 {
+					ke.folded = true
+				}
+			}
 			return
 		}
 		if !e.web() && !meaningfulText && len(atomics) == 1 {
@@ -4154,6 +4214,16 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 		out = append(out, ib)
 	}
 	var aside []qui.Widget
+	if e.web() {
+		// Out-of-flow boxes inside folded inline elements have no widget
+		// of their own parent to hang from: they ride along as this box's
+		// asides and their containing block positions them.
+		for i, k := range elementKids {
+			if ke, ok := k.(*El); ok && kinds[i] == kindFold && !ke.isTextSeg() {
+				aside = append(aside, e.foldedOutOfFlow(ke, styles[i], 0)...)
+			}
+		}
+	}
 	for i := range elementKids {
 		switch kinds[i] {
 		case kindBlock:
@@ -4591,6 +4661,9 @@ func inlineHasContent(e *El, styles ...*ComputedStyle) bool {
 	if collapseText(e.text) != "" || e.tag == "br" {
 		return true
 	}
+	if e.hasGeneratedContent(cs) {
+		return true // generated content (an icon font's ::before glyph)
+	}
 	if cs != nil && cs.Padding.Left+cs.Padding.Right+cs.Margin.Left+cs.Margin.Right+cs.BorderWidth > 0 {
 		return true
 	}
@@ -4602,6 +4675,9 @@ func inlineHasContent(e *El, styles ...*ComputedStyle) bool {
 		kcs := e.childStyle(ke, cs)
 		if ke.IsComment() || kcs != nil && kcs.Display == "none" {
 			continue
+		}
+		if kcs != nil && (kcs.Position == "absolute" || kcs.Position == "fixed") {
+			continue // out of flow: puts nothing on a line (CSS 2.1 §9.4.2)
 		}
 		if ke.isTextSeg() {
 			if collapseText(ke.text) != "" {

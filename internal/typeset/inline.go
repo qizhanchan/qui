@@ -980,6 +980,11 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 			ind = opts.FirstIndent
 		}
 		asc, desc, inkA, inkD := inlineLineVMetrics(toks, cur, scale, spacing, mid, baseAsc, baseDesc, baseLA, baseLB, opts.BoxLineStrut, opts.Strut && !opts.StrutNeedsText, opts.Strut && opts.StrutNeedsText, leadBelow, opts.RoundNormalMetrics)
+		if len(cur) > 0 && !hard && !inlineHasContent(toks, cur) {
+			// Only out-of-flow placeholders and empty inline elements: a
+			// phantom line box, treated as zero height (CSS 2.1 §9.4.2).
+			asc, desc = 0, 0
+		}
 		lineIdx = append(lineIdx, cur)
 		lineSegs = append(lineSegs, segs)
 		lineSegToks = append(lineSegToks, segToks)
