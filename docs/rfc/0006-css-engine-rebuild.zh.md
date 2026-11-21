@@ -508,3 +508,7 @@ q-browser WPT：cascade 82 → 165/865，cssom 1837 → 2721/3923，cssom-view 5
 | 指定值序列化与规范渐变（06-5、05 S6） | qui d247283，q-browser d4a5ae8 | `SerializeSpecified`：空白与数字规范化，旧式 hex/rgb()/hsl() 转 rgb()（命名颜色、相对颜色、含 none 的保持原样），var()/attr() 原样；渐变（指定值和计算值）规范形式：说明符在前、非默认 `in <space>` 在后（全旧式色标默认 sRGB，否则 Oklab；xyz 写作 xyz-d65；shorter hue 省略），省略 to bottom / 180deg / from 0deg / at center / farthest-corner / 有显式尺寸的 ellipse。css-images/parsing 1304 → 2760/2836，css-color/parsing 5390 → 5570，cssom 2721 → 2896 |
 
 新增 P7 相关基线：css-backgrounds/parsing 590/933、css-transforms/parsing 205/389、css-text/parsing 534/879、css-animations/parsing 397/574、css-transitions/parsing 186/252。
+
+| 声明块的简写展开与序列化（06-5，P6 第 4 项） | qui 66454f7，q-browser 479d1f4 | `ExpandShorthand` / `SerializeShorthand`：四边简写按位置展开、最短形式读回；`||` 简写（border-side、outline、column-rule、text-decoration、list-style、columns、text-wrap）各 longhand 取其语法接受的最长 token 段，非初始值按规范顺序输出；border 四边同值并重置 border-image；animation / transition 按顶层逗号分层，整层初始时输出 none / all；white-space 关键字表双向映射；CSS-wide 关键字、var()、重要性混合的处理。q-browser 的 element.style 按 CSSOM 声明块读取（longhand 可来自简写，简写由 longhand 合成，后者覆盖前者），单独设置被简写覆盖的 longhand 时先拆开该简写；setProperty 支持 priority，getPropertyPriority 生效。css-backgrounds/parsing 590 → 683、css-text/parsing 534 → 566、css-animations/parsing 397 → 426、css-transitions/parsing 186 → 217 |
+
+已知：引擎层同一声明块里简写与 longhand 并存时，展开顺序依赖 map 遍历（variable-substitution-shorthands 的 target9 因此时过时不过）；根因是 P2 遗留的“解析期原子展开”，计划把 `ExpandShorthand` 接入解析期后统一解决。
