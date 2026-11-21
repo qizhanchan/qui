@@ -956,6 +956,15 @@ func emit(db *specDB, blink *blinkDB) []byte {
 		if p.LogicalGroup != "" {
 			fmt.Fprintf(&b, ", LogicalGroup: %q", p.LogicalGroup)
 		}
+		if len(p.Keywords) > 0 {
+			fmt.Fprintf(&b, ", Keywords: %#v", p.Keywords)
+		}
+		if p.CustomParse {
+			b.WriteString(", CustomParse: true")
+		}
+		if p.KeywordOnly {
+			b.WriteString(", KeywordOnly: true")
+		}
 		b.WriteString("},\n")
 	}
 	b.WriteString("}\n")

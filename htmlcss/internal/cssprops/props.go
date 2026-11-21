@@ -80,6 +80,15 @@ type BlinkProperty struct {
 	DescriptorOnly   bool
 	NotAffectedByAll bool
 	LogicalGroup     string
+	// Keywords is Blink's keyword list for the property; CustomParse
+	// reports whether Blink parses it with its own code rather than the
+	// generic keyword fast path (then Keywords may be partial).
+	Keywords    []string
+	CustomParse bool
+	// KeywordOnly: Blink parses the property on its keyword fast path
+	// alone (field_template "keyword", no custom parser), so Chrome
+	// accepts exactly Keywords.
+	KeywordOnly bool
 }
 
 type registry struct {
@@ -184,19 +193,24 @@ func Aliases() map[string]string {
 // Grammar returns the parsed value grammar of a property.
 func Grammar(name string) (*Node, error) {
 	r := defaultRegistry()
-	p, ok := Lookup(name)
-	if !ok {
+	n := strings.ToLower(name)
+	if _, ok := blinkGrammars[n]; !ok {
+		if _, ok := blinkExtensions[n]; !ok {
+			n = resolveName(n)
+		}
+	}
+	v := blinkValue(n)
+	if v == "" {
+		if _, ok := r.blink[n]; ok {
+			return nil, ErrNoGrammar
+		}
 		return nil, ErrUnknownProperty
 	}
-	return r.parse("prop:"+p.Name, propertyValue(p))
+	return r.parse("prop:"+n, v)
 }
 
 func (r *registry) propertyGrammar(name string) *Node {
-	p, ok := Lookup(name)
-	if !ok {
-		return nil
-	}
-	g, _ := r.parse("prop:"+p.Name, propertyValue(p))
+	g, _ := Grammar(name)
 	return g
 }
 

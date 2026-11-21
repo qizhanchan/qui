@@ -33,6 +33,9 @@ var (
 	// ErrNoGrammar: Blink knows the property but no spec module in the
 	// table defines its grammar (SVG 2 properties, -webkit- legacy ones).
 	ErrNoGrammar = errors.New("cssprops: property has no spec grammar")
+	// ErrUnsupported: a spec property Chrome does not ship (absent from
+	// Blink or behind a runtime flag that is off in stable builds).
+	ErrUnsupported = errors.New("cssprops: property not supported by Chrome")
 )
 
 // Result describes a validated declaration value.
@@ -61,6 +64,14 @@ func Validate(property string, value []ComponentValue) Result {
 	if len(vals) == 0 {
 		return Result{Status: Invalid}
 	}
+	// Chrome alignment (RFC 0006 §8): a property Chrome does not ship is
+	// unknown, so its declarations are dropped like any unknown property.
+	if !Supported(property) {
+		if _, ok := Lookup(property); ok {
+			return Result{Status: Invalid, Err: ErrUnsupported}
+		}
+		return Result{Status: Invalid, Err: ErrUnknownProperty}
+	}
 	if len(vals) == 1 && vals[0].Kind() == KindIdent {
 		if kw := strings.ToLower(vals[0].Text()); cssWideKeywords[kw] {
 			return Result{Status: CSSWide, Keyword: kw}
@@ -71,33 +82,22 @@ func Validate(property string, value []ComponentValue) Result {
 		if !validDeclarationValue(value) {
 			return Result{Status: Invalid}
 		}
-		if _, ok := Lookup(property); !ok {
-			if _, ok := Blink(property); !ok {
-				return Result{Status: Invalid, Err: ErrUnknownProperty}
-			}
-		}
 		return Result{Status: Pending}
 	case subInvalid:
 		return Result{Status: Invalid}
 	}
-	p, ok := Lookup(property)
-	if !ok {
-		if _, ok := Blink(property); ok {
-			return Result{Status: Invalid, Err: ErrNoGrammar}
-		}
-		return Result{Status: Invalid, Err: ErrUnknownProperty}
-	}
-	g, err := Grammar(p.Name)
+	name := strings.ToLower(property)
+	g, err := Grammar(name)
 	if err != nil {
 		return Result{Status: Invalid, Err: err}
 	}
 	r := defaultRegistry()
-	m := &matcher{reg: r, excluded: r.exclusions(p.Name)}
-	ok = m.node(g, vals, 0, func(j int) bool { return j == len(vals) })
+	m := &matcher{reg: r, excluded: r.exclusions(name)}
+	ok := m.node(g, vals, 0, func(j int) bool { return j == len(vals) })
 	if m.steps > maxSteps {
 		return Result{Status: Invalid, Err: ErrTooComplex}
 	}
-	if ok && extraChecks[p.Name] != nil && !extraChecks[p.Name](vals) {
+	if ok && extraChecks[name] != nil && !extraChecks[name](vals) {
 		ok = false
 	}
 	if ok {
@@ -194,6 +194,24 @@ var extraChecks = map[string]func(vals []ComponentValue) bool{
 	// duration", and a negative duration is invalid.
 	"transition": firstTimeNonNegative,
 	"animation":  firstTimeNonNegative,
+	// css-fonts-4 §6.12: the <string> is an OpenType language system tag;
+	// Chrome takes one to four printable ASCII characters (shorter tags
+	// are padded with spaces).
+	"font-language-override": func(vals []ComponentValue) bool {
+		if len(vals) != 1 || vals[0].Kind() != KindString {
+			return true // normal
+		}
+		t := vals[0].Text()
+		if len(t) == 0 || len(t) > 4 {
+			return false
+		}
+		for i := 0; i < len(t); i++ {
+			if t[i] < 0x20 || t[i] > 0x7e {
+				return false
+			}
+		}
+		return true
+	},
 	// css-grid-2 §7.3: every string must hold at least one cell token and
 	// all rows the same number of columns.
 	"grid-template-areas": func(vals []ComponentValue) bool {

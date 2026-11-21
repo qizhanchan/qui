@@ -73,4 +73,6 @@ var propertyOverrides = map[string]string{
 var extraExclusions = map[string][]string{
 	// css-will-change-1 §2.
 	"will-change": {"will-change", "none", "all", "auto"},
+	// css-view-transitions-1 §4.1: <custom-ident> excluding none and auto.
+	"view-transition-name": {"auto"},
 }

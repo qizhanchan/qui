@@ -22,6 +22,15 @@ type blinkProp struct {
 	Descriptor    bool
 	AffectedByAll bool
 	LogicalGroup  string
+	// Keywords is the json5 "keywords" list; CustomParse records whether
+	// the property has its own parser (ParseSingleValue / ParseShorthand)
+	// rather than Blink's generic keyword fast path.
+	Keywords    []string
+	CustomParse bool
+	// KeywordOnly: keywords and no custom parser (ParseSingleValue,
+	// ParseShorthand or a parse_helper), i.e. parsed by Blink's keyword
+	// fast path alone.
+	KeywordOnly bool
 }
 
 type blinkDB struct {
@@ -93,6 +102,34 @@ func loadBlink(propsPath, featuresPath string) (*blinkDB, error) {
 					p.Longhands = append(p.Longhands, s)
 				}
 			}
+		}
+		if kw, ok := e["keywords"].([]any); ok {
+			for _, x := range kw {
+				if s, ok := x.(string); ok {
+					p.Keywords = append(p.Keywords, s)
+				}
+			}
+		}
+		if pm, ok := e["property_methods"].([]any); ok {
+			for _, x := range pm {
+				if s, _ := x.(string); s == "ParseSingleValue" || s == "ParseShorthand" {
+					p.CustomParse = true
+				}
+			}
+		}
+		if _, ok := e["parse_helper"]; ok {
+			p.CustomParse = true
+		}
+		keywordTyped := true
+		if tt, ok := e["typedom_types"].([]any); ok {
+			for _, x := range tt {
+				if s, _ := x.(string); s != "Keyword" {
+					keywordTyped = false
+				}
+			}
+		}
+		if !p.CustomParse && keywordTyped && len(p.Keywords) > 0 && len(p.Longhands) == 0 {
+			p.KeywordOnly = true
 		}
 		if rf, ok := e["runtime_flag"].(string); ok {
 			p.RuntimeFlag = rf
