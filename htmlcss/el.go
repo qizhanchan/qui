@@ -3970,6 +3970,20 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 		}
 	}
 	if !anyFold {
+		if e.web() && (e.pbCS != nil || e.paCS != nil) {
+			// All block-level, generated boxes included: they stack like
+			// any block child (a `::before { clear: both; display: block }`
+			// clearfix has to be in the flow to clear). Collapsible
+			// whitespace between blocks generates nothing.
+			out := make([]qui.Widget, 0, len(elementKids))
+			for _, k := range elementKids {
+				if ke, ok := k.(*El); ok && ke.isTextSeg() {
+					continue
+				}
+				out = append(out, k)
+			}
+			return out
+		}
 		return nil
 	}
 
