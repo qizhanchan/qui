@@ -35,7 +35,8 @@ body { margin: 0 }
 #w { width: 400px; margin-left: 100px }
 #b { width: 200px; margin-left: calc(50% - 100px); height: 10px }
 #p { margin: 0 10%; height: 10px }
-</style><div id="w"><div id="b"></div><div id="p"></div></div>`, "", false)
+#r { padding-top: 25%; height: 0 }
+</style><div id="w"><div id="b"></div><div id="p"></div><div id="r"></div></div>`, "", false)
 	for _, e := range g.all() {
 		switch e.attrs["id"] {
 		case "b":
@@ -45,6 +46,10 @@ body { margin: 0 }
 		case "p":
 			if r := e.Bounds(); r.X != 140 || r.W != 320 {
 				t.Errorf("#p = %v, want x 140 width 320", r)
+			}
+		case "r":
+			if h := e.Bounds().H; h != 100 {
+				t.Errorf("#r height = %v, want 100 (padding-top 25%% of 400)", h)
 			}
 		}
 	}

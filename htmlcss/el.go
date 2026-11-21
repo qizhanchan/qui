@@ -45,6 +45,8 @@ type El struct {
 	// inPrefKW guards PreferredSize against re-entry while it measures the
 	// content for a width sizing keyword.
 	inPrefKW bool
+	// pctPadding is the padding its parent last resolved from percentages.
+	pctPadding qui.Insets
 
 	tag   string
 	attrs map[string]string // id, class, style, href, type, placeholder, value…
@@ -579,10 +581,11 @@ func (e *El) keywordWidth(kw string) float32 {
 	return qui.ContentMaxWidth(e)
 }
 
-// resolveChildPctMargins resolves the percentage margins of the element
-// children this box lays out against its content width (borderW is its
-// border-box width): CSS percentages of margins refer to the containing
-// block's inline size (css-box-4 §3.1), which only layout knows.
+// resolveChildPctMargins resolves the percentage margins and paddings of
+// the element children this box lays out against its content width
+// (borderW is its border-box width): CSS percentages of both refer to the
+// containing block's inline size (css-box-4 §3.1, §4.1), which only layout
+// knows.
 func (e *El) resolveChildPctMargins(borderW float32) {
 	if !e.web() || borderW <= 0 {
 		return
@@ -596,7 +599,20 @@ func (e *El) resolveChildPctMargins(borderW float32) {
 				continue
 			}
 			cs := ke.lastCS
-			if cs == nil || !cs.MarginPct || cs.Position == "absolute" || cs.Position == "fixed" {
+			if cs == nil || !cs.MarginPct && !cs.PaddingPct || cs.Position == "absolute" || cs.Position == "fixed" {
+				continue
+			}
+			if cs.PaddingPct {
+				// Only where the box's own style carries its padding.
+				if st := ke.Style(); st.Padding == cs.Padding || st.Padding == ke.pctPadding {
+					p := parseBoxRelative(cs.raw, "padding", cs.FontSize, cbW)
+					ke.pctPadding = p
+					if st.Padding != p {
+						st.Padding = p
+					}
+				}
+			}
+			if !cs.MarginPct {
 				continue
 			}
 			m := parseBoxRelative(cs.raw, "margin", cs.FontSize, cbW)

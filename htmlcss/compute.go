@@ -207,6 +207,9 @@ type ComputedStyle struct {
 	// holds it resolved against 0, and the parent resolves it against
 	// its content width at layout (css-box-4 §3.1).
 	MarginPct bool
+	// PaddingPct: the same for padding (the box keeps it on its own style
+	// unless a control or scroll port took the padding over).
+	PaddingPct bool
 	// MinWidthKeyword / MaxWidthKeyword: the same keywords on min-width /
 	// max-width.
 	MinWidthKeyword string
@@ -1700,6 +1703,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	cs.Padding = parseBox(m, "padding", fs)
 	cs.Margin = parseBox(m, "margin", fs)
 	cs.MarginPct = boxHasPercent(m, "margin")
+	cs.PaddingPct = boxHasPercent(m, "padding")
 	cs.MarginTopAuto, cs.MarginRightAuto, cs.MarginBottomAuto, cs.MarginLeftAuto = marginAutoFlags(m)
 	// Blink's StyleAdjuster: a table never keeps an inherited -webkit-*
 	// alignment — it resets to start (its own margins still follow the
