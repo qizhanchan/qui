@@ -139,9 +139,9 @@ type ComputedStyle struct {
 	// the wdth axis unless the variations name it (css-fonts-4 §7.1).
 	FontVariations []string
 	FontStretch    float32
-	Underline        bool
-	LineThrough      bool
-	Overline         bool
+	Underline      bool
+	LineThrough    bool
+	Overline       bool
 	// Text-decoration line styling (CSS text-decoration-color/-style/
 	// -thickness). Not inherited (each element resolves its own).
 	DecorationColor     qui.Color
@@ -177,11 +177,14 @@ type ComputedStyle struct {
 	// Per-side borders. HasSideBorders is set when any border-<side>*
 	// property is seen; SideWidths / SideColors are then seeded from the
 	// uniform border and overridden per side.
-	HasSideBorders        bool
-	SideWidths            qui.Insets
-	SideColors            qui.SideColors
-	Radius                float32
-	borderRadii           *borderRadiiSpec
+	HasSideBorders bool
+	SideWidths     qui.Insets
+	SideColors     qui.SideColors
+	Radius         float32
+	borderRadii    *borderRadiiSpec
+	// bgLayers are the background image layers (fill_layers.go); nil
+	// for none with a border-box color.
+	bgLayers              *fillLayers
 	widthExpr, heightExpr string // nonlinear percentage math, resolved by the containing block
 	// Corners holds per-corner radii (border-*-radius or a multi-value
 	// border-radius). Zero means "uniform Radius applies to all corners".
@@ -1634,15 +1637,19 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 			cs.BackgroundImageURL = u
 		}
 	}
-	if cs.Gradient == nil {
-		if v, ok := m["background"]; ok && cs.BackgroundImageURL == "" {
-			// The first background layer is painted on top. In particular,
-			// a url() in the shorthand must not be lost to later layers.
-			v = strings.TrimSpace(splitTopLevel(v, ',')[0])
-			if g, ok := parseGradient(v); ok {
-				cs.Gradient = g
-			} else if u, ok := parseCSSURL(v); ok {
-				cs.BackgroundImageURL = u
+	if _, ok := m["background"]; ok || hasAnyKey(m, backgroundLonghandKeys) {
+		// The layers; Gradient / BackgroundImageURL keep the topmost
+		// gradient and the first url() for the paths that need one.
+		cs.Gradient, cs.BackgroundImageURL = nil, ""
+		cs.bgLayers = parseFillLayers(m, fs)
+		if fl := cs.bgLayers; fl != nil {
+			for _, l := range fl.layers {
+				if cs.Gradient == nil && l.grad != nil {
+					cs.Gradient = l.grad
+				}
+				if cs.BackgroundImageURL == "" && l.url != "" {
+					cs.BackgroundImageURL = l.url
+				}
 			}
 		}
 	}
@@ -3272,6 +3279,11 @@ func (cs *ComputedStyle) FontVariationMap() map[string]float32 {
 	}
 	return out
 }
+
+// backgroundLonghandKeys are the background-* layer longhands.
+var backgroundLonghandKeys = []string{"background-image", "background-position", "background-position-x",
+	"background-position-y", "background-size", "background-repeat", "background-origin",
+	"background-clip", "background-attachment"}
 
 // fontVariantFeatureProps are the longhands fontVariantFeatures reads.
 var fontVariantFeatureProps = []string{"font-variant-caps", "font-variant-numeric",

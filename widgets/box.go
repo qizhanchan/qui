@@ -67,6 +67,10 @@ type Box struct {
 	// It receives the box's current bounds so gradient endpoints track
 	// layout. Rounded corners are honored.
 	BackgroundShader func(Rect) Shader
+	// BackgroundColorBox, when non-nil, maps the border box to the area
+	// the background color fills (CSS background-clip: padding-box /
+	// content-box); its corners keep the radius less the inset.
+	BackgroundColorBox func(Rect) Rect
 
 	// Transform applies a CSS-style 2D affine transform. It does not affect
 	// layout, but it does affect painting, hit-testing, and PaintBounds.
@@ -818,7 +822,14 @@ func (b *Box) paintDecorations(canvas Canvas, bounds Rect) {
 	}
 	// CSS background-color is below the background image, including its
 	// transparent pixels and the area outside a non-repeated image.
-	if bg.A > 0 {
+	if bg.A > 0 && b.BackgroundColorBox != nil {
+		r := b.BackgroundColorBox(bounds)
+		if in := max(r.X-bounds.X, r.Y-bounds.Y); radius > in {
+			canvas.FillRoundedRect(r, radius-in, bg)
+		} else {
+			canvas.FillRect(r, bg)
+		}
+	} else if bg.A > 0 {
 		if borderPath != nil {
 			canvas.DrawShape(ShapePath{Path: borderPath}, Paint{Style: PaintFill, Color: bg, AntiAlias: true})
 		} else if perCorner {

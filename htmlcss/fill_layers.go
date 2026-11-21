@@ -1,0 +1,415 @@
+package htmlcss
+
+import (
+	"image"
+	"math"
+	"strings"
+
+	"github.com/qizhanchan/qui"
+)
+
+// Background layers (css-backgrounds-3 §3, RFC 0006 P7 / audit 05 S6):
+// one fillLayer per comma-separated background-image entry, each with its
+// own size, position, repeat, origin and clip — the shape of Blink's
+// FillLayer chain. The longhand lists cycle to the number of images; the
+// background color is painted inside the bottom layer's clip.
+
+// fillRepeat is one axis of background-repeat.
+type fillRepeat uint8
+
+const (
+	fillRepeatOn fillRepeat = iota
+	fillRepeatOff
+	fillRepeatSpace
+	fillRepeatRound
+)
+
+type fillLayer struct {
+	grad       *gradientSpec
+	url        string
+	size       maskSpec // size / sizeW / sizeH only
+	posX, posY lenPct
+	repX, repY fillRepeat
+	origin     string // positioning area: border-box, padding-box, content-box
+	clip       string // painting area: border-box, padding-box, content-box, text
+}
+
+// fillLayers is an element's background image layers, first (top) first.
+type fillLayers struct {
+	layers []fillLayer
+	// colorClip is the painting area of the background color: the bottom
+	// layer's background-clip.
+	colorClip string
+}
+
+// fillListProps are the background longhands that take one value per layer.
+var fillListProps = []string{"image", "position", "position-x", "position-y", "size",
+	"repeat", "origin", "clip", "attachment"}
+
+// parseFillLayers builds the layers from the background shorthand and
+// longhands in m (a longhand surviving with the shorthand was declared
+// after it, so it wins). nil when no layer has an image and the color
+// clip is the default border box.
+func parseFillLayers(m map[string]string, fs float32) *fillLayers {
+	lists := map[string][]string{}
+	if v, ok := m["background"]; ok && cssWideKeyword(v) == "" {
+		for _, layer := range splitTopLevel(v, ',') {
+			l := parseBackgroundLayer(layer)
+			for _, p := range []string{"image", "position", "size", "repeat", "origin", "clip", "attachment"} {
+				lists[p] = append(lists[p], l[p])
+			}
+		}
+	}
+	for _, p := range fillListProps {
+		if v, ok := m["background-"+p]; ok && cssWideKeyword(v) == "" {
+			var vals []string
+			for _, part := range splitTopLevel(v, ',') {
+				vals = append(vals, strings.TrimSpace(part))
+			}
+			lists[p] = vals
+			if p == "position" {
+				delete(lists, "position-x")
+				delete(lists, "position-y")
+			}
+		}
+	}
+	images := lists["image"]
+	if len(images) == 0 {
+		images = []string{"none"}
+	}
+	at := func(prop string, i int, def string) string {
+		l := lists[prop]
+		if len(l) == 0 {
+			return def
+		}
+		if v := l[i%len(l)]; v != "" {
+			return v
+		}
+		return def
+	}
+	out := &fillLayers{}
+	any := false
+	for i, img := range images {
+		var l fillLayer
+		if g, ok := parseGradient(img); ok {
+			l.grad, any = g, true
+		} else if u, ok := parseCSSURL(img); ok {
+			l.url, any = u, true
+		}
+		l.size.setSize(at("size", i, "auto"), fs)
+		pos := strings.Fields(strings.ToLower(at("position", i, "0% 0%")))
+		if x, y, ok := parsePosition(pos, fs); ok {
+			l.posX, l.posY = x, y
+		}
+		if v := at("position-x", i, ""); v != "" {
+			if x, _, ok := parsePosition(append(strings.Fields(strings.ToLower(v)), "top"), fs); ok {
+				l.posX = x
+			}
+		}
+		if v := at("position-y", i, ""); v != "" {
+			if _, y, ok := parsePosition(append([]string{"left"}, strings.Fields(strings.ToLower(v))...), fs); ok {
+				l.posY = y
+			}
+		}
+		l.repX, l.repY = parseFillRepeat(at("repeat", i, "repeat"))
+		l.origin = fillBox(at("origin", i, "padding-box"), "padding-box")
+		l.clip = fillBox(at("clip", i, "border-box"), "border-box")
+		out.layers = append(out.layers, l)
+	}
+	out.colorClip = out.layers[len(out.layers)-1].clip
+	if !any && (out.colorClip == "border-box" || out.colorClip == "text") {
+		return nil
+	}
+	return out
+}
+
+func fillBox(v, def string) string {
+	switch v = strings.ToLower(strings.TrimSpace(v)); v {
+	case "border-box", "padding-box", "content-box", "text":
+		return v
+	}
+	return def
+}
+
+// parseFillRepeat reads background-repeat's one- or two-keyword form.
+func parseFillRepeat(v string) (fillRepeat, fillRepeat) {
+	kw := func(s string) fillRepeat {
+		switch s {
+		case "no-repeat":
+			return fillRepeatOff
+		case "space":
+			return fillRepeatSpace
+		case "round":
+			return fillRepeatRound
+		}
+		return fillRepeatOn
+	}
+	f := strings.Fields(strings.ToLower(v))
+	switch {
+	case len(f) == 2:
+		return kw(f[0]), kw(f[1])
+	case len(f) == 1 && f[0] == "repeat-x":
+		return fillRepeatOn, fillRepeatOff
+	case len(f) == 1 && f[0] == "repeat-y":
+		return fillRepeatOff, fillRepeatOn
+	case len(f) == 1:
+		return kw(f[0]), kw(f[0])
+	}
+	return fillRepeatOn, fillRepeatOn
+}
+
+// parseBackgroundLayer splits one layer of the background shorthand into
+// its longhand values ("" for an omitted one). A single <box> sets both
+// origin and clip; two set origin then clip.
+func parseBackgroundLayer(layer string) map[string]string {
+	out := map[string]string{}
+	layer = strings.Join(splitTopLevel(strings.TrimSpace(layer), '/'), " / ")
+	var pos, size, repeat, boxes []string
+	afterSlash := false
+	for _, tok := range fieldsTopLevel(layer) {
+		lt := strings.ToLower(tok)
+		switch {
+		case lt == "none" && out["image"] == "":
+			out["image"] = "none"
+		case strings.Contains(lt, "(") && out["image"] == "" && isFillImage(tok):
+			out["image"] = tok
+		case lt == "/":
+			afterSlash = true
+		case lt == "repeat" || lt == "no-repeat" || lt == "repeat-x" || lt == "repeat-y" || lt == "space" || lt == "round":
+			repeat = append(repeat, lt)
+		case lt == "scroll" || lt == "fixed" || lt == "local":
+			out["attachment"] = lt
+		case lt == "border-box" || lt == "padding-box" || lt == "content-box" || lt == "text":
+			boxes = append(boxes, lt)
+		case isColorToken(tok):
+			// The final layer's color: painted separately.
+		case afterSlash:
+			size = append(size, lt)
+		default:
+			pos = append(pos, lt)
+		}
+	}
+	out["position"] = strings.Join(pos, " ")
+	out["size"] = strings.Join(size, " ")
+	out["repeat"] = strings.Join(repeat, " ")
+	switch len(boxes) {
+	case 1:
+		out["origin"], out["clip"] = boxes[0], boxes[0]
+		if boxes[0] == "text" {
+			out["origin"] = ""
+		}
+	case 2:
+		out["origin"], out["clip"] = boxes[0], boxes[1]
+	}
+	return out
+}
+
+func isFillImage(tok string) bool {
+	if _, ok := parseGradient(tok); ok {
+		return true
+	}
+	_, ok := parseCSSURL(tok)
+	return ok
+}
+
+func isColorToken(tok string) bool {
+	_, ok := parseColor(tok)
+	return ok
+}
+
+// bgImage is a loaded background-image url().
+type bgImage struct {
+	img     image.Image
+	natural qui.Size
+	ratio   float32
+}
+
+// loadBackgroundImage loads (once per URL) a layer's image, rasterizing
+// SVG; the first URL also fills the legacy bgImg fields.
+func (e *El) loadBackgroundImage(u string) *bgImage {
+	if e.bgImgs == nil {
+		e.bgImgs = map[string]*bgImage{}
+	}
+	if b, ok := e.bgImgs[u]; ok {
+		return b
+	}
+	src := e.loadMaskSource(u)
+	w, h, ratio := src.intrinsic()
+	b := &bgImage{natural: qui.Size{W: w, H: h}, ratio: ratio}
+	if src.raster != nil {
+		b.img = src.raster
+	}
+	if src.vector != nil {
+		b.img = rasterizeBackgroundSVG(src.vector)
+	}
+	if b.img == nil {
+		return nil // not loaded (yet): resourceReady retries
+	}
+	e.bgImgs[u] = b
+	return b
+}
+
+// fillLayerPaint is one layer resolved against the box's bounds.
+type fillLayerPaint struct {
+	shader       qui.Shader
+	tile         qui.Rect // the first tile
+	stepX, stepY float32  // tile period along a repeated axis
+	repX, repY   bool
+	clip         qui.Rect
+	radius       float32
+}
+
+// fillLayersShader composites the resolved layers, bottom first.
+type fillLayersShader struct{ layers []fillLayerPaint }
+
+func (s fillLayersShader) ColorAt(x, y float32) qui.Color {
+	var out qui.Color
+	for i := len(s.layers) - 1; i >= 0; i-- {
+		c, ok := s.layers[i].colorAt(x, y)
+		if !ok || c.A <= 0 {
+			continue
+		}
+		alpha := c.A + out.A*(1-c.A)
+		out = qui.Color{R: (c.R*c.A + out.R*out.A*(1-c.A)) / alpha, G: (c.G*c.A + out.G*out.A*(1-c.A)) / alpha, B: (c.B*c.A + out.B*out.A*(1-c.A)) / alpha, A: alpha}
+	}
+	return out
+}
+
+func (l *fillLayerPaint) colorAt(x, y float32) (qui.Color, bool) {
+	a := l.clip
+	if x < a.X || x >= a.X+a.W || y < a.Y || y >= a.Y+a.H {
+		return qui.Color{}, false
+	}
+	if r := min(l.radius, min(a.W, a.H)/2); r > 0 {
+		cx := max(a.X+r, min(x, a.X+a.W-r))
+		cy := max(a.Y+r, min(y, a.Y+a.H-r))
+		if (x-cx)*(x-cx)+(y-cy)*(y-cy) > r*r {
+			return qui.Color{}, false
+		}
+	}
+	t := l.tile
+	if t.W <= 0 || t.H <= 0 {
+		return qui.Color{}, false
+	}
+	wrap := func(v, start, size, step float32, repeat bool) (float32, bool) {
+		if repeat {
+			off := v - start - float32(math.Floor(float64((v-start)/step)))*step
+			return start + off, off < size
+		}
+		return v, v >= start && v < start+size
+	}
+	var ok bool
+	if x, ok = wrap(x, t.X, t.W, l.stepX, l.repX); !ok {
+		return qui.Color{}, false
+	}
+	if y, ok = wrap(y, t.Y, t.H, l.stepY, l.repY); !ok {
+		return qui.Color{}, false
+	}
+	return l.shader.ColorAt(x, y), true
+}
+
+// resolveAxis places a tile of size along an axis of the positioning area
+// (start, length): its first position, size, period and whether it
+// repeats, for each background-repeat keyword (css-backgrounds-3 §3.4).
+func resolveAxis(start, length, size float32, pos lenPct, rep fillRepeat) (at, sz, step float32, repeat bool) {
+	switch rep {
+	case fillRepeatRound:
+		if size > 0 && length > 0 {
+			n := float32(math.Max(1, math.Round(float64(length/size))))
+			size = length / n
+		}
+		return start + pos.resolve(length-size), size, size, true
+	case fillRepeatSpace:
+		if size > 0 {
+			if n := float32(math.Floor(float64(length / size))); n >= 2 {
+				return start, size, size + (length-n*size)/(n-1), true
+			}
+		}
+		return start + pos.resolve(length-size), size, size, false
+	case fillRepeatOff:
+		return start + pos.resolve(length-size), size, size, false
+	}
+	return start + pos.resolve(length-size), size, size, true
+}
+
+// applyBackgroundImage installs the element's background layers as the
+// box's background shader, and the background color's painting area.
+func (e *El) applyBackgroundImage(cs *ComputedStyle) {
+	if e.bgImgSrc == "\x00reload" {
+		e.bgImgs = nil
+	}
+	fl := cs.bgLayers
+	e.Box.BackgroundColorBox = nil
+	if fl == nil {
+		e.Box.BackgroundShader = nil
+		e.bgImg, e.bgImgSrc = nil, ""
+		return
+	}
+	border, padding, margin := boxEdges(cs)
+	if fl.colorClip == "padding-box" || fl.colorClip == "content-box" {
+		clip := fl.colorClip
+		e.Box.BackgroundColorBox = func(b qui.Rect) qui.Rect { return referenceBox(b, clip, border, padding, margin) }
+	}
+	type resolved struct {
+		l   fillLayer
+		img *bgImage
+	}
+	var layers []resolved
+	e.bgImg, e.bgImgSrc = nil, ""
+	for _, l := range fl.layers {
+		if l.clip == "text" {
+			continue // painted through the glyphs (el.go)
+		}
+		r := resolved{l: l}
+		if l.url != "" {
+			r.img = e.loadBackgroundImage(l.url)
+			if r.img == nil {
+				continue
+			}
+			if e.bgImg == nil {
+				e.bgImg, e.bgImgSrc, e.bgImgNatural, e.bgImgRatio = r.img.img, l.url, r.img.natural, r.img.ratio
+			}
+		} else if l.grad == nil {
+			continue
+		}
+		layers = append(layers, r)
+	}
+	if len(layers) == 0 {
+		e.Box.BackgroundShader = nil
+		return
+	}
+	radius := cs.Radius
+	// One default gradient layer filling the border box (no border): the
+	// gradient itself is the shader.
+	if l := layers[0].l; len(layers) == 1 && l.grad != nil && l.clip == "border-box" && l.size.size == "" &&
+		l.posX == (lenPct{}) && l.posY == (lenPct{}) && border == (qui.Insets{}) && l.origin != "content-box" {
+		g := l.grad
+		e.Box.BackgroundShader = func(b qui.Rect) qui.Shader { return g.shaderFor(b) }
+		return
+	}
+	e.Box.BackgroundShader = func(b qui.Rect) qui.Shader {
+		out := fillLayersShader{}
+		for _, r := range layers {
+			l := r.l
+			area := referenceBox(b, l.origin, border, padding, margin)
+			clip := referenceBox(b, l.clip, border, padding, margin)
+			var iw, ih, ratio float32
+			if r.img != nil {
+				iw, ih, ratio = r.img.natural.W, r.img.natural.H, r.img.ratio
+			}
+			w, h := l.size.tileSize(area, iw, ih, ratio)
+			x, w, sx, rx := resolveAxis(area.X, area.W, w, l.posX, l.repX)
+			y, h, sy, ry := resolveAxis(area.Y, area.H, h, l.posY, l.repY)
+			tile := qui.Rect{X: x, Y: y, W: w, H: h}
+			p := fillLayerPaint{tile: tile, stepX: sx, stepY: sy, repX: rx, repY: ry, clip: clip,
+				radius: max(radius-(clip.X-b.X), 0)}
+			if r.img != nil {
+				p.shader = qui.ImageShader(r.img.img, tile, qui.ImageStretch)
+			} else {
+				p.shader = l.grad.shaderFor(tile)
+			}
+			out.layers = append(out.layers, p)
+		}
+		return out
+	}
+}

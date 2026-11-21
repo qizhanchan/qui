@@ -97,6 +97,15 @@ type gradientSpec struct {
 	hasCenter        bool
 	conicLUT         *qui.ConicLUT // built on first paint (UI thread)
 	repeating        bool
+	// cornerX/Y (±1) mark a linear gradient toward a corner (`to top
+	// right`): its angle follows the box's aspect ratio (css-images-3
+	// "magic corners"), resolved in shaderFor.
+	cornerX, cornerY int8
+	// Radial shape and size: circle or ellipse; a size keyword
+	// (closest-side … farthest-corner) or explicit radii.
+	circle           bool
+	sizeKeyword      string
+	radiusX, radiusY *lenPct
 }
 
 // shaderFor builds a qui.LinearGradient whose endpoints span the box
@@ -110,13 +119,17 @@ func (g *gradientSpec) shaderFor(bounds qui.Rect) qui.Shader {
 	if g.radial {
 		cx := bounds.X + bounds.W/2
 		cy := bounds.Y + bounds.H/2
-		// Default radial size ≈ farthest-corner: half the box diagonal.
-		r := float32(math.Hypot(float64(bounds.W/2), float64(bounds.H/2)))
+		if g.hasCenter {
+			cx = bounds.X + g.centerX.resolve(bounds.W)
+			cy = bounds.Y + g.centerY.resolve(bounds.H)
+		}
+		rx, ry := g.radialSize(bounds, cx, cy)
 		stops := g.stops
 		if len(g.stopTokens) > 0 {
-			stops = gradientStopsAt(g.stopTokens, r)
+			stops = gradientStopsAt(g.stopTokens, rx)
 		}
-		return qui.RadialGradient{Center: qui.Point{X: cx, Y: cy}, Radius: r, Stops: stops}
+		return ellipseRadialShader{gradient: qui.RadialGradient{Center: qui.Point{X: cx, Y: cy}, Radius: rx, Stops: stops},
+			yScale: rx / max(ry, 1e-6), repeating: g.repeating && len(stops) >= 2}
 	}
 	if g.conic {
 		cx := bounds.X + bounds.W/2
@@ -130,7 +143,13 @@ func (g *gradientSpec) shaderFor(bounds qui.Rect) qui.Shader {
 		}
 		return qui.ConicGradient{Center: qui.Point{X: cx, Y: cy}, Angle: g.angleDeg * float32(math.Pi) / 180, Stops: g.stops, LUT: g.conicLUT}
 	}
-	rad := float64(g.angleDeg) * math.Pi / 180
+	angle := g.angleDeg
+	if g.cornerX != 0 && bounds.W > 0 && bounds.H > 0 {
+		// The gradient line is perpendicular to the diagonal joining the
+		// two other corners, so they share the 50% color.
+		angle = float32(math.Atan2(float64(g.cornerX)*float64(bounds.H), -float64(g.cornerY)*float64(bounds.W)) * 180 / math.Pi)
+	}
+	rad := float64(angle) * math.Pi / 180
 	// CSS: 0deg points up, clockwise-positive → dir = (sin, -cos).
 	dx := float32(math.Sin(rad))
 	dy := float32(-math.Cos(rad))
@@ -546,6 +565,20 @@ func parseLinearGradient(v string) (*gradientSpec, bool) {
 	if dir, ok := parseGradientDirection(strings.TrimSpace(parts[0])); ok {
 		g.angleDeg = dir
 		idx = 1
+		if f := strings.Fields(strings.ToLower(parts[0])); len(f) == 3 && f[0] == "to" {
+			for _, w := range f[1:] {
+				switch w {
+				case "left":
+					g.cornerX = -1
+				case "right":
+					g.cornerX = 1
+				case "top":
+					g.cornerY = -1
+				case "bottom":
+					g.cornerY = 1
+				}
+			}
+		}
 	}
 	g.stopTokens = parts[idx:]
 	g.stops = parseGradientStops(parts[idx:])
@@ -577,6 +610,12 @@ func parseGradient(v string) (*gradientSpec, bool) {
 		return parseLinearGradient(v)
 	case strings.HasPrefix(low, "radial-gradient("):
 		return parseRadialGradient(v)
+	case strings.HasPrefix(low, "repeating-radial-gradient("):
+		g, ok := parseRadialGradient(strings.TrimSpace(v)[len("repeating-"):])
+		if ok {
+			g.repeating = true
+		}
+		return g, ok
 	case strings.HasPrefix(low, "conic-gradient("):
 		return parseConicGradient(v)
 	}
@@ -624,9 +663,8 @@ func parseConicGradient(v string) (*gradientSpec, bool) {
 	return g, true
 }
 
-// parseRadialGradient parses `radial-gradient([shape/size/position ,]? <stop>…)`.
-// The optional shape/size/position prefix (circle / ellipse / at … / sizes) is
-// ignored — the gradient always renders as a farthest-corner radial fill.
+// parseRadialGradient parses `radial-gradient([<shape> || <size>] [at
+// <position>]? , <stop>…)` (css-images-3 §3.2).
 func parseRadialGradient(v string) (*gradientSpec, bool) {
 	v = strings.TrimSpace(v)
 	low := strings.ToLower(v)
@@ -639,13 +677,16 @@ func parseRadialGradient(v string) (*gradientSpec, bool) {
 		return nil, false
 	}
 	idx := 0
-	// If the first part isn't a color stop, treat it as the shape/size/position.
+	g := &gradientSpec{radial: true}
+	// If the first part isn't a color stop, it is the shape/size/position.
 	if fields := fieldsTopLevel(strings.TrimSpace(parts[0])); len(fields) > 0 {
 		if _, ok := parseColor(fields[0]); !ok {
 			idx = 1
+			if !g.parseRadialPrefix(fields) {
+				return nil, false
+			}
 		}
 	}
-	g := &gradientSpec{radial: true}
 	g.stopTokens = parts[idx:]
 	g.stops = parseGradientStops(parts[idx:])
 	if len(g.stops) < 2 {
@@ -985,4 +1026,148 @@ func interpolateMatrix2D(a, b qui.Matrix, t float64) qui.Matrix {
 		B: float32(m21 * r.sy), D: float32(m22 * r.sy),
 		TX: float32(r.tx), TY: float32(r.ty),
 	}
+}
+
+// parseRadialPrefix reads a radial gradient's ending shape, size and
+// position.
+func (g *gradientSpec) parseRadialPrefix(fields []string) bool {
+	shape := ""
+	var lens []lenPct
+	for i := 0; i < len(fields); i++ {
+		f := strings.ToLower(fields[i])
+		switch f {
+		case "circle", "ellipse":
+			if shape != "" {
+				return false
+			}
+			shape = f
+		case "closest-side", "closest-corner", "farthest-side", "farthest-corner":
+			if g.sizeKeyword != "" || len(lens) > 0 {
+				return false
+			}
+			g.sizeKeyword = f
+		case "at":
+			x, y, ok := parsePosition(lowerAll(fields[i+1:]), 16)
+			if !ok {
+				return false
+			}
+			g.centerX, g.centerY, g.hasCenter = x, y, true
+			i = len(fields)
+		default:
+			l, ok := parseLenPct(f, 16)
+			if !ok || g.sizeKeyword != "" {
+				return false
+			}
+			lens = append(lens, l)
+		}
+	}
+	switch len(lens) {
+	case 0:
+	case 1:
+		if shape == "ellipse" || lens[0].pct != 0 {
+			return false // one radius: a circle, never a percentage
+		}
+		shape = "circle"
+		g.radiusX, g.radiusY = &lens[0], &lens[0]
+	case 2:
+		if shape == "circle" {
+			return false
+		}
+		g.radiusX, g.radiusY = &lens[0], &lens[1]
+	default:
+		return false
+	}
+	g.circle = shape == "circle"
+	return true
+}
+
+func lowerAll(fs []string) []string {
+	out := make([]string, len(fs))
+	for i, f := range fs {
+		out[i] = strings.ToLower(f)
+	}
+	return out
+}
+
+// radialSize resolves the ending shape's radii for a gradient centered at
+// (cx, cy) in bounds (css-images-3 §3.2.2).
+func (g *gradientSpec) radialSize(b qui.Rect, cx, cy float32) (float32, float32) {
+	if g.radiusX != nil {
+		return max(g.radiusX.resolve(b.W), 0), max(g.radiusY.resolve(b.H), 0)
+	}
+	l, r := absf(cx-b.X), absf(b.X+b.W-cx)
+	t, bt := absf(cy-b.Y), absf(b.Y+b.H-cy)
+	kw := g.sizeKeyword
+	if kw == "" {
+		kw = "farthest-corner"
+	}
+	sideX, sideY := min(l, r), min(t, bt)
+	if kw == "farthest-side" || kw == "farthest-corner" {
+		sideX, sideY = max(l, r), max(t, bt)
+	}
+	switch kw {
+	case "closest-side", "farthest-side":
+		if g.circle {
+			if kw == "closest-side" {
+				s := min(sideX, sideY)
+				return s, s
+			}
+			s := max(sideX, sideY)
+			return s, s
+		}
+		return sideX, sideY
+	}
+	// A corner: the nearest or farthest one.
+	cornerX, cornerY := sideX, sideY
+	if g.circle {
+		d := float32(math.Hypot(float64(cornerX), float64(cornerY)))
+		if kw == "closest-corner" {
+			// The closest corner may not pair the closest sides.
+			d = float32(math.Inf(1))
+			for _, x := range []float32{l, r} {
+				for _, y := range []float32{t, bt} {
+					d = min(d, float32(math.Hypot(float64(x), float64(y))))
+				}
+			}
+		} else {
+			d = float32(math.Hypot(float64(max(l, r)), float64(max(t, bt))))
+		}
+		return d, d
+	}
+	// An ellipse through the corner with the closest-/farthest-side ratio.
+	if sideY <= 0 {
+		return cornerX, 0
+	}
+	ratio := sideX / sideY
+	rx := float32(math.Sqrt(float64(cornerX*cornerX + ratio*ratio*cornerY*cornerY)))
+	return rx, rx / max(ratio, 1e-6)
+}
+
+// ellipseRadialShader samples a circular gradient of radius rx with y
+// stretched to an ellipse of vertical radius rx/yScale; repeating wraps
+// the stop range.
+type ellipseRadialShader struct {
+	gradient  qui.RadialGradient
+	yScale    float32
+	repeating bool
+}
+
+func (s ellipseRadialShader) ColorAt(x, y float32) qui.Color {
+	g := s.gradient
+	c := g.Center
+	y = c.Y + (y-c.Y)*s.yScale
+	if !s.repeating || g.Radius <= 0 {
+		return g.ColorAt(x, y)
+	}
+	first, last := g.Stops[0].Offset, g.Stops[len(g.Stops)-1].Offset
+	period := last - first
+	if period <= 0 {
+		return g.Stops[len(g.Stops)-1].Color
+	}
+	d := float32(math.Hypot(float64(x-c.X), float64(y-c.Y))) / g.Radius
+	d = first + float32(math.Mod(float64(d-first), float64(period)))
+	if d < first {
+		d += period
+	}
+	return g.ColorAt(c.X+d*g.Radius, c.Y)
 }

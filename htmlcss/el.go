@@ -400,6 +400,7 @@ type El struct {
 	bgImgSrc     string
 	bgImgNatural qui.Size
 	bgImgRatio   float32
+	bgImgs       map[string]*bgImage // loaded background-image layers by URL
 	// mask-image: url() source, cached by URL (applyMasking).
 	maskSrc    maskSource
 	maskSrcURL string

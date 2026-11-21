@@ -27,7 +27,7 @@ type Font struct {
 	// order, before the user and system fallbacks (css-fonts-4 §5.2
 	// per-character fallback). Unregistered names are skipped.
 	Fallbacks []string
-	Size   float32
+	Size      float32
 	// Bold is kept for backward compatibility. When Weight is 0, Bold
 	// maps to Weight=700 (else Weight=400).
 	Bold bool

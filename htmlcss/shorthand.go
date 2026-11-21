@@ -174,7 +174,7 @@ var shorthandLonghands = func() map[string][]string {
 			"background-origin", "background-clip"},
 		"font": append([]string{"font-style", "font-variant", "font-weight", "font-stretch",
 			"font-size", "line-height", "font-family"}, fontResetOnly...),
-		"font-variant": fontVariantLonghands,
+		"font-variant":    fontVariantLonghands,
 		"flex":            {"flex-grow", "flex-shrink", "flex-basis"},
 		"flex-flow":       {"flex-direction", "flex-wrap"},
 		"inset":           {"top", "right", "bottom", "left"},
