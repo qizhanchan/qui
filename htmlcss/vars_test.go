@@ -98,3 +98,21 @@ func TestVarSubstituteTokens(t *testing.T) {
 		}
 	}
 }
+
+// A CSS-wide keyword left as a custom property's whole value by
+// substitution acts as that keyword (css-variables-2 §2).
+func TestVarWideKeywordAfterSubstitution(t *testing.T) {
+	dom := ParseHTML(`<div id="parent"><div class="d revert">a</div><div class="s revert">b</div><div class="d rl">c</div><div class="s rl">d</div><div class="s inh">e</div></div>`)
+	styles := resolveStyles(dom, ParseCSS(`#parent { --x: from-parent } #parent > div { --empty: ; }
+	#parent > .d.revert { --x: revert; } #parent > .s.revert { --x: var(--empty) revert; }
+	#parent > .d.rl { @layer a { --x: layer-a-value; } @layer b { & { --x: revert-layer; } } }
+	#parent > .s.rl { @layer a { --x: layer-a-value; } @layer b { & { --x: var(--empty) revert-layer; } } }
+	#parent > .s.inh { --x: var(--empty) inherit }`))
+	want := []string{"from-parent", "from-parent", "layer-a-value", "layer-a-value", "from-parent"}
+	for i, w := range want {
+		cs := styles[nthOfTag(dom, "div", i+1)]
+		if got := cs.customProps["--x"]; got != w {
+			t.Errorf("div %d: --x = %q, want %q", i+1, got, w)
+		}
+	}
+}

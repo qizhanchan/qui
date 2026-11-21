@@ -8,7 +8,7 @@ import (
 // stylesEqualFields compares the non-variable, non-state part without
 // reflecting over hundreds of scalar fields on each style read. The field
 // coverage test fails if a new ComputedStyle field is omitted here.
-const styleEqualFieldCount = 171
+const styleEqualFieldCount = 172
 
 func stylesEqualFields(a, b *ComputedStyle) bool {
 	if a.HyphensAuto != b.HyphensAuto ||
@@ -32,6 +32,7 @@ func stylesEqualFields(a, b *ComputedStyle) bool {
 		a.FontSizeKeyword != b.FontSizeKeyword ||
 		a.FontMonoOnly != b.FontMonoOnly ||
 		a.RootFontSize != b.RootFontSize ||
+		!rootUnitsEqual(a.rootUnits, b.rootUnits) ||
 		a.LineHeight != b.LineHeight ||
 		a.LineHeightPx != b.LineHeightPx ||
 		a.LineHeightOwn != b.LineHeightOwn ||
@@ -198,4 +199,12 @@ func stylesEqualFields(a, b *ComputedStyle) bool {
 		return false
 	}
 	return true
+}
+
+func rootUnitsEqual(a, b *rootUnitInfo) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.lh == b.lh && a.font.Family == b.font.Family && a.font.Size == b.font.Size &&
+		a.font.Weight == b.font.Weight && a.font.Italic == b.font.Italic
 }

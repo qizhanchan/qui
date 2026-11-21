@@ -2,7 +2,6 @@ package htmlcss
 
 import (
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -373,26 +372,10 @@ func clamp01(v float32) float32 {
 // style concurrently on their own threads (RFC 0005).
 const initialRemPx = 16
 
-var reRemUnit = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)rem\b`)
-
-// resolveRemUnits rewrites rem lengths in a declared value to px. Quoted
-// strings and url() are left alone — only those, not the whole value, so
-// `font: 1rem "Inter"` still resolves its size (css-values-4 §6.1.1: rem
-// is the root element's font-size wherever it appears).
+// resolveRemUnits rewrites rem lengths in a declared value to px (only
+// <dimension-token>s: a string or url() is never touched).
 func resolveRemUnits(v string, rem float32) string {
-	if !reRemUnit.MatchString(v) {
-		return v
-	}
-	return mapOutsideStrings(v, func(seg string) string {
-		return reRemUnit.ReplaceAllStringFunc(seg, func(m string) string {
-			sub := reRemUnit.FindStringSubmatch(m)
-			n, err := strconv.ParseFloat(sub[2], 32)
-			if err != nil {
-				return m
-			}
-			return sub[1] + strconv.FormatFloat(float64(float32(n)*rem), 'f', -1, 32) + "px"
-		})
-	})
+	return absolutizeLengths(v, unitsRem, &unitContext{rem: rem})
 }
 
 // mapOutsideStrings applies fn to the parts of a declared value outside

@@ -82,7 +82,7 @@ func (c *cssParseCtx) propertyDecls(ds []csssyntax.Declaration) []Declaration {
 		if !validDeclaration(d.Property, d.Value) {
 			continue
 		}
-		d.Value = finishDeclValue(d.Value, c.vp())
+		d.Value = finishDeclValue(d.Property, d.Value, c.vp())
 		out = append(out, d)
 	}
 	return out
@@ -94,7 +94,7 @@ func (c *cssParseCtx) descriptorDecls(b *csssyntax.Block) []Declaration {
 	add := func(ds []csssyntax.Declaration) {
 		for i := range ds {
 			d := c.declaration(&ds[i])
-			d.Value = finishDeclValue(d.Value, c.vp())
+			d.Value = finishDeclValue(d.Property, d.Value, c.vp())
 			out = append(out, d)
 		}
 	}

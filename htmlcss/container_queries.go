@@ -3,7 +3,6 @@ package htmlcss
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -203,18 +202,29 @@ func subtreeHasQueryContainer(e *El) bool {
 	return false
 }
 
-var reContainerUnit = regexp.MustCompile(`(?i)(^|[^a-z0-9_-])([+-]?(?:\d+\.?\d*|\.\d+))(cqw|cqh|cqi|cqb|cqmin|cqmax)\b`)
-
 // resolveContainerUnits rewrites container query length units (cqw, cqi …)
-// in n's declared values to px, against the nearest size query container
-// above n — its content box, as last laid out. Without one (or before its
-// first layout) they fall back to the small viewport units, as in CSS
-// Containment 3 §6. GitHub sizes its hero media with
-// `min(100cqw - 4rem, 71.25rem)`.
+// — and viewport units a var() brought in — in n's declared values to px,
+// against the nearest size query container above n: its content box, as
+// last laid out. Without one (or before its first layout) they fall back
+// to the small viewport units, as in CSS Containment 3 §6. GitHub sizes
+// its hero media with `min(100cqw - 4rem, 71.25rem)`.
 func resolveContainerUnits(n *Node, m map[string]string) map[string]string {
 	var out map[string]string
+	var ctx *unitContext
+	marked := false
 	for k, v := range m {
-		if !strings.Contains(v, "cq") || strings.HasPrefix(k, "--") || !reContainerUnit.MatchString(v) {
+		if strings.HasPrefix(k, "--") || !mayHaveUnit(v, unitsViewport|unitsContainer) {
+			continue
+		}
+		if ctx == nil {
+			ctx = containerUnitContext(n, false)
+		}
+		if !marked && strings.Contains(strings.ToLower(v), "cq") {
+			containerUnitContext(n, true)
+			marked = true
+		}
+		nv := absolutizeLengths(v, unitsViewport|unitsContainer, ctx)
+		if nv == v {
 			continue
 		}
 		if out == nil {
@@ -223,7 +233,7 @@ func resolveContainerUnits(n *Node, m map[string]string) map[string]string {
 				out[kk] = vv
 			}
 		}
-		out[k] = containerUnitsToPx(n, v)
+		out[k] = nv
 	}
 	if out == nil {
 		return m
@@ -231,37 +241,23 @@ func resolveContainerUnits(n *Node, m map[string]string) map[string]string {
 	return out
 }
 
-func containerUnitsToPx(n *Node, v string) string {
+// containerUnitContext is the conversion data for viewport and container
+// units on n. mark records on the container that its size is read.
+func containerUnitContext(n *Node, mark bool) *unitContext {
 	vp := nodeViewport(n)
-	w, h := vp[0], vp[1]
+	c := &unitContext{vp: vp, cqW: vp[0], cqH: vp[1]}
 	for p := n.Parent; p != nil; p = p.Parent {
 		if p.queryContainer {
-			p.containerUnitsUsed = true
+			if mark {
+				p.containerUnitsUsed = true
+			}
 			if p.containerWidth > 0 {
-				w = p.containerWidth
+				c.cqW = p.containerWidth
 				// Only inline-size containers are tracked: block-axis
 				// units fall back to the viewport.
 			}
 			break
 		}
 	}
-	return reContainerUnit.ReplaceAllStringFunc(v, func(m string) string {
-		sub := reContainerUnit.FindStringSubmatch(m)
-		num, err := strconv.ParseFloat(sub[2], 32)
-		if err != nil {
-			return m
-		}
-		var ref float32
-		switch strings.ToLower(sub[3]) {
-		case "cqw", "cqi":
-			ref = w
-		case "cqh", "cqb":
-			ref = h
-		case "cqmin":
-			ref = min(w, h)
-		case "cqmax":
-			ref = max(w, h)
-		}
-		return sub[1] + strconv.FormatFloat(float64(float32(num)/100*ref), 'f', -1, 32) + "px"
-	})
+	return c
 }

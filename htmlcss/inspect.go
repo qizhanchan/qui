@@ -572,7 +572,7 @@ func (d *DOMNode) styles() *ElementStyles {
 		sheet = el.engine.sheet
 	}
 	if sheet != nil {
-		es.Computed = mergedDecls(el.node, sheet, selectorState{})
+		es.Computed, _ = takeCustomReverts(mergedDecls(el.node, sheet, selectorState{}))
 		es.MatchedRules = matchedRulesFor(el.node, sheet, es.Computed)
 	}
 	es.BoxModel = boxModelFor(d)

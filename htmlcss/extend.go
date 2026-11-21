@@ -480,13 +480,18 @@ func resolveCSSWideKeywords(m map[string]string, parent *ComputedStyle) {
 				continue
 			}
 			if parent != nil {
+				// inherit takes the parent's computed value (css-cascade-5
+				// §7.3.1): its lengths are absolute — the parent's raw
+				// value already has every other relative unit resolved,
+				// em is the parent's font size — so a child never
+				// re-resolves them against its own font.
 				if pv, ok := parent.raw[prop]; ok && cssWideKeyword(pv) == "" {
-					m[prop] = pv
+					m[prop] = absolutizeLengths(pv, unitsEm, &unitContext{em: parent.FontSize})
 					continue
 				}
 				// The parent may have set it through a shorthand.
 				if v, ok := parentLonghand(parent, prop); ok {
-					m[prop] = v
+					m[prop] = absolutizeLengths(v, unitsEm, &unitContext{em: parent.FontSize})
 					continue
 				}
 				// The parent's display came from its tag's defaults, not

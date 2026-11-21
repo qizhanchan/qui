@@ -1240,7 +1240,7 @@ func parseDeclarations(body string) []Declaration {
 func parseDeclarationsIn(body string, vp viewportSize) []Declaration {
 	out := rawDeclarations(body)
 	for i := range out {
-		out[i].Value = finishDeclValue(out[i].Value, vp)
+		out[i].Value = finishDeclValue(out[i].Property, out[i].Value, vp)
 	}
 	return out
 }
@@ -1297,7 +1297,12 @@ func rawDeclarations(body string) []Declaration {
 
 // finishDeclValue applies the parse-time value rewrites the engine still
 // performs on declaration text (viewport units, light-dark()).
-func finishDeclValue(val string, vp viewportSize) string {
+func finishDeclValue(prop, val string, vp viewportSize) string {
+	if strings.HasPrefix(prop, "--") {
+		// A custom property's value is a token sequence: its units resolve
+		// where var() substitutes it (css-variables-1 §2).
+		return val
+	}
 	val = resolveViewportUnits(val, vp)
 	if strings.Contains(val, "light-dark(") || strings.Contains(val, "LIGHT-DARK(") {
 		val = resolveLightDark(val)

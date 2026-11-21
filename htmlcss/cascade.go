@@ -61,6 +61,14 @@ func foldCascade(decls []matchedDecl, rtl bool) map[string]string {
 		k := len(chain) - 1
 		if k < 0 || revertKeyword(decls[chain[k]].decl.Value) == "" {
 			winners = append(winners, winner{at: chain[k], prop: p, val: decls[chain[k]].decl.Value})
+			if k >= 0 && strings.HasPrefix(p, "--") && hasSubstitution(decls[chain[k]].decl.Value) {
+				// Substitution may leave a revert keyword as the whole
+				// value (css-variables-2 §2): keep where each would roll
+				// back to.
+				for _, kw := range []string{"revert", "revert-layer", "revert-rule"} {
+					winners = append(winners, winner{at: chain[k], prop: customRevertKey(kw, p), val: customRevertValue(decls, chain, k, kw)})
+				}
+			}
 			continue
 		}
 		// A revert keyword: roll back along the chain the property shares
@@ -326,4 +334,58 @@ func isLengthToken(t string) bool {
 		return false
 	}
 	return strings.IndexFunc(t, func(r rune) bool { return r >= 'a' && r <= 'z' }) > 0
+}
+
+// customRevertKey names the hidden entry holding where a custom property's
+// value rolls back to when substitution turns it into a revert keyword.
+// interpret takes these entries out (takeCustomReverts) before anything
+// reads the map.
+func customRevertKey(kw, prop string) string {
+	return "\x00" + kw + "\x00" + prop
+}
+
+// revertedAway marks a custom property reverted past every origin: unset,
+// which for a custom property inherits.
+const revertedAway = "\x00unset"
+
+// customRevertValue is the value chain[k]'s revert keyword kw would roll
+// back to.
+func customRevertValue(decls []matchedDecl, chain []int, k int, kw string) string {
+	for {
+		k = revertTarget(decls, chain, k, kw)
+		if k < 0 {
+			return revertedAway
+		}
+		v := decls[chain[k]].decl.Value
+		next := revertKeyword(v)
+		if next == "" {
+			return v
+		}
+		kw = next
+	}
+}
+
+// takeCustomReverts splits the hidden revert entries off a cascaded map:
+// m without them (a copy when there were any) and the entries by key.
+func takeCustomReverts(m map[string]string) (map[string]string, map[string]string) {
+	var reverts map[string]string
+	for k := range m {
+		if strings.HasPrefix(k, "\x00") {
+			if reverts == nil {
+				reverts = map[string]string{}
+			}
+		}
+	}
+	if reverts == nil {
+		return m, nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		if strings.HasPrefix(k, "\x00") {
+			reverts[k] = v
+		} else {
+			out[k] = v
+		}
+	}
+	return out, reverts
 }

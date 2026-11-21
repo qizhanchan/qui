@@ -70,19 +70,12 @@ var domStyleAllowlist = []domStyleAllow{
 	// RFC 0006 P0 baseline: invalid declarations (invalid.html). Until parse-time validation lands (01 step 4), an invalid value still wins the cascade.
 
 	// CSS-wide keywords and all (keywords.html).
-	{"keywords", "pl-inherit", "padding-left", "01:M11", "inherit re-resolves the parent's specified 2em against the child's font size"},
 
 	// Cascade layers (layers.html).
 
 	// Units (units.html).
-	{"units", "rel-lh", "margin-*,padding-*", "01:M18", "lh, rlh, rex and rch are not parsed"},
-	{"units", "rel-ric", "margin-*", "01:M18", "ric and rcap are not parsed"},
-	{"units", "rel-font", "padding-left", "01:M18", "cap is approximated"},
-	{"units", "fs-[ec][xh]", "font-size", "01:M18", "font-size's own ex / ch do not resolve against the parent's font"},
 
 	// Custom properties, var() and env() (vars.html).
-	{"vars", "logical*", "margin-*,padding-top,padding-bottom", "01:M4", "var() in a logical shorthand is split before substitution"},
-	{"vars", "token-px", "margin-left", "01:M15", "var(--n)px concatenates into a length instead of staying two tokens"},
 }
 
 type domStyleGolden struct {

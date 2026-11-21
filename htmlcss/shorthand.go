@@ -447,12 +447,11 @@ func mergeLogicalBox(m map[string]string, d Declaration, rtl bool) {
 		case "block-end":
 			m["bottom"] = d.Value
 		case "inline", "block":
-			values := fieldsTopLevel(d.Value)
-			if len(values) > 0 && len(values) <= 2 {
-				if edge == "block" {
-					start, end = "top", "bottom"
-				}
-				m[start], m[end] = values[0], values[len(values)-1]
+			if edge == "block" {
+				start, end = "top", "bottom"
+			}
+			if a, b, ok := logicalPair(d.Value); ok {
+				m[start], m[end] = a, b
 			}
 		}
 		return
@@ -493,10 +492,9 @@ func mergeLogicalBox(m map[string]string, d Declaration, rtl bool) {
 			}
 			for _, part := range []string{"width", "style", "color"} {
 				if edge == axis+"-"+part {
-					values := fieldsTopLevel(d.Value)
-					if len(values) > 0 && len(values) <= 2 {
-						set("border-"+first+"-"+part, values[0])
-						set("border-"+last+"-"+part, values[len(values)-1])
+					if a, b, ok := logicalPair(d.Value); ok {
+						set("border-"+first+"-"+part, a)
+						set("border-"+last+"-"+part, b)
 					}
 					return
 				}
@@ -522,15 +520,58 @@ func mergeLogicalBox(m map[string]string, d Declaration, rtl bool) {
 		case "block-end":
 			m[box+"-bottom"] = d.Value
 		case "inline", "block":
-			vals := fieldsTopLevel(d.Value)
-			if len(vals) < 1 || len(vals) > 2 {
+			a, b, ok := logicalPair(d.Value)
+			if !ok {
 				continue
 			}
 			if edge == "block" {
 				start, end = "top", "bottom"
 			}
-			m[box+"-"+start] = vals[0]
-			m[box+"-"+end] = vals[len(vals)-1]
+			m[box+"-"+start] = a
+			m[box+"-"+end] = b
 		}
 	}
+}
+
+// logicalPair splits a `<start> <end>?` logical axis shorthand value into
+// its two sides. A value holding var() cannot be split before
+// substitution: each side gets a pending-substitution value naming its
+// position, resolved by resolveMapVars once the whole value is known
+// (css-values-5 §substitution-in-shorthands; Blink's
+// CSSPendingSubstitutionValue).
+func logicalPair(v string) (start, end string, ok bool) {
+	if hasSubstitution(v) {
+		return pendingSide + "0\x00" + v, pendingSide + "1\x00" + v, true
+	}
+	vals := fieldsTopLevel(v)
+	if len(vals) < 1 || len(vals) > 2 {
+		return "", "", false
+	}
+	return vals[0], vals[len(vals)-1], true
+}
+
+// pendingSide prefixes a pending-substitution side value: the side index,
+// a NUL, then the shorthand's whole value.
+const pendingSide = "\x00pair\x00"
+
+// resolvePendingSide substitutes a pending side value and picks its side,
+// or reports false when the substituted value is not one or two values.
+func resolvePendingSide(v string, r *varResolver) (string, bool) {
+	rest := strings.TrimPrefix(v, pendingSide)
+	if len(rest) < 2 || rest[1] != 0 {
+		return "", false
+	}
+	side, whole := rest[0], rest[2:]
+	sub, ok := r.substitute(whole)
+	if !ok {
+		return "", false
+	}
+	vals := fieldsTopLevel(sub)
+	if len(vals) < 1 || len(vals) > 2 {
+		return "", false
+	}
+	if side == '1' {
+		return vals[len(vals)-1], true
+	}
+	return vals[0], true
 }

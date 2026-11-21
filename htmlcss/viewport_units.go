@@ -1,9 +1,6 @@
 package htmlcss
 
 import (
-	"regexp"
-	"strconv"
-	"strings"
 	"sync/atomic"
 )
 
@@ -51,32 +48,7 @@ func nodeViewport(n *Node) viewportSize {
 	return defaultViewport()
 }
 
-var reViewportUnit = regexp.MustCompile(`(?i)(^|[^a-z0-9_-])([+-]?(?:\d+\.?\d*|\.\d+))(s|l|d)?(vw|vh|vmin|vmax|vi|vb)\b`)
-
 // resolveViewportUnits rewrites viewport units in a declaration value to px.
 func resolveViewportUnits(val string, vp viewportSize) string {
-	if !strings.ContainsAny(val, "vV") || !reViewportUnit.MatchString(val) {
-		return val
-	}
-	w, h := vp[0], vp[1]
-	return reViewportUnit.ReplaceAllStringFunc(val, func(m string) string {
-		sub := reViewportUnit.FindStringSubmatch(m)
-		n, err := strconv.ParseFloat(sub[2], 32)
-		if err != nil {
-			return m
-		}
-		var ref float32
-		switch strings.ToLower(sub[4]) {
-		case "vw", "vi":
-			ref = w
-		case "vh", "vb":
-			ref = h
-		case "vmin":
-			ref = min(w, h)
-		case "vmax":
-			ref = max(w, h)
-		}
-		px := float32(n) / 100 * ref
-		return sub[1] + strconv.FormatFloat(float64(px), 'f', -1, 32) + "px"
-	})
+	return absolutizeLengths(val, unitsViewport, &unitContext{vp: vp})
 }

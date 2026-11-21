@@ -65,7 +65,10 @@ type ComputedStyle struct {
 	// RootFontSize is the document root's font size — what rem resolves
 	// against (16px, the initial size, when the root is not <html>).
 	RootFontSize float32
-	LineHeight   float32 // multiplier over font size; -1 = explicit zero, 0 = normal
+	// rootUnits is the root element's font and line-height (rch, rex,
+	// ric, rcap, rlh); nil outside a document root.
+	rootUnits  *rootUnitInfo
+	LineHeight float32 // multiplier over font size; -1 = explicit zero, 0 = normal
 	// LineHeightPx is the computed line height in px when it was declared
 	// with a length or percentage (0 for a unitless number). CSS inherits
 	// such a line-height as that absolute length, not as a factor: a 32px
@@ -1014,7 +1017,8 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	// Resolve CSS custom properties + var() before reading any property:
 	// build this node's inherited custom-prop table, then substitute var()
 	// throughout the normal declarations.
-	customProps, customPropsID := buildCustomPropTable(parent, m)
+	m, customReverts := takeCustomReverts(m)
+	customProps, customPropsID := buildCustomPropTable(parent, m, customReverts)
 	m = resolveMapVars(m, customProps)
 	m = resolveContainerUnits(n, m)
 	inheritRegisteredProps(m, parent)
@@ -1026,10 +1030,16 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	// expanded from the `font` shorthand just above — resolves now (the
 	// root's own uses the initial 16px); everything else once this
 	// element's root font size is known, below.
-	if v, ok := m["font-size"]; ok && strings.Contains(v, "rem") {
-		m["font-size"] = resolveRemUnits(v, rootFS)
+	// The other font- and line-relative units in font-size are the
+	// parent's (css-values-4 §6.1.1); its em is the font-size parser's.
+	parentUnits := parentUnitContext(parent, rootFS)
+	if v, ok := m["font-size"]; ok {
+		m["font-size"] = absolutizeLengths(v, unitsRem|unitsFont|unitsRootFont|unitsLh|unitsRlh, parentUnits)
 	}
 	cs := &ComputedStyle{raw: m, customProps: customProps, customPropsID: customPropsID, Direction: "ltr", web: web}
+	if parent != nil {
+		cs.rootUnits = parent.rootUnits
+	}
 	if parent != nil && parent.Direction != "" {
 		cs.Direction = parent.Direction
 	}
@@ -1224,17 +1234,13 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	if cs.FontSizeKeyword > 0 {
 		cs.FontSize = fontSizeForKeyword(cs.FontSizeKeyword, web && cs.FontMonoOnly)
 	}
-	if parent == nil && n.Tag == "html" {
+	if documentRoot(n, parent) {
 		// The root's own font size (its rem is the initial 16px) is
 		// every rem below it — and in its other properties.
 		rootFS = cs.FontSize
 	}
 	cs.RootFontSize = rootFS
-	for k, v := range m {
-		if k != "font-size" && strings.Contains(v, "rem") && !strings.HasPrefix(k, "--") {
-			m[k] = resolveRemUnits(v, rootFS)
-		}
-	}
+	absolutizeMap(m, unitsRem, &unitContext{rem: rootFS}, "font-size")
 	fs := cs.FontSize
 
 	// --- color ---
@@ -1287,21 +1293,14 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	if v, ok := m["font-family"]; ok {
 		cs.FontFamily = firstFontFamily(v, aliases...)
 	}
-	// ch / ex need the face: resolve them now that it is known
-	// (font_units.go). font-size's own are the parent's — left alone.
-	var unitFont *qui.Font
-	for k, v := range m {
-		if k == "font-size" || strings.HasPrefix(k, "--") || !strings.ContainsAny(v, "cCeEiI") {
-			continue
-		}
-		if !reFontUnit.MatchString(v) {
-			continue
-		}
-		if unitFont == nil {
-			f := qui.Font{Family: cs.FontFamily, Size: max(fs, zeroFontSize), Weight: cs.FontWeight, Italic: cs.Italic}
-			unitFont = &f
-		}
-		m[k] = resolveFontUnits(v, *unitFont)
+	// The font-relative units need the face, the line-relative ones the
+	// computed line-height: line-height's own resolve against this face and
+	// the parent's line-height (css-values-4 §6.1.1), every other
+	// property's once line-height is known, below.
+	ownFont := qui.Font{Family: cs.FontFamily, Size: max(fs, zeroFontSize), Weight: cs.FontWeight, Italic: cs.Italic}
+	ownUnits := &unitContext{rem: rootFS, font: ownFont, lh: parentUnits.lh, lhOf: parentUnits.lhOf, lhFont: parentUnits.lhFont, rootFont: parentUnits.rootFont, rlh: parentUnits.rlh}
+	if v, ok := m["line-height"]; ok {
+		m["line-height"] = absolutizeLengths(v, unitsFont|unitsRootFont|unitsLh|unitsRlh, ownUnits)
 	}
 	cs.LineHeightOwn = lineHeightInherited
 	if cs.LineHeightPx > 0 && fs > 0 {
@@ -1329,6 +1328,16 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 			cs.LineHeightOwn = true
 		}
 	}
+	if documentRoot(n, parent) {
+		// The root's font and line-height are every rch / rlh below it,
+		// and in its own other properties.
+		cs.rootUnits = &rootUnitInfo{font: ownFont, lh: lineHeightPx(cs, ownFont)}
+	}
+	ownUnits.lh, ownUnits.lhOf, ownUnits.lhFont = 0, cs, ownFont
+	if cs.rootUnits != nil {
+		ownUnits.rootFont, ownUnits.rlh = cs.rootUnits.font, cs.rootUnits.lh
+	}
+	absolutizeMap(m, unitsFont|unitsRootFont|unitsLh|unitsRlh, ownUnits, "font-size", "line-height")
 	// match-parent is behind Chrome's experimental CSSTextAlignMatchParent
 	// flag, so Chrome drops the declaration and the value inherits.
 	if v, ok := m["text-align"]; ok && !strings.EqualFold(strings.TrimSpace(v), "match-parent") {
@@ -3118,4 +3127,55 @@ func explicitMax(px float32) float32 {
 		return zeroMax
 	}
 	return px
+}
+
+// rootUnitInfo is the root element's conversion data for the root-relative
+// font and line units.
+type rootUnitInfo struct {
+	font qui.Font
+	lh   float32
+}
+
+// initialRootUnits is what the root units mean without a root: the
+// initial font and line-height.
+var initialRootUnits = func() func() *rootUnitInfo {
+	var once sync.Once
+	var r *rootUnitInfo
+	return func() *rootUnitInfo {
+		once.Do(func() {
+			f := qui.Font{Size: 16}
+			r = &rootUnitInfo{font: f, lh: qui.NaturalLineHeight(f)}
+		})
+		return r
+	}
+}()
+
+// styleFont is the font a computed style selects.
+func styleFont(cs *ComputedStyle) qui.Font {
+	return qui.Font{Family: cs.FontFamily, Size: max(cs.FontSize, zeroFontSize), Weight: cs.FontWeight, Italic: cs.Italic}
+}
+
+// parentUnitContext is the conversion data an element's font-size reads:
+// the parent's font and line-height (the initial ones at the root).
+func parentUnitContext(parent *ComputedStyle, rootFS float32) *unitContext {
+	root := initialRootUnits()
+	if parent == nil {
+		return &unitContext{rem: rootFS, font: root.font, lh: root.lh, rootFont: root.font, rlh: root.lh}
+	}
+	if parent.rootUnits != nil {
+		root = parent.rootUnits
+	}
+	pf := styleFont(parent)
+	return &unitContext{rem: rootFS, font: pf, lhOf: parent, lhFont: pf, rootFont: root.font, rlh: root.lh}
+}
+
+// documentRoot reports whether n is the root element whose font and
+// line-height the root-relative units (rem, rch, rlh, …) read: the
+// document element of a parsed or live document, or a bare <html> styled
+// on its own.
+func documentRoot(n *Node, parent *ComputedStyle) bool {
+	if n.Parent != nil || n.live != nil {
+		return isRootElement(n)
+	}
+	return parent == nil && n.Tag == "html"
 }

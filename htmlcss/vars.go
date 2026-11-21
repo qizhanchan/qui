@@ -1,6 +1,7 @@
 package htmlcss
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/qizhanchan/qui/htmlcss/internal/csssyntax"
@@ -32,7 +33,7 @@ func buildCustomProps(parent *ComputedStyle, m map[string]string) map[string]str
 	return props
 }
 
-func buildCustomPropTable(parent *ComputedStyle, m map[string]string) (map[string]string, *byte) {
+func buildCustomPropTable(parent *ComputedStyle, m map[string]string, reverts ...map[string]string) (map[string]string, *byte) {
 	own := false
 	for k := range m {
 		if strings.HasPrefix(k, "--") {
@@ -51,6 +52,12 @@ func buildCustomPropTable(parent *ComputedStyle, m map[string]string) (map[strin
 		}
 	}
 	r := varResolver{done: props, raw: map[string]string{}}
+	if parent != nil {
+		r.parent = parent.customProps
+	}
+	if len(reverts) > 0 {
+		r.reverts = reverts[0]
+	}
 	for k, v := range m {
 		if strings.HasPrefix(k, "--") {
 			if v == "initial" {
@@ -87,7 +94,17 @@ func resolveMapVars(m, props map[string]string) map[string]string {
 			continue // custom props aren't consumed as normal properties
 		}
 		if hasSubstitution(v) {
-			if sub, ok := r.substitute(v); ok {
+			// A value that does not match the property's grammar once
+			// substituted is invalid at computed-value time: the property
+			// computes as unset — absent here (css-variables-1 §3.1).
+			var sub string
+			var ok bool
+			if strings.HasPrefix(v, pendingSide) {
+				sub, ok = resolvePendingSide(v, &r)
+			} else {
+				sub, ok = r.substitute(v)
+			}
+			if ok && validDeclaration(k, sub) {
 				out[k] = sub
 			}
 		} else {
@@ -106,6 +123,9 @@ type varResolver struct {
 	stack   []string // custom properties being substituted (the guards)
 	cyclic  map[string]bool
 	invalid map[string]bool
+
+	parent  map[string]string // the parent's custom properties (inherit)
+	reverts map[string]string // customRevertKey → rolled-back value
 }
 
 // resolveProp returns the resolved value of custom property name, or
@@ -137,6 +157,9 @@ func (r *varResolver) resolveProp(name string) (string, bool) {
 	}
 	r.stack = append(r.stack, name)
 	v, ok := r.substitute(raw)
+	if ok {
+		v, ok = r.wideKeyword(name, v)
+	}
 	r.stack = r.stack[:len(r.stack)-1]
 	if !ok || r.cyclic[name] {
 		if r.invalid == nil {
@@ -147,6 +170,40 @@ func (r *varResolver) resolveProp(name string) (string, bool) {
 	}
 	r.done[name] = v
 	return v, true
+}
+
+// wideKeyword applies a CSS-wide keyword that is a custom property's whole
+// value after substitution as if it had been specified (css-variables-2
+// §2, Blink StyleCascade::ResolveSubstitutions): initial is the
+// guaranteed-invalid value, inherit and unset the parent's value, and the
+// revert keywords roll the cascade back.
+func (r *varResolver) wideKeyword(name, v string) (string, bool) {
+	for range 8 {
+		kw := cssWideKeyword(v)
+		switch kw {
+		case "":
+			return v, true
+		case "initial":
+			return "", false
+		case "inherit", "unset":
+			pv, ok := r.parent[name]
+			return pv, ok
+		}
+		back, ok := r.reverts[customRevertKey(kw, name)]
+		if !ok || back == revertedAway {
+			pv, ok := r.parent[name]
+			return pv, ok
+		}
+		if hasSubstitution(back) {
+			sub, ok := r.substitute(back)
+			if !ok {
+				return "", false
+			}
+			back = sub
+		}
+		v = back
+	}
+	return "", false
 }
 
 // hasSubstitution reports whether a value holds an arbitrary substitution
@@ -266,10 +323,23 @@ func (r *varResolver) substituteFunction(src string, cv *csssyntax.ComponentValu
 	for i < len(args) && args[i].Type == csssyntax.Whitespace {
 		i++
 	}
-	if i == len(args) || args[i].Type != csssyntax.Ident {
+	if i == len(args) {
 		return "", false
 	}
-	name := args[i].Value
+	var name string
+	switch {
+	case args[i].Type == csssyntax.Ident:
+		name = args[i].Value
+	case args[i].IsFunction("ident"):
+		// css-values-5 §ident(): the name may be built with ident().
+		n, ok := identFunction(&args[i])
+		if !ok {
+			return "", false
+		}
+		name = n
+	default:
+		return "", false
+	}
 	// The fallback is everything after the first top-level comma
 	// (css-variables-1 §3: it may itself hold commas and var()).
 	comma := -1
@@ -365,4 +435,30 @@ func sameCustomProps(inherited, m map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// identFunction evaluates ident( <ident-arg>+ ), <ident-arg> = <string> |
+// <integer> | <ident> (css-values-5): the arguments concatenated into one
+// identifier.
+func identFunction(cv *csssyntax.ComponentValue) (string, bool) {
+	var b strings.Builder
+	n := 0
+	for k := range cv.Children {
+		a := &cv.Children[k]
+		switch a.Type {
+		case csssyntax.Whitespace:
+			continue
+		case csssyntax.String, csssyntax.Ident:
+			b.WriteString(a.Value)
+		case csssyntax.Number:
+			if !a.IsInteger() {
+				return "", false
+			}
+			b.WriteString(strconv.FormatInt(int64(a.Num), 10))
+		default:
+			return "", false
+		}
+		n++
+	}
+	return b.String(), n > 0
 }
