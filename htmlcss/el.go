@@ -579,6 +579,51 @@ func (e *El) keywordWidth(kw string) float32 {
 	return qui.ContentMaxWidth(e)
 }
 
+// resolveChildPctMargins resolves the percentage margins of the element
+// children this box lays out against its content width (borderW is its
+// border-box width): CSS percentages of margins refer to the containing
+// block's inline size (css-box-4 §3.1), which only layout knows.
+func (e *El) resolveChildPctMargins(borderW float32) {
+	if !e.web() || borderW <= 0 {
+		return
+	}
+	cbW := max(borderW-e.Style().ContentInsets().Horizontal(), 0)
+	var visit func(kids []qui.Widget)
+	visit = func(kids []qui.Widget) {
+		for _, k := range kids {
+			ke, ok := k.(*El)
+			if !ok {
+				continue
+			}
+			cs := ke.lastCS
+			if cs == nil || !cs.MarginPct || cs.Position == "absolute" || cs.Position == "fixed" {
+				continue
+			}
+			m := parseBoxRelative(cs.raw, "margin", cs.FontSize, cbW)
+			if cs.MarginLeftAuto {
+				m.Left = 0
+			}
+			if cs.MarginRightAuto {
+				m.Right = 0
+			}
+			if cs.MarginTopAuto {
+				m.Top = 0
+			}
+			if cs.MarginBottomAuto {
+				m.Bottom = 0
+			}
+			if st := ke.Style(); st.Margin != m {
+				st.Margin = m
+			}
+		}
+	}
+	kids := e.ChildList()
+	if e.scrollInner != nil {
+		kids = e.scrollInner.ChildList()
+	}
+	visit(kids)
+}
+
 // FlowJustify is a block-level box's justify-self in a block container
 // (qui.FlowJustifier, css-align-3 §6.1); start / end follow the parent's
 // direction, which also puts a definite-width normal block at the right in
@@ -5316,6 +5361,7 @@ func (e *El) Measure(available qui.Size) qui.Size {
 		return qui.Size{}
 	}
 	e.updateContainerWidth(available.W)
+	e.resolveChildPctMargins(available.W)
 	if e.web() && e.isImg() && e.iconSrc == nil || e.hasNaturalSize() {
 		if sz, ok := e.replacedSize(available); ok {
 			return sz
@@ -6106,6 +6152,7 @@ func (e *El) Layout(rect qui.Rect) {
 		}
 	}
 	e.updateContainerWidth(rect.W, true)
+	e.resolveChildPctMargins(rect.W)
 	if h, ok := e.zeroHeight(); ok {
 		rect.H = h
 	}

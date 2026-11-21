@@ -203,6 +203,10 @@ type ComputedStyle struct {
 	// JustifySelfValue is justify-self with auto resolved to the parent's
 	// justify-items, lowercased ("" or normal for the default).
 	JustifySelfValue string
+	// MarginPct: a margin has a percentage (alone or in calc()); Margin
+	// holds it resolved against 0, and the parent resolves it against
+	// its content width at layout (css-box-4 §3.1).
+	MarginPct bool
 	// MinWidthKeyword / MaxWidthKeyword: the same keywords on min-width /
 	// max-width.
 	MinWidthKeyword string
@@ -1695,6 +1699,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	// --- box spacing ---
 	cs.Padding = parseBox(m, "padding", fs)
 	cs.Margin = parseBox(m, "margin", fs)
+	cs.MarginPct = boxHasPercent(m, "margin")
 	cs.MarginTopAuto, cs.MarginRightAuto, cs.MarginBottomAuto, cs.MarginLeftAuto = marginAutoFlags(m)
 	// Blink's StyleAdjuster: a table never keeps an inherited -webkit-*
 	// alignment — it resets to start (its own margins still follow the
@@ -2486,6 +2491,16 @@ func marginAutoFlags(m map[string]string) (top, right, bottom, left bool) {
 		left = strings.EqualFold(strings.TrimSpace(v), "auto")
 	}
 	return top, right, bottom, left
+}
+
+// boxHasPercent reports a percentage in the prop shorthand or a side.
+func boxHasPercent(m map[string]string, prop string) bool {
+	for _, k := range [...]string{prop, prop + "-top", prop + "-right", prop + "-bottom", prop + "-left"} {
+		if strings.Contains(m[k], "%") {
+			return true
+		}
+	}
+	return false
 }
 
 func parseBox(m map[string]string, prop string, fs float32) qui.Insets {

@@ -24,3 +24,28 @@ body { margin: 0 }
 	}
 	t.Fatal("ul not found")
 }
+
+// Percentage margins (and calc() mixing them) resolve against the
+// containing block's width at layout: the full-bleed idiom
+// `width: 100vw; margin-inline: calc(50% - 50vw)` lines up with the
+// viewport.
+func TestPercentMarginsResolveAtLayout(t *testing.T) {
+	g := wptRender(`<!DOCTYPE html><style>
+body { margin: 0 }
+#w { width: 400px; margin-left: 100px }
+#b { width: 200px; margin-left: calc(50% - 100px); height: 10px }
+#p { margin: 0 10%; height: 10px }
+</style><div id="w"><div id="b"></div><div id="p"></div></div>`, "", false)
+	for _, e := range g.all() {
+		switch e.attrs["id"] {
+		case "b":
+			if x := e.Bounds().X; x != 200 {
+				t.Errorf("#b x = %v, want 200 (100 + 50%% of 400 - 100)", x)
+			}
+		case "p":
+			if r := e.Bounds(); r.X != 140 || r.W != 320 {
+				t.Errorf("#p = %v, want x 140 width 320", r)
+			}
+		}
+	}
+}
