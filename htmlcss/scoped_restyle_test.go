@@ -122,14 +122,26 @@ func TestScopedRestyleIndependentScopes(t *testing.T) {
 	}
 }
 
-// A change on the root element (no parent) restyles from the root itself.
+// A change on the root element (no parent) restyles from the root itself,
+// re-matching only what its class can restyle (the descendant
+// invalidation set of .x names p): the root and the four paragraphs, not
+// the sections.
 func TestScopedRestyleRootScope(t *testing.T) {
-	eng, body, _, _, _, _, _, _ := scopedFixture(t, `.x p { color: #ff0000 }`)
+	eng, body, _, _, p1, _, _, p4 := scopedFixture(t, `.x p { color: #ff0000 }`)
 
 	before := eng.styled
 	body.SetClass("x")
-	if walked := eng.styled - before; walked != 7 {
-		t.Fatalf("root change walked %d elements, want all 7", walked)
+	if walked := eng.styled - before; walked != 5 {
+		t.Fatalf("root change walked %d elements, want 5 (root + 4 p)", walked)
+	}
+	for _, p := range []*El{p1, p4} {
+		if c := p.lastCS.Color; c.R < 0.9 {
+			t.Errorf("p color = %+v, want red after .x on the root", c)
+		}
+	}
+	body.SetClass("")
+	if c := p1.lastCS.Color; c.R > 0.5 {
+		t.Errorf("p color = %+v after removing .x, want not red", c)
 	}
 }
 

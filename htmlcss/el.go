@@ -249,9 +249,12 @@ type El struct {
 	selectItemColors   []qui.Color
 	defaultSelectedIdx int
 	checked            bool
-	checkedDirty       bool // checkedness set by the user or a script: the attribute no longer drives it
-	selectedIdx        int
-	selectedSet        bool
+	// cascadeParent is the parent style the last cascade of this element
+	// inherited from (invalidation sets compare it with the next one).
+	cascadeParent *ComputedStyle
+	checkedDirty  bool // checkedness set by the user or a script: the attribute no longer drives it
+	selectedIdx   int
+	selectedSet   bool
 	// Autocomplete state for `<input list=…>` (see datalist.go).
 	suggestions     []string
 	suggestMatches  []string

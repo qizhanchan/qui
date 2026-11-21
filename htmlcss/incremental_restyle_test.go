@@ -96,11 +96,12 @@ func TestChildrenChangedUnrelatedStructuralRule(t *testing.T) {
 	if walked := eng.styled - before; walked > 3 {
 		t.Fatalf("appending 1 row walked %d elements, want ≤ 3", walked)
 	}
-	// A class change on one row restyles that row only.
+	// A class change on one row restyles that row only: no rule names
+	// .selected, so its span keeps its style (descendant invalidation set).
 	before = eng.styled
 	rows[3].SetClass("row selected")
-	if walked := eng.styled - before; walked != 2 {
-		t.Fatalf("class change walked %d elements, want 2 (the row and its span)", walked)
+	if walked := eng.styled - before; walked != 1 {
+		t.Fatalf("class change walked %d elements, want 1 (the row)", walked)
 	}
 }
 

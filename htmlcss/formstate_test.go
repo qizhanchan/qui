@@ -69,7 +69,7 @@ func TestFormStateDefinitions(t *testing.T) {
 		{":indeterminate", "r2", true},
 		{":checked", "cb", true},
 		{":default", "cb", true},
-		{":checked", "ph", true}, // the first option is selected by default
+		{":checked", "ph", true},  // the first option is selected by default
 		{":invalid", "sel", true}, // the placeholder label option is selected
 		{":checked", "b", true},
 		{":checked", "a", false},
@@ -79,7 +79,7 @@ func TestFormStateDefinitions(t *testing.T) {
 		{":valid", "f2", true},
 		{":disabled", "infs", true},
 		{":enabled", "inlegend", true}, // the first legend escapes the fieldset
-		{":valid", "infs", false},    // disabled controls are not candidates
+		{":valid", "infs", false},      // disabled controls are not candidates
 		{":valid", "fs", true},
 		{":disabled", "ogo", true},
 		{":dir(rtl)", "inrtl", true},

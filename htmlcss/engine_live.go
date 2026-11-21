@@ -127,7 +127,23 @@ type StyleEngine struct {
 	// so these are invalidated from a window focus-change listener instead.
 	focusDeps   map[*El]bool
 	focusHooked bool
-	unhookFocus func() // removes the focus-change listener (Close)
+
+	// Invalidation sets (invalidation_sets.go). changes records why each
+	// element of the pending burst is dirty; flush moves it to
+	// flushChanges and walks with walkPol / walkRoot.
+	invIdx         *invIndex
+	invIdxSheet    *Stylesheet
+	invIdxKey      [3]int
+	changes        map[*El]*elChange
+	flushChanges   map[*El]*elChange
+	flushIdx       *invIndex
+	parentEq       map[[2]*ComputedStyle]bool
+	recording      *El
+	recordingFeats []string
+	walkPol        *invPolicy
+	walkRoot       *El
+	dirtyBelow     map[*El]bool
+	unhookFocus    func() // removes the focus-change listener (Close)
 
 	// unsubscribeLocale drops the engine's language-change hook when the
 	// tree unmounts. A locale switch changes what every data-i18n
@@ -509,6 +525,14 @@ func (e *El) markAttributeDirty(name string, previous ...string) {
 		e.markDirty()
 		return
 	}
+	prev := ""
+	if len(previous) > 0 {
+		prev = previous[0]
+	}
+	if feats, ok := changeFeatures(name, prev, e.attrs[name]); ok && eng.recording == nil {
+		eng.recording, eng.recordingFeats = e, feats
+		defer func() { eng.recording, eng.recordingFeats = nil, nil }()
+	}
 	if formStateAttr(name) {
 		defer e.formStateChanged()
 	}
@@ -672,6 +696,11 @@ func (eng *StyleEngine) markDirtyKind(e *El, k dirtyKind) {
 		return // pre-mount: h.Mount does an explicit Restyle after attach
 	}
 	eng.stats.Invalidations++
+	if eng.recording == e {
+		eng.noteChange(e, eng.recordingFeats)
+	} else {
+		eng.noteUnknownChange(e)
+	}
 	if eng.dirty == nil {
 		eng.dirty = map[*El]dirtyKind{}
 	}
@@ -747,6 +776,8 @@ func (eng *StyleEngine) flush() {
 	}
 	dirty := eng.dirty
 	eng.dirty = nil
+	changes := eng.changes
+	eng.changes = nil
 	defer func() {
 		roots := map[*El]bool{}
 		for e := range dirty {
@@ -852,7 +883,26 @@ func (eng *StyleEngine) flush() {
 	for e := range reflow {
 		eng.mustApply[e] = true
 	}
-	defer func() { eng.scoped, eng.mustApply = false, nil }()
+	// Invalidation sets: the walk below a known change re-matches only
+	// what that change can restyle (invalidation_sets.go).
+	eng.flushIdx = eng.invIndex()
+	if eng.flushIdx != nil && eng.flushIdx.off {
+		eng.flushIdx = nil
+	}
+	eng.flushChanges = make(map[*El]*elChange, len(dirty))
+	eng.dirtyBelow = map[*El]bool{}
+	for e := range dirty {
+		eng.flushChanges[e] = changes[e]
+		for p := e.inheritParent(); p != nil && !eng.dirtyBelow[p]; p = p.inheritParent() {
+			eng.dirtyBelow[p] = true
+		}
+	}
+	eng.parentEq = nil
+	defer func() {
+		eng.scoped, eng.mustApply = false, nil
+		eng.flushChanges, eng.flushIdx, eng.dirtyBelow, eng.parentEq = nil, nil, nil, nil
+		eng.walkPol, eng.walkRoot = nil, nil
+	}()
 	for s := range scopes {
 		var parentCS *ComputedStyle
 		if p := s.inheritParent(); p != nil {
@@ -862,8 +912,10 @@ func (eng *StyleEngine) flush() {
 			eng.restyleAttrScope(s, parentCS)
 			continue
 		}
+		eng.walkPol, eng.walkRoot = nil, s
 		eng.restyleWalk(s, parentCS)
 	}
+	eng.walkPol, eng.walkRoot = nil, nil
 }
 
 // debugStyle (QUI_DEBUG_STYLE=1) logs every style flush: how many
@@ -985,6 +1037,24 @@ var boxSizeProp = map[string]bool{
 // cascade + selector matching + inheritance the one-shot Render path uses
 // — against each element's backing *Node mirror.
 func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
+	// Below a known change (invalidation sets), an element the change
+	// cannot restyle keeps its style when what it inherits stands.
+	pol := eng.walkPol
+	if pol != nil && eng.scoped && e != eng.walkRoot && !eng.mustApply[e] && e.lastCS != nil {
+		if e.isTextSeg() {
+			if parent == e.lastCS {
+				return
+			}
+		} else if !pol.hits(e.node) && eng.parentEquivalent(e.cascadeParent, parent) {
+			eng.stats.Skipped++
+			if len(pol.sets) == 0 && !eng.dirtyBelow[e] {
+				return // nothing below can change
+			}
+			eng.walkKids(e, e.lastCS, pol)
+			return
+		}
+	}
+	e.cascadeParent = parent
 	var cs *ComputedStyle
 	if e.isTextSeg() {
 		cs = parent // text segments match no selectors; pure inheritance
@@ -1016,14 +1086,7 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 		// resolved declaration here. Keep that table for descendants and
 		// future mutations, while preserving this element's measured widgets.
 		e.lastCS = cs
-		for _, kid := range e.renderKids() {
-			if ke, ok := kid.(*El); ok {
-				eng.restyleWalk(ke, cs)
-			}
-		}
-		for k := range e.styleKids {
-			eng.restyleWalk(k, cs)
-		}
+		eng.walkKids(e, cs, eng.childPolicy(e, pol, e == eng.walkRoot))
 		return
 	}
 	if eng.pointerEventsOnly(e, prev, cs) {
@@ -1041,16 +1104,11 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 	if eng.scoped && prev != nil && prev != cs && !reflect.DeepEqual(layoutView(prev), layoutView(cs)) {
 		e.invalidateStyledLayout()
 	}
-	for _, kid := range e.renderKids() {
-		if ke, ok := kid.(*El); ok {
-			eng.restyleWalk(ke, cs)
-		}
-	}
+	kidPol := eng.childPolicy(e, pol, e == eng.walkRoot)
+	eng.walkRender(e, cs, kidPol)
 	e.refreshSVGStyles()
 	// Portal content declared under this element inherits from it.
-	for k := range e.styleKids {
-		eng.restyleWalk(k, cs)
-	}
+	eng.walkStyleKids(e, cs, kidPol)
 	if e.inlineSVG != nil {
 		e.RefreshInlineSVG()
 	}
@@ -1227,9 +1285,12 @@ type RestyleStats struct {
 	Scopes        int
 	FullRestyles  int
 	Restyled      int
-	Cascades      int
-	Applied       int
-	Relayouts     int
+	// Skipped counts elements a scoped walk passed over without
+	// re-matching (invalidation sets).
+	Skipped   int
+	Cascades  int
+	Applied   int
+	Relayouts int
 }
 
 // Sub returns s - o, field by field.
@@ -1377,4 +1438,31 @@ func nodeWeb(n *Node) bool {
 		}
 	}
 	return webCompat
+}
+
+// walkKids restyles e's children (render kids, then portal content) under
+// policy pol; the previous policy is restored afterwards.
+func (eng *StyleEngine) walkKids(e *El, cs *ComputedStyle, pol *invPolicy) {
+	eng.walkRender(e, cs, pol)
+	eng.walkStyleKids(e, cs, pol)
+}
+
+func (eng *StyleEngine) walkRender(e *El, cs *ComputedStyle, pol *invPolicy) {
+	saved := eng.walkPol
+	eng.walkPol = pol
+	for _, kid := range e.renderKids() {
+		if ke, ok := kid.(*El); ok {
+			eng.restyleWalk(ke, cs)
+		}
+	}
+	eng.walkPol = saved
+}
+
+func (eng *StyleEngine) walkStyleKids(e *El, cs *ComputedStyle, pol *invPolicy) {
+	saved := eng.walkPol
+	eng.walkPol = pol
+	for k := range e.styleKids {
+		eng.restyleWalk(k, cs)
+	}
+	eng.walkPol = saved
 }
