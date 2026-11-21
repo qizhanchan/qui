@@ -94,7 +94,7 @@ var blinkExtensions = map[string]string{
 	// Blink's extra absolute-size step.
 	"font-size":      `-webkit-xxx-large`,
 	"mix-blend-mode": `plus-lighter`,
-	"text-align":     `-webkit-center | -webkit-left | -webkit-right`,
+	"text-align":     `-webkit-center | -webkit-left | -webkit-right | -webkit-match-parent`,
 	"unicode-bidi":   `-webkit-isolate | -webkit-isolate-override | -webkit-plaintext`,
 	// Chrome keeps the legacy overflow: overlay (it behaves as auto).
 	"overflow-x":      `overlay`,
@@ -157,7 +157,7 @@ var blinkGrammars = map[string]string{
 	// Values from drafts Chrome does not ship: Chrome's grammar is the
 	// shipped level's (each checked against the oracle).
 	// css-display-3 plus legacy flexbox (-webkit-box) and MathML Core.
-	"display": `[ <display-outside> || <display-inside> ] | <display-listitem> | <display-internal> | <display-box> | <display-legacy> | -webkit-box | -webkit-inline-box | math`,
+	"display": `[ <display-outside> || <display-inside> ] | <display-listitem> | <display-internal> | <display-box> | <display-legacy> | -webkit-box | -webkit-inline-box | -webkit-flex | -webkit-inline-flex | math`,
 	// css-flexbox-1: content | <'width'>, without anchor-size().
 	"flex-basis": `content | auto | <length-percentage [0,∞]> | min-content | max-content | fit-content | stretch | <calc-size()> | -webkit-fill-available | -webkit-fit-content | -webkit-min-content | -webkit-max-content`,
 	// The -webkit- mask boxes take the CSS 2.1-era set plus text.
@@ -218,6 +218,9 @@ var blinkGrammars = map[string]string{
 	"-webkit-ruby-position":              `before | after`,
 	"-webkit-text-combine":               `none | horizontal`,
 	"-webkit-box-decoration-break":       `slice | clone`,
+	"-webkit-box-flex":                   `<number>`,
+	"-webkit-box-flex-group":             `<integer [0,∞]>`,
+	"-webkit-box-ordinal-group":          `<integer [1,∞]>`,
 }
 
 // svgPaint is SVG 2's <paint> as Chrome parses it.
@@ -240,6 +243,11 @@ func init() {
 
 // blinkTypes define or redefine <type>s as Chrome parses them.
 var blinkTypes = map[string]string{
+	// css-fonts-4 §2.1 / Blink ConsumeFamilyName: only the first identifier
+	// of an unquoted family name is checked against the keywords
+	// ("Reith Serif" is a family; "serif" alone is the generic family).
+	"family-name":      `<string> | <custom-ident> <ident>*`,
+	"font-family-name": `<string> | <custom-ident> <ident>*`,
 	// css-lists-3 §4.1: counter() / counters() accept "none" as the style.
 	"counter()":  `counter( <counter-name> , [ <counter-style> | none ]? )`,
 	"counters()": `counters( <counter-name> , <string> , [ <counter-style> | none ]? )`,

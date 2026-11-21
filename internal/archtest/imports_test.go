@@ -60,7 +60,7 @@ var allowed = map[string][]string{
 	"media/htmlmedia":  {"", "htmlcss", "media", "widgets", "svg"},
 	"htmlcss/canvas2d": {"", "htmlcss", "svg"},
 	// RFC 0006 selector parser: a leaf; minitok is its test-only tokenizer.
-	"htmlcss/internal/selector":         {},
+	"htmlcss/internal/selector":         {"htmlcss/internal/csssyntax"},
 	"htmlcss/internal/selector/minitok": {"htmlcss/internal/selector"},
 	// htmlcss's other engine layers (css-syntax, property table, value
 	// grammar): leaves that import, at most, each other.

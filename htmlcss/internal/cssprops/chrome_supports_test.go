@@ -2,6 +2,7 @@ package cssprops
 
 import (
 	"encoding/json"
+	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -138,15 +139,30 @@ func writeCandidates(t *testing.T, out string) {
 			}
 			b, _ := os.ReadFile(p)
 			s := string(b)
-			if !looksLikeCSS(s) {
-				return nil
-			}
-			walkSyntaxDecls(csssyntax.ParseStylesheet(s, nil).Rules, func(d csssyntax.Declaration) {
-				if strings.HasPrefix(d.Name, "--") {
-					return
+			addDecls := func(ds []csssyntax.Declaration) {
+				for _, d := range ds {
+					if !strings.HasPrefix(d.Name, "--") {
+						add(strings.ToLower(d.Name), csssyntax.SerializeComponentValues(d.Value), "corpus")
+					}
 				}
-				add(strings.ToLower(d.Name), csssyntax.SerializeComponentValues(d.Value), "corpus")
-			})
+			}
+			var sheets []string
+			if looksLikeCSS(s) {
+				sheets = append(sheets, s)
+			} else if strings.Contains(strings.ToLower(s[:min(len(s), 400)]), "<html") || strings.HasSuffix(p, ".html") {
+				// A document: its <style> elements and style attributes.
+				for _, m := range styleElement.FindAllStringSubmatch(s, -1) {
+					sheets = append(sheets, m[1])
+				}
+				for _, m := range styleAttr.FindAllStringSubmatch(s, -1) {
+					addDecls(csssyntax.ParseDeclarationList(html.UnescapeString(m[2]+m[3]), nil))
+				}
+			}
+			for _, sh := range sheets {
+				walkSyntaxDecls(csssyntax.ParseStylesheet(sh, nil).Rules, func(d csssyntax.Declaration) {
+					addDecls([]csssyntax.Declaration{d})
+				})
+			}
 			return nil
 		})
 	}
@@ -156,6 +172,11 @@ func writeCandidates(t *testing.T, out string) {
 	}
 	t.Logf("%d candidates", len(cand))
 }
+
+var (
+	styleElement = regexp.MustCompile(`(?is)<style[^>]*>(.*?)</style>`)
+	styleAttr    = regexp.MustCompile(`(?is)\sstyle=("([^"]*)"|'([^']*)')`)
+)
 
 func looksLikeCSS(s string) bool {
 	head := strings.ToLower(s[:min(len(s), 400)])
