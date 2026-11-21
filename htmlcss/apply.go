@@ -670,6 +670,7 @@ func applyCommonStyle(st *qui.Style, cs *ComputedStyle) {
 	st.MinHeightPct = cs.MinHeightPct
 	st.MaxWidthPct = cs.MaxWidthPct
 	st.MaxHeightPct = cs.MaxHeightPct
+	st.MinWidthPctOffset, st.MaxWidthPctOffset = cs.MinWidthPctOffset, cs.MaxWidthPctOffset
 	// Chrome's table algorithm determines a cell's used width; max-width
 	// must not shrink that cell inside the column after tracks are solved.
 	// Doing so also wraps its text at the smaller cap and inflates rows.

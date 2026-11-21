@@ -80,3 +80,25 @@ func TestOutOfFlowInsideInlineMakesNoLine(t *testing.T) {
 		t.Errorf("abspos box = %v, want 60x50 at the right", r)
 	}
 }
+
+// calc() mixing a percentage in max-width keeps its percentage, and an
+// inline image resolves it against its containing block, not the room on
+// its line: `max-width: calc(100% - 8px)` leaves a 250px image alone in a
+// wide block.
+func TestReplacedCalcPercentMaxWidth(t *testing.T) {
+	g := wptRender(`<!DOCTYPE html><style>body { margin: 0 }</style>
+<div><img id=i width=250 height=150 style="width: 250px; height: auto; max-width: calc(100% - 8px)"></div>
+<div style="width: 200px"><img id=j width=250 height=150 style="width: 250px; height: auto; max-width: calc(100% - 8px)"></div>`, "", false)
+	for _, e := range g.all() {
+		switch e.attrs["id"] {
+		case "i":
+			if r := e.Bounds(); r.W != 250 || r.H != 150 {
+				t.Errorf("#i = %vx%v, want 250x150", r.W, r.H)
+			}
+		case "j":
+			if r := e.Bounds(); r.W != 192 {
+				t.Errorf("#j width = %v, want 192 (200 - 8)", r.W)
+			}
+		}
+	}
+}

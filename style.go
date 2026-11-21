@@ -142,6 +142,10 @@ type Style struct {
 	MinHeightPct float32
 	MaxWidthPct  float32
 	MaxHeightPct float32
+	// MinWidthPctOffset / MaxWidthPctOffset add px to a resolved
+	// percentage min / max width: the length part of calc(% ± length).
+	MinWidthPctOffset float32
+	MaxWidthPctOffset float32
 
 	// Layout participation. Mirror FlexItem so a child's flex behavior
 	// can be declared in Style. FlexLayout reads FlexItem() first; when
@@ -396,6 +400,7 @@ func styleLayoutEqual(a, b Style) bool {
 		a.MinWidthPct == b.MinWidthPct && a.MinHeightPct == b.MinHeightPct &&
 		a.AspectRatio == b.AspectRatio && a.AspectBorderBox == b.AspectBorderBox &&
 		a.MaxWidthPct == b.MaxWidthPct && a.MaxHeightPct == b.MaxHeightPct &&
+		a.MinWidthPctOffset == b.MinWidthPctOffset && a.MaxWidthPctOffset == b.MaxWidthPctOffset &&
 		a.Grow == b.Grow && a.Shrink == b.Shrink && a.Basis == b.Basis &&
 		a.BasisPct == b.BasisPct && a.BasisExtra == b.BasisExtra && a.BasisExtraV == b.BasisExtraV &&
 		a.AlignSelf == b.AlignSelf

@@ -47,6 +47,10 @@ type El struct {
 	inPrefKW bool
 	// pctPadding is the padding its parent last resolved from percentages.
 	pctPadding qui.Insets
+	// cbWidth is its containing block's width as its parent last laid it
+	// out (0 before that): what an inline replaced element's percentage
+	// max-width refers to, not the room left on its line.
+	cbWidth float32
 
 	tag   string
 	attrs map[string]string // id, class, style, href, type, placeholder, value…
@@ -596,8 +600,14 @@ func (e *El) resolveChildPctMargins(borderW float32) {
 		for _, k := range kids {
 			ke, ok := k.(*El)
 			if !ok {
+				// An inline run's atoms (inline-blocks, images) are this
+				// box's children in CSS terms.
+				if ib, isRun := k.(*widgets.InlineBox); isRun {
+					visit(ib.ChildList())
+				}
 				continue
 			}
+			ke.cbWidth = cbW
 			cs := ke.lastCS
 			if cs == nil || !cs.MarginPct && !cs.PaddingPct || cs.Position == "absolute" || cs.Position == "fixed" {
 				continue
@@ -5680,6 +5690,15 @@ func (e *El) naturalImageRatio() (float32, bool) {
 	return 0, false
 }
 
+// pctReference is the width a replaced element's percentages refer to:
+// its containing block's, once its parent laid it out, else avail.
+func (e *El) pctReference(avail float32) float32 {
+	if e.cbWidth > 0 {
+		return e.cbWidth
+	}
+	return avail
+}
+
 // replacedSize is CSS replaced-element sizing for an <img> (CSS 2.1
 // § 10.3.2 / 10.6.2): a specified width or height scales the other by the
 // picture's intrinsic ratio, and min / max-width clamps keep that ratio
@@ -5757,8 +5776,8 @@ func (e *El) replacedSize(avail qui.Size) (qui.Size, bool) {
 	maxW := float32(0)
 	if cs.MaxWidth > 0 {
 		maxW = box(cs.MaxWidth)
-	} else if cs.MaxWidthPct > 0 && avail.W > 0 {
-		maxW = box(cs.MaxWidthPct * avail.W)
+	} else if ref := e.pctReference(avail.W); cs.MaxWidthPct > 0 && ref > 0 && ref < 1e6 {
+		maxW = max(box(cs.MaxWidthPct*ref+cs.MaxWidthPctOffset), 0.001)
 	}
 	if maxW > 0 && w > maxW {
 		w = maxW

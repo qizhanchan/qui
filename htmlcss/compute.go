@@ -304,6 +304,7 @@ type ComputedStyle struct {
 	ZIndexItem                           bool
 	AspectRatio                          float32 // CSS aspect-ratio (width / height), 0 = auto
 	WidthPctOffset, HeightPctOffset      float32 // px added to WidthPct / HeightPct (calc(% ± px))
+	MinWidthPctOffset, MaxWidthPctOffset float32 // the same for MinWidthPct / MaxWidthPct
 	FlexBasisPct, FlexBasisPctOffset     float32 // a percentage flex-basis (and its calc() px)   // z-index is an integer, not auto
 	InlineStatic                         bool    // an inline-level box blockified by absolute/fixed (its static position is on the line)
 	Top, Right, Bottom, Left             float32
@@ -1781,6 +1782,8 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 			cs.MinWidthKeyword = kw
 		} else if pct, ok := parsePercentFraction(v); ok {
 			cs.MinWidthPct = pct
+		} else if px, frac, hasPct, ok := parseLengthPct(v, fs); ok && hasPct && frac > 0 {
+			cs.MinWidthPct, cs.MinWidthPctOffset = frac, px // calc(100% - 2rem)
 		} else if px, ok := parseLength(v, fs, 0); ok {
 			cs.MinWidth = px
 		}
@@ -1797,6 +1800,8 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 			cs.MaxWidthKeyword = kw
 		} else if pct, ok := parsePercentFraction(v); ok {
 			cs.MaxWidthPct = pct
+		} else if px, frac, hasPct, ok := parseLengthPct(v, fs); ok && hasPct && frac > 0 {
+			cs.MaxWidthPct, cs.MaxWidthPctOffset = frac, px
 		} else if px, ok := parseLength(v, fs, 0); ok {
 			cs.MaxWidth = explicitMax(px)
 		}

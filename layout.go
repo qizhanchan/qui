@@ -255,7 +255,7 @@ func resolvedMinSize(w Widget, cb Size) Size {
 	min := widgetMinSize(w)
 	if s := w.Style(); s != nil {
 		if min.W == 0 && s.MinWidthPct > 0 && cb.W > 0 && widthPctDefinite(w) {
-			min.W = s.pctWidth(s.MinWidthPct, cb.W)
+			min.W = max(s.pctWidth(s.MinWidthPct, cb.W)+s.MinWidthPctOffset, 0)
 		}
 		if min.H == 0 && s.MinHeightPct > 0 && cb.H > 0 {
 			min.H = s.pctHeight(s.MinHeightPct, cb.H)
@@ -268,7 +268,10 @@ func resolvedMaxSize(w Widget, cb Size) Size {
 	max := widgetMaxSize(w)
 	if s := w.Style(); s != nil {
 		if max.W == 0 && s.MaxWidthPct > 0 && cb.W > 0 && widthPctDefinite(w) {
-			max.W = s.pctWidth(s.MaxWidthPct, cb.W)
+			max.W = s.pctWidth(s.MaxWidthPct, cb.W) + s.MaxWidthPctOffset
+			if max.W < 0.001 {
+				max.W = 0.001 // a resolved 0 is still a maximum, not "none"
+			}
 		}
 		if max.H == 0 && s.MaxHeightPct > 0 && cb.H > 0 {
 			max.H = s.pctHeight(s.MaxHeightPct, cb.H)
