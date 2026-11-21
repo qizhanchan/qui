@@ -1,6 +1,7 @@
 package htmlcss
 
 import (
+	"github.com/qizhanchan/qui/htmlcss/internal/csssyntax"
 	"slices"
 	"strconv"
 	"strings"
@@ -1252,16 +1253,10 @@ func parseDeclarationsIn(body string, vp viewportSize) []Declaration {
 // of css-cascade-5 §… / RFC 0006 §4 rule 2). An earlier valid declaration
 // of the same property then still applies.
 func parsePropertyDeclarationsIn(body string, vp viewportSize) []Declaration {
-	raw := rawDeclarations(body)
-	out := raw[:0]
-	for _, d := range raw {
-		if !validDeclaration(d.Property, d.Value) {
-			continue
-		}
-		d.Value = finishDeclValue(d.Value, vp)
-		out = append(out, d)
-	}
-	return out
+	p := csssyntax.NewParser(body, nil)
+	ds := p.ParseDeclarationList()
+	c := &cssParseCtx{src: p.Source(), viewportW: vp[0], viewportH: vp[1]}
+	return c.propertyDecls(ds)
 }
 
 // rawDeclarations splits a declaration block into declarations, values
