@@ -40,6 +40,10 @@ const (
 	// InlineTop / InlineBottom align the box to the line box top / bottom.
 	InlineTop
 	InlineBottom
+	// InlineBaselineMiddle puts the box's vertical middle exactly on the
+	// baseline (vertical-align: -webkit-baseline-middle, what HTML's
+	// <img align=middle> maps to).
+	InlineBaselineMiddle
 )
 
 // InlineItem is one participant in an inline formatting context: either a run
@@ -1333,6 +1337,8 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 func (t inlineTok) aboveBelow(scale, spacing, mid float32, leadBelow, roundNormal bool) (above, below float32) {
 	if t.box {
 		switch t.valign {
+		case InlineBaselineMiddle:
+			return t.size.H / 2, t.size.H / 2
 		case InlineMiddle:
 			// Box center sits `mid` above the baseline.
 			above = t.size.H/2 + mid
@@ -1469,6 +1475,8 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 			case InlineMiddle:
 				// Center the box on the reference ink midline (baseline - mid).
 				by = baseline - mid - t.size.H/2
+			case InlineBaselineMiddle:
+				by = baseline - t.size.H/2
 			case InlineTop:
 				by = baseline - asc
 			case InlineBottom:

@@ -172,6 +172,7 @@ func (s *mqStream) atIdent(name string) bool {
 	t := s.peek()
 	return t != nil && t.Type == csssyntax.Ident && strings.EqualFold(t.Value, name)
 }
+
 // peekParen reports a token that can start a condition: ( … ), or a
 // function (<general-enclosed>, style()) — but not a math function, which
 // is a range feature's operand.

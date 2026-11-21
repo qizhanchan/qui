@@ -54,6 +54,62 @@ func presentationalHints(n *Node) []Declaration {
 			add("background-color", strings.TrimSpace(v))
 		}
 	}
+	// Embedded content and images (HTML § 15.4.3): align floats or
+	// vertically aligns, hspace / vspace are margins, border a solid
+	// border of that width.
+	imageButton := n.Tag == "input" && strings.EqualFold(strings.TrimSpace(n.Attrs["type"]), "image")
+	switch {
+	case n.Tag == "embed", n.Tag == "iframe", n.Tag == "img", n.Tag == "object", imageButton:
+		if v, ok := n.Attrs["align"]; ok {
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "left":
+				add("float", "left")
+			case "right":
+				add("float", "right")
+			case "top":
+				add("vertical-align", "top")
+			case "baseline":
+				add("vertical-align", "baseline")
+			case "texttop":
+				add("vertical-align", "text-top")
+			case "absmiddle", "abscenter":
+				add("vertical-align", "middle")
+			case "bottom":
+				add("vertical-align", "bottom")
+			case "center", "middle":
+				add("vertical-align", "-webkit-baseline-middle")
+			}
+		}
+		if n.Tag != "iframe" {
+			if v, ok := n.Attrs["hspace"]; ok {
+				if l := htmlLength(v, true); l != "" {
+					add("margin-left", l)
+					add("margin-right", l)
+				}
+			}
+			if v, ok := n.Attrs["vspace"]; ok {
+				if l := htmlLength(v, true); l != "" {
+					add("margin-top", l)
+					add("margin-bottom", l)
+				}
+			}
+		}
+		if n.Tag == "img" || n.Tag == "object" || imageButton {
+			if v, ok := n.Attrs["border"]; ok {
+				if px, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && px > 0 {
+					add("border-width", strconv.Itoa(px)+"px")
+					add("border-style", "solid")
+				}
+			}
+		}
+		if n.Tag == "iframe" {
+			if v, ok := n.Attrs["frameborder"]; ok {
+				if px, err := strconv.Atoi(strings.TrimSpace(v)); err != nil || px == 0 {
+					add("border-width", "0")
+				}
+			}
+		}
+	}
 	switch n.Tag {
 	case "td", "th", "tr", "tbody", "thead", "tfoot":
 		if v, ok := n.Attrs["align"]; ok {

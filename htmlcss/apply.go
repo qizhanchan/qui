@@ -101,6 +101,8 @@ func inlineVAlignOf(cs *ComputedStyle) qui.InlineVAlign {
 	switch strings.ToLower(strings.TrimSpace(cs.raw["vertical-align"])) {
 	case "middle":
 		return qui.InlineMiddle
+	case "-webkit-baseline-middle":
+		return qui.InlineBaselineMiddle
 	case "top", "text-top":
 		return qui.InlineTop
 	case "bottom", "text-bottom":

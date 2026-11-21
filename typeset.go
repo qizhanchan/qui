@@ -166,6 +166,8 @@ const (
 	// InlineMiddle centers the box vertically on the baseline (CSS
 	// vertical-align: middle, approximated as baseline-centered).
 	InlineMiddle = typeset.InlineMiddle
+	// InlineBaselineMiddle centers the box exactly on the baseline.
+	InlineBaselineMiddle = typeset.InlineBaselineMiddle
 
 	// InlineTop / InlineBottom align the box to the line box top / bottom.
 	InlineTop = typeset.InlineTop

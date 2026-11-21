@@ -140,7 +140,7 @@ var blinkGrammars = map[string]string{
 	// Pointer Events 3 §9.1.
 	"touch-action": `auto | none | [ [ pan-x | pan-left | pan-right ] || [ pan-y | pan-up | pan-down ] || pinch-zoom ] | manipulation`,
 	// Chrome's vertical-align is CSS 2's, not the css-inline shorthand.
-	"vertical-align":           `baseline | sub | super | text-top | text-bottom | middle | top | bottom | <length-percentage>`,
+	"vertical-align":           `baseline | sub | super | text-top | text-bottom | middle | top | bottom | -webkit-baseline-middle | <length-percentage>`,
 	"overflow":                 `[ visible | hidden | clip | scroll | auto | overlay ]{1,2}`,
 	"outline-style":            `auto | none | inset | groove | outset | ridge | dotted | dashed | solid | double`,
 	"text-decoration-skip-ink": `auto | none | all`,
