@@ -57,6 +57,10 @@ type fItem struct {
 	crossPos   float32 // border-box cross offset within the line
 	stretched  bool
 	alignValue string
+	// baseline is the item's first (or, for last-baseline alignment, last)
+	// baseline offset from its border-box top; valid when baselineSet.
+	baseline    float32
+	baselineSet bool
 }
 
 type fLine struct {
@@ -568,15 +572,38 @@ func (f cssFlex) layout(children []qui.Widget, mainSize, crossSize float32, main
 			it.cross = f.crossForMain(it, it.target, crossSize, crossDef)
 		}
 	}
+	// §9.4 step 8: baseline-aligned items of a row share their line's
+	// baselines; their extents above / below them size the line.
+	if !f.column() {
+		for _, ln := range lines {
+			for _, it := range ln.items {
+				if f.baselineAligned(it) {
+					f.itemBaseline(it, it.target)
+				}
+			}
+		}
+	}
 	single := !wrap
 	for _, ln := range lines {
 		if single && crossDef {
 			ln.cross = crossSize
 			continue
 		}
+		var firstA, firstD, lastA, lastD float32
 		for _, it := range ln.items {
 			ln.cross = max(ln.cross, it.cross+it.m[2]+it.m[3])
+			if !it.baselineSet {
+				continue
+			}
+			above := it.m[2] + it.baseline
+			below := it.cross + it.m[3] - it.baseline
+			if f.lastBaseline(it) {
+				lastA, lastD = max(lastA, above), max(lastD, below)
+			} else {
+				firstA, firstD = max(firstA, above), max(firstD, below)
+			}
 		}
+		ln.cross = max(ln.cross, firstA+firstD, lastA+lastD)
 	}
 	if single && !crossDef {
 		// A single line clamps to the container's min / max cross size.
@@ -864,7 +891,28 @@ func (f cssFlex) alignMain(ln *fLine, mainSize, gap float32) {
 // alignCross is §9.6 for one line: auto margins, then align-self.
 func (f cssFlex) alignCross(ln *fLine) {
 	wrapRev := f.wrapMode() == "wrap-reverse"
+	// The shared baselines: the largest margin-box ascent among first-
+	// baseline items, and the largest descent below the last baseline
+	// among last-baseline items.
+	var firstA, lastD float32
 	for _, it := range ln.items {
+		if it.baselineSet && !it.autoM[2] && !it.autoM[3] {
+			if f.lastBaseline(it) {
+				lastD = max(lastD, it.cross+it.m[3]-it.baseline)
+			} else {
+				firstA = max(firstA, it.m[2]+it.baseline)
+			}
+		}
+	}
+	for _, it := range ln.items {
+		if it.baselineSet && !it.autoM[2] && !it.autoM[3] {
+			if f.lastBaseline(it) {
+				it.crossPos = ln.cross - lastD - it.baseline
+			} else {
+				it.crossPos = firstA - it.baseline
+			}
+			continue
+		}
 		free := ln.cross - it.cross - it.m[2] - it.m[3]
 		var off float32
 		switch {
@@ -881,12 +929,118 @@ func (f cssFlex) alignCross(ln *fLine) {
 	}
 }
 
+// baselineAligned reports align-self: [first | last] baseline on an item
+// that participates in baseline alignment (a row's item whose cross-axis
+// margins are not auto).
+func (f cssFlex) baselineAligned(it *fItem) bool {
+	switch f.alignSelf(it) {
+	case "baseline", "first baseline", "last baseline":
+		return !it.autoM[2] && !it.autoM[3]
+	}
+	return false
+}
+
+func (f cssFlex) lastBaseline(it *fItem) bool { return f.alignSelf(it) == "last baseline" }
+
+// itemBaseline lays the item out at its used size and reads its first (or
+// last) baseline; an item without one gets a baseline synthesized from its
+// border box's line-under edge (css-align-3 §9.1).
+func (f cssFlex) itemBaseline(it *fItem, main float32) {
+	r := qui.Rect{W: main, H: it.cross}
+	it.w.Layout(r)
+	var b float32
+	var ok bool
+	if f.lastBaseline(it) {
+		b, ok = laidOutLastBaseline(it.w, 0)
+	} else {
+		b, ok = laidOutFirstBaseline(it.w, 0)
+	}
+	if !ok {
+		b = it.cross
+	} else {
+		b -= it.w.Bounds().Y
+		if e, isEl := it.w.(*El); isEl && e.lastCS != nil && (e.lastCS.OverflowClip || e.overflowScroll) {
+			b = min(max(b, 0), it.cross) // a scroll container's baseline stays within its border box
+		}
+	}
+	it.baseline, it.baselineSet = b, true
+}
+
+// baselineItems picks the items the container's first and last baselines
+// come from (css-flexbox-1 §8.5): in the line nearest the block-start
+// (block-end) edge, an item that takes part in first (last) baseline
+// alignment, else the item nearest the inline-start (inline-end) edge.
+// "First" and "last" follow the writing mode, not flex order.
+func (f cssFlex) baselineItems(lines []*fLine, wrapRev, rtl bool) [2]qui.Widget {
+	var out [2]qui.Widget
+	if len(lines) == 0 {
+		return out
+	}
+	// Visual positions within a line: main offset, flipped for reverse
+	// directions so "start" means physical start.
+	startOf := func(it *fItem) float32 {
+		if f.reverse() {
+			return -it.mainPos
+		}
+		return it.mainPos
+	}
+	pick := func(ln *fLine, last bool) qui.Widget {
+		for _, it := range ln.items {
+			if it.baselineSet && f.lastBaseline(it) == last {
+				return it.w
+			}
+		}
+		var best *fItem
+		for _, it := range ln.items {
+			if best == nil || (startOf(it) < startOf(best)) != last && startOf(it) != startOf(best) {
+				best = it
+			}
+		}
+		if best == nil {
+			return nil
+		}
+		return best.w
+	}
+	if f.column() {
+		// Lines are columns; the baseline item is the block-start-most
+		// (block-end-most) item of the inline-start-most (-end-most) column.
+		first, lastLn := lines[0], lines[len(lines)-1]
+		if wrapRev != rtl {
+			first, lastLn = lastLn, first
+		}
+		top := func(ln *fLine, last bool) qui.Widget {
+			var best *fItem
+			for _, it := range ln.items {
+				if best == nil || (startOf(it) < startOf(best)) != last && startOf(it) != startOf(best) {
+					best = it
+				}
+			}
+			if best == nil {
+				return nil
+			}
+			return best.w
+		}
+		out[0], out[1] = top(first, false), top(lastLn, true)
+		return out
+	}
+	first, lastLn := lines[0], lines[len(lines)-1]
+	if wrapRev {
+		first, lastLn = lastLn, first
+	}
+	if rtl {
+		startOf0 := startOf
+		startOf = func(it *fItem) float32 { return -startOf0(it) }
+	}
+	out[0], out[1] = pick(first, false), pick(lastLn, true)
+	return out
+}
+
 // crossAlignOffset is an item's cross-axis offset for an align-self value
 // in a line with free space (css-align-3 §6.1 with the flexbox mappings):
 // stretch / normal fall back to flex-start; flex-start / flex-end follow
 // the cross direction (flipped by wrap-reverse); start / end, self-start /
-// self-end and the baselines (approximated: first → start, last → end)
-// follow the writing mode.
+// self-end follow the writing mode; baselines that cannot be shared (a
+// column's items) fall back to start / end.
 func crossAlignOffset(a string, free float32, wrapRev bool) float32 {
 	a = strings.TrimPrefix(strings.TrimPrefix(a, "unsafe "), "safe ")
 	switch a {
@@ -919,6 +1073,7 @@ func (f cssFlex) Apply(children []qui.Widget, bounds qui.Rect) {
 	}
 	lines, _, containerCross := f.layout(children, mainSize, crossSize, true, true, rtl)
 	wrapRev := f.wrapMode() == "wrap-reverse"
+	f.el.baseItems = f.baselineItems(lines, wrapRev, rtl)
 	for _, ln := range lines {
 		for _, it := range ln.items {
 			main := it.mainPos

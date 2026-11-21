@@ -433,6 +433,10 @@ type El struct {
 	lastCS *ComputedStyle
 	// gridGeom: a grid container's last laid-out lines (gridng.go).
 	gridGeom *gridGeom
+	// baseItems: the items a flex or grid container's first / last
+	// baselines come from after its last layout (css-flexbox-1 §8.5,
+	// css-grid-2 §11.8; flexng.go, gridng.go).
+	baseItems [2]qui.Widget
 }
 
 // stateTrigger is one element whose interactive state drives another

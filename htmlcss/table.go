@@ -246,8 +246,11 @@ func laidOutFirstBaseline(w qui.Widget, depth int) (float32, bool) {
 			}
 			return v.Bounds().Y + v.Bounds().H, true
 		}
-		if cs.OverflowClip || v.overflowScroll || v.backing != nil {
+		if v.backing != nil { // a block-level scroll container still has its content baselines
 			return 0, false
+		}
+		if b, ok, done := containerItemBaseline(v, depth, false); done {
+			return b, ok
 		}
 		for _, k := range v.ChildList() {
 			if ke, ok := k.(*El); ok && (ke.displayNone || ke.lastCS == nil || ke.lastCS.Position == "absolute" ||
@@ -260,6 +263,71 @@ func laidOutFirstBaseline(w qui.Widget, depth int) (float32, bool) {
 		}
 	}
 	return 0, false
+}
+
+// laidOutLastBaseline is the baseline of w's last in-flow line box after
+// layout (css-align-3 §9.1 last baseline set), like laidOutFirstBaseline.
+func laidOutLastBaseline(w qui.Widget, depth int) (float32, bool) {
+	switch v := w.(type) {
+	case *widgets.InlineBox:
+		if lines := v.LaidOut().Lines; len(lines) > 0 {
+			return v.Bounds().Y + lines[len(lines)-1].Baseline, true
+		}
+	case *El:
+		cs := v.lastCS
+		if cs == nil || v.displayNone || depth > 32 {
+			return 0, false
+		}
+		if v.textLabel != nil && v.flowKids == nil && v.text != "" {
+			return laidOutFirstBaseline(w, depth)
+		}
+		if depth > 0 && v.Box.Display == qui.FlowInline {
+			return laidOutFirstBaseline(w, depth)
+		}
+		if v.backing != nil { // a block-level scroll container still has its content baselines
+			return 0, false
+		}
+		if b, ok, done := containerItemBaseline(v, depth, true); done {
+			return b, ok
+		}
+		kids := v.ChildList()
+		for i := len(kids) - 1; i >= 0; i-- {
+			k := kids[i]
+			if ke, ok := k.(*El); ok && (ke.displayNone || ke.lastCS == nil || ke.lastCS.Position == "absolute" ||
+				ke.lastCS.Position == "fixed" || ke.Style().Float != qui.FloatNone) {
+				continue
+			}
+			if b, ok := laidOutLastBaseline(k, depth+1); ok {
+				return b, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// containerItemBaseline is a laid-out flex or grid container's first or
+// last baseline from the item its engine picked (css-flexbox-1 §8.5,
+// css-grid-2 §11.8); an item without one synthesizes it from its border
+// box's bottom edge. done is false when no engine recorded an item.
+func containerItemBaseline(v *El, depth int, last bool) (b float32, ok, done bool) {
+	i := 0
+	if last {
+		i = 1
+	}
+	item := v.baseItems[i]
+	if item == nil || item.Parent() != qui.Widget(v) {
+		return 0, false, false
+	}
+	if last {
+		b, ok = laidOutLastBaseline(item, depth+1)
+	} else {
+		b, ok = laidOutFirstBaseline(item, depth+1)
+	}
+	if !ok {
+		r := item.Bounds()
+		b, ok = r.Y+r.H, true
+	}
+	return b, ok, true
 }
 
 // alignCellBaselines moves each baseline-aligned single-row cell's content

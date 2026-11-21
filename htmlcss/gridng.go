@@ -1714,6 +1714,12 @@ func (g cssGrid) Apply(children []qui.Widget, bounds qui.Rect) {
 	colPos := trackPositions(gr.colSize, gr.colCollapse, cgap, bounds.X+cx)
 	rowPos := trackPositions(gr.rowSize, gr.rowCollapse, rgap, bounds.Y+ry)
 	g.el.gridGeom = &gridGeom{gr: gr, colPos: colPos, rowPos: rowPos, colGap: cgap, rowGap: rgap, content: bounds, rtl: rtl}
+	type placed struct {
+		it   *gItem
+		r    qui.Rect
+		area qui.Rect
+	}
+	var all []placed
 	for _, it := range gr.items {
 		if it.col+it.colSpan > len(colPos)-1 || it.row+it.rowSpan > len(rowPos)-1 {
 			continue
@@ -1721,14 +1727,158 @@ func (g cssGrid) Apply(children []qui.Widget, bounds qui.Rect) {
 		ax, ay := colPos[it.col], rowPos[it.row]
 		aw := colPos[it.col+it.colSpan] - ax - gapAfter(it.col+it.colSpan, len(gr.colSize), cgap, gr.colCollapse)
 		ah := rowPos[it.row+it.rowSpan] - ay - gapAfter(it.row+it.rowSpan, len(gr.rowSize), rgap, gr.rowCollapse)
-		r := g.itemRect(it, qui.Rect{X: ax, Y: ay, W: max(aw, 0), H: max(ah, 0)}, rtl)
+		area := qui.Rect{X: ax, Y: ay, W: max(aw, 0), H: max(ah, 0)}
+		r := g.itemRect(it, area, rtl)
 		if rtl {
 			// Columns run right to left (css-grid-2 §5.1: the inline axis
 			// follows direction): lay out logically, then mirror.
 			r.X = bounds.X + bounds.W - (r.X - bounds.X) - r.W
 		}
-		it.w.Layout(r)
+		all = append(all, placed{it, r, area})
 	}
+	// Baseline self-alignment (css-align-3 §9.3): the items of a row that
+	// align to their first baseline share it — a baseline-sharing group per
+	// start row; last-baseline items share one per end row.
+	type group struct{ asc, desc float32 }
+	firstG, lastG := map[int]*group{}, map[int]*group{}
+	base := make([]float32, len(all))
+	for i, p := range all {
+		a := g.selfAlign(p.it, false)
+		if a != "baseline" && a != "first baseline" && a != "last baseline" {
+			continue
+		}
+		st := p.it.w.Style()
+		if st.MarginTopAuto || st.MarginBottomAuto {
+			continue
+		}
+		last := a == "last baseline"
+		b := gridItemBaseline(p.it.w, p.r, last)
+		base[i] = b
+		m := st.Margin
+		if last {
+			gp := lastG[p.it.row+p.it.rowSpan]
+			if gp == nil {
+				gp = &group{}
+				lastG[p.it.row+p.it.rowSpan] = gp
+			}
+			gp.desc = max(gp.desc, p.r.H-b+m.Bottom)
+		} else {
+			gp := firstG[p.it.row]
+			if gp == nil {
+				gp = &group{}
+				firstG[p.it.row] = gp
+			}
+			gp.asc = max(gp.asc, m.Top+b)
+		}
+	}
+	for i := range all {
+		p := &all[i]
+		a := g.selfAlign(p.it, false)
+		if gp := firstG[p.it.row]; gp != nil && (a == "baseline" || a == "first baseline") && !p.it.w.Style().MarginTopAuto && !p.it.w.Style().MarginBottomAuto {
+			p.r.Y = p.area.Y + gp.asc - base[i]
+		} else if gp := lastG[p.it.row+p.it.rowSpan]; gp != nil && a == "last baseline" && !p.it.w.Style().MarginTopAuto && !p.it.w.Style().MarginBottomAuto {
+			p.r.Y = p.area.Y + p.area.H - gp.desc - base[i]
+		}
+	}
+	for _, p := range all {
+		p.it.w.Layout(p.r)
+	}
+	g.el.baseItems = g.baselineItems(gr)
+}
+
+// gridItemBaseline lays an item out at r and reads its first (last)
+// baseline from its border-box top, synthesizing the bottom edge.
+func gridItemBaseline(w qui.Widget, r qui.Rect, last bool) float32 {
+	w.Layout(r)
+	var b float32
+	var ok bool
+	if last {
+		b, ok = laidOutLastBaseline(w, 0)
+	} else {
+		b, ok = laidOutFirstBaseline(w, 0)
+	}
+	if !ok {
+		return r.H
+	}
+	b -= w.Bounds().Y
+	if e, isEl := w.(*El); isEl && e.lastCS != nil && (e.lastCS.OverflowClip || e.overflowScroll) {
+		b = min(max(b, 0), r.H)
+	}
+	return b
+}
+
+// baselineItems picks the items the grid container's first and last
+// baselines come from (css-grid-2 §11.8): in the first (last) row that
+// holds an item, one taking part in that row's baseline-sharing group,
+// else the first (last) such item in grid order.
+func (g cssGrid) baselineItems(gr *gGrid) [2]qui.Widget {
+	var out [2]qui.Widget
+	minRow, maxRow := -1, -1
+	for _, it := range gr.items {
+		if minRow < 0 || it.row < minRow {
+			minRow = it.row
+		}
+		if end := it.row + it.rowSpan; end > maxRow {
+			maxRow = end
+		}
+	}
+	if minRow < 0 {
+		return out
+	}
+	order := func(a, b *gItem) bool { // grid order: row-major
+		if a.row != b.row {
+			return a.row < b.row
+		}
+		return a.col < b.col
+	}
+	// Prefer an item of the matching baseline-sharing group, then one of
+	// the other group in that row (Chrome takes the row's major baseline),
+	// then grid order.
+	var firstAny, firstBase, firstOther, lastAny, lastBase, lastOther *gItem
+	for _, it := range gr.items {
+		a := g.selfAlign(it, false)
+		isFirst := a == "baseline" || a == "first baseline"
+		isLast := a == "last baseline"
+		if it.row == minRow {
+			if isFirst && (firstBase == nil || order(it, firstBase)) {
+				firstBase = it
+			}
+			if isLast && (firstOther == nil || order(it, firstOther)) {
+				firstOther = it
+			}
+			if firstAny == nil || order(it, firstAny) {
+				firstAny = it
+			}
+		}
+		if it.row+it.rowSpan == maxRow {
+			if isLast && (lastBase == nil || order(lastBase, it)) {
+				lastBase = it
+			}
+			if isFirst && (lastOther == nil || order(lastOther, it)) {
+				lastOther = it
+			}
+			if lastAny == nil || order(lastAny, it) {
+				lastAny = it
+			}
+		}
+	}
+	for _, c := range []*gItem{firstOther, firstBase} {
+		if c != nil {
+			firstAny = c
+		}
+	}
+	for _, c := range []*gItem{lastOther, lastBase} {
+		if c != nil {
+			lastAny = c
+		}
+	}
+	if firstAny != nil {
+		out[0] = firstAny.w
+	}
+	if lastAny != nil {
+		out[1] = lastAny.w
+	}
+	return out
 }
 
 // gapAfter is the gap included before line i in a positions array (none
