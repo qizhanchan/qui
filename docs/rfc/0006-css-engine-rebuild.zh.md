@@ -548,3 +548,23 @@ q-browser WPT：cascade 82 → 165/865，cssom 1837 → 2721/3923，cssom-view 5
 P5 余下：第 4 项（交互状态按真实状态匹配）、第 6 项（shadow tree context）。P4.0 的三层结构本身未做。
 
 P7 未做：margin/inset 等其余长度的插值、drop-shadow 插值；text-decoration-skip-ink（M45）、text-decoration-line 严格校验（L14）；background-attachment fixed/local（M42）、image-set（M06）、border-image（M55）、虚线圆角边框（L17）、混合模式（M52）；按类型注册的插值（长度、滤镜）、过渡改为比较计算值与 reversing、@starting-style；字体：注册表按宽度匹配、font-synthesis、font-optical-sizing: none、src 回退、font-display 时间线、FontFaceSet 状态；背景层与边框 painter；文本装饰向量；绘制分组；UA 样式表 CSS 化。
+
+### 2026-11-22 第九轮：P7 解析验收与余下绘制项（主 session）
+
+| 步骤 | 提交 | 结果 |
+|---|---|---|
+| background / border-image / border-radius 简写（P7 验收） | 06336e4，q-browser 8628c71 | `background` 按层展开为 longhand（位置拆成 -x / -y，颜色只在最后一层，size 必须跟在 position 后），读回时省略初始值、单值 size 补 `auto`、`text` / `border-area` 只设 clip 且 origin 默认 border-box；border-image 展开为五个 longhand，读回为 `none` 或完整形式；border-radius 两半各自按四边折叠，竖向与横向相同时省略 `/`；background-position 简写由 -x / -y 两轴拼接，getComputedStyle 按轴的计算值逐层拼接。longhand 回读改为窄简写优先（后到的宽简写会删掉窄简写），其余简写走通用展开 |
+| 计算值规范形式 | 06336e4 | 非负属性（边框宽度、border-image-width/outset、background-size、圆角、padding 等）的 calc 结果在 0 处钳制；渐变里角度转 deg、径向尺寸钳制、单长度时省略 circle；box-shadow / text-shadow 补出颜色（currentcolor）和 0px 的模糊与扩展；line-height 支持数学函数，font-size 负值钳制为 0，0px 字号下显式 0 行高保留；指定值 calc 的平坦求和（含数字乘除）合并同单位并按 数字、百分比、单位名 排序 |
+| font 简写与字体 longhand（P7 验收） | 06336e4，q-browser 8628c71 | 新的 `font` 展开与序列化：style‖variant‖weight‖width 四个前缀槽，`normal` 可填任一剩余槽（语法匹配器的有序 `||` 不回溯，单独校验）；reset-only longhand 非初始时简写读为 ""；计算值用解析后的 px 字号和行高。font-variant 进入通用展开 / 序列化。font-family 通用族小写、可作标识符序列的名字去引号；font-feature-settings 省略 1 / on、off 写 0，计算值按标签排序去重；font-language-override 去尾空格；font-synthesis 与 font-variant-east-asian 关键字定序；font-style `oblique 0deg` 为 normal、计算值角度钳制到 ±90deg；font-stretch 计算值为百分比；palette-mix() 规范化（默认 oklab 省略、shorter hue 省略、xyz 写作 xyz-d65、百分比后置并补齐 100%、两边 50% 时省略） |
+| @font-face 描述符、@font-palette-values | 06336e4，q-browser 8628c71 | @font-face 的 src 逐项校验（url + format(一个字符串或已知关键字) + tech(已知关键字列表)，或 local(<family-name>)），只保留有效项，全无效则丢弃；ascent/descent/line-gap-override 与 size-adjust 只收非负百分比。CSSFontPaletteValuesRule：name / fontFamily / basePalette / overrideColors 取各描述符最后一个有效声明，cssText 只含保留项 |
+| CSSOM | q-browser 8628c71 | element.style 可迭代，length / item() / 数字索引按 longhand 列出；别名（-webkit-border-radius）的展开与读回走标准名；无法用 longhand 表达的简写读为 ""（含 var() 的除外）；getComputedStyle 的 font-family 也按规范形式输出 |
+| 插值：drop-shadow、margin、inset | 06336e4 | filter 插值支持 drop-shadow()（偏移、模糊逐项插值，颜色按预乘插值，none 的恒等值为透明零阴影）；margin-* 与 top/right/bottom/left 在两端都是 px 时插值，inset 通过带动画值的样式副本重新定位 |
+| image-set()（M06） | 06336e4 | 背景层的 image-set() / -webkit-image-set() 选候选：过滤不支持的 type()，取不低于 devicePixelRatio 的最低分辨率，没有则取最高，同 Chrome 的 CSSImageSetValue |
+| 圆角虚线 / 点线边框（L17） | 06336e4 | 统一宽度和颜色的 dashed / dotted 边框在有圆角时沿中线（外圆角矩形内缩半个边宽）展平，按周长取整个周期并均分，虚线逐段描边、点线画圆点，同 Blink 的做法；此前直接丢掉圆角 |
+| 混合模式（M52） | 06336e4 | gfx 补齐 CSS 的可分离与不可分离混合模式（compositing-1 §5.3），图层合成按 Co = Cs·(1−Ab) + Cb·(1−As) + As·Ab·B 计算；mix-blend-mode 让盒的效果组以该模式合成（并建立层叠上下文）；background-blend-mode 让每层与下方的层和背景色混合 |
+
+验收：css-backgrounds/parsing 683 → 911/933（74/74 文件），css-fonts/parsing 780 → 1596/1773（87/87 文件）。顺带：cssom 2905 → 2950，css-values 3005 → 3070，css-color/parsing 5570 → 5619。语料库 MEAN 83.5 / 94.2 不变。
+
+font-width、font-synthesis-position、`oblique-only` 在 Chrome 稳定版未开启，按对齐 Chrome 的原则不做，对应用例保持失败。
+
+P7 余下：text-decoration-skip-ink（M45，需要把字形墨迹区间传到装饰绘制）、border-image 绘制（M55）、background-attachment fixed / local（M42，需要滚动时重绘固定背景）、字体按宽度匹配与合成；font-size-adjust 的 from-font（需要字体度量）。
