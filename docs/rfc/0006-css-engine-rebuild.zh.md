@@ -405,3 +405,21 @@ D2 并入 P4 第 7 项，不再依赖 GridLayout。
 - `:focus-visible` 和 H11 需要 P5。
 - q-browser 的 `closest()` 尚未改用 `MatchesInScope`。
 
+
+### 2026-11-21 第二轮：P2 接线（主 session）
+
+| 步骤 | 提交 | 结果 |
+|---|---|---|
+| 校验器对齐 Chrome | b178199、f424c1f | 新增 Blink 层：属性必须是 Chrome 已发布的；Blink 按关键字快速路径解析的属性，直接用它的关键字表作语法；SVG、`-webkit-` 旧写法，以及已发布级别的语法覆盖（display、尺寸、对齐、`color-mix()`、`<image>` 等）。Chrome 对照基线 `testdata/chrome_supports.json` 共 30,600 对，取自 WPT、json5 关键字、语料的样式表/`<style>`/style 属性，一致率：语料 22424/22424，WPT 7474/7494，关键字 680/682；剩余项逐条注明原因 |
+| 解析期丢弃无效声明 | 119b1a1 | 关闭 01:H7。`invalid` fixture 除一条原生边框颜色外与 Chrome 一致（另记为 qui:native-border，随 P3 的按文档 webCompat 解决），27 条允许项删除。冷解析 GitHub 820KB 样式表 15.4 → 16.6ms |
+| `@supports` / `CSS.supports` | 0f8ac23（+ q-browser 0dbacdd） | 基于 csssyntax 的三值求值器，与样式表共用同一校验器；`selector()` 改走新选择器解析器。WPT supports 76 → 1093/1696，L3/L4/L5 全过。`setProperty` 按 cssom-1 校验 |
+| 样式表解析前端换成 csssyntax | 1f8b496 | 手写字符串扫描器整体删除。嵌套声明按源码顺序成为独立规则（01:M14）。37 站语料无下降，stripe pos 79.7 → 81.6% |
+| 选择器走新解析器 | 2b445d8（+ q-browser 761a17c） | 一项无效则整条规则作废（02:H04）。嵌套 `&` 按 `:is(父)` 解析（01:M13）。WPT css-nesting 23 → 30/126 |
+
+本轮被重新录制的 WPT 基线（cssom、css-variables）中“下降”的子测试，都已核实：要么 Chrome 同样拒绝（`var({--x})`、`var(var(--x))`、`alignment-baseline: text-top`），要么以前只是因为 `CSS.supports` 恒为 false 而被测试自身跳过（font-variant 简写序列化、分离元素的 getComputedStyle），真正的缺口属于 P6。
+
+P2 剩余：
+- 简写在解析期原子展开，删除驱逐表（01 第 4 步、05:S2）；
+- 内联 style 属性改走 csssyntax 的声明列表解析；
+- quirks 模式下的无单位长度（quirky length）；
+- 对齐值模型的类型化（04 第 1 步的数据模型部分，留给 P3）。
