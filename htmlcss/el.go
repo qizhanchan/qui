@@ -2853,8 +2853,12 @@ func (e *El) viewportPropagated(cs *ComputedStyle) *ComputedStyle {
 		return cs
 	}
 	if e.tag == "body" {
-		if p := e.elParent; p != nil && p.lastCS != nil && p.lastCS.OverflowScroll {
-			return cs // html took the viewport's overflow; body keeps its own
+		// css-overflow-3 §overflow-propagation: body's overflow goes to the
+		// viewport only when the root's is visible. A root with any other
+		// value (scroll, auto, hidden or clip) took the viewport's, and
+		// body keeps its own.
+		if p := e.elParent; p != nil && p.lastCS != nil && (p.lastCS.OverflowScroll || p.lastCS.OverflowClip) {
+			return cs
 		}
 	}
 	c := *cs
@@ -3613,6 +3617,9 @@ func textMatters(s string, cs *ComputedStyle) bool {
 	if cs != nil && cs.PreserveWS {
 		return s != ""
 	}
+	if cs != nil && cs.PreserveNL && strings.Contains(s, "\n") {
+		return true // a preserved newline is a forced break
+	}
 	return collapseText(s) != ""
 }
 
@@ -3697,10 +3704,7 @@ func (e *El) buildPseudoLeaf(cs *ComputedStyle) []qui.Widget {
 		if webCompat && (e.pbCS != nil || e.paCS != nil) {
 			// With generated siblings, leading/trailing DOM whitespace is
 			// between inline components rather than at the paragraph edge.
-			text = e.TextContent()
-			if !cs.PreserveWS {
-				text = collapseInline(text)
-			}
+			text = collapseInlineFor(e.TextContent(), cs)
 		}
 		text = transformText(text, cs.TextTransform)
 		if pcs, _, _ := pseudoStyleContent(e.node, e.engine.sheet, "first-letter", cs); pcs != nil {
@@ -4263,10 +4267,7 @@ func (e *El) appendInlineChild(ib *widgets.InlineBox, ke *El, kcs, parent *Compu
 		if kcs == nil {
 			kcs = parent
 		}
-		t := ke.text
-		if kcs == nil || !kcs.PreserveWS {
-			t = collapseInline(t)
-		}
+		t := collapseInlineFor(ke.text, kcs)
 		if t != "" {
 			n0 := ib.PartCount()
 			ib.AddLinkText(transformText(t, kcs.TextTransform), fontFrom(kcs), kcs.Color, kcs.decoration(), kcs.decorationPaint(), href, linkSource(link))
@@ -4305,10 +4306,7 @@ func (e *El) appendInlineChild(ib *widgets.InlineBox, ke *El, kcs, parent *Compu
 	e.appendInlinePseudo(ib, ke, kcs, "before", href, link)
 	text := ke.text
 	if webCompat {
-		text = ke.TextContent()
-		if !kcs.PreserveWS {
-			text = collapseInline(text)
-		}
+		text = collapseInlineFor(ke.TextContent(), kcs)
 	}
 	if text != "" {
 		n0 := ib.PartCount()

@@ -144,12 +144,14 @@ func runDOMLayoutFixture(t *testing.T, dir, name string, used []bool) {
 		t.Fatalf("golden viewport %v, test viewport %v — regenerate with REFRESH_REF=1", golden.Viewport, domLayoutViewport)
 	}
 
-	// web-* fixtures are pages as a browser lays them out (SetWebCompat).
-	if strings.HasPrefix(name, "web-") {
+	// web-* fixtures (and p1-web-*) are pages as a browser lays them out
+	// (SetWebCompat).
+	web := strings.HasPrefix(name, "web-") || strings.HasPrefix(name, "p1-web-")
+	if web {
 		SetWebCompat(true)
 		defer SetWebCompat(false)
 	}
-	got := domLayoutBoxes(string(html), strings.HasPrefix(name, "web-"))
+	got := domLayoutBoxes(string(html), web)
 
 	ids := make([]string, 0, len(golden.Boxes))
 	for id := range golden.Boxes {

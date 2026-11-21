@@ -1,0 +1,13 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: GoRegular; src: url("../../../widgets/scripts/web/go-regular.ttf"); }
+/* css-overflow-3 §overflow-propagation (03 row 30): body's overflow goes
+   to the viewport only when the root's is visible. Here the root is
+   hidden, so it takes the viewport's and body keeps its own: body is a
+   scroll container (a BFC) that contains its float and does not collapse
+   its child's margin through its top. */
+html { overflow: hidden; }
+body { overflow: auto; margin: 0; font: 16px/20px GoRegular; }
+#f { float: left; width: 50px; height: 80px; background: #ccc; }
+#c { margin-top: 20px; height: 10px; width: 30px; background: #888; }
+</style></head><body id="body"><div id="c"></div><div id="f"></div></body></html>

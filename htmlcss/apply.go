@@ -1038,6 +1038,44 @@ func collapseFor(s string, cs *ComputedStyle) string {
 	}
 }
 
+// collapseInlineFor applies an inline text piece's white-space rule:
+// pre / pre-wrap keep it verbatim, pre-line keeps its newlines (segment
+// breaks) and collapses the spaces around them, and everything else
+// collapses (css-text-3 §white-space-phase-1).
+func collapseInlineFor(s string, cs *ComputedStyle) string {
+	switch {
+	case cs != nil && cs.PreserveWS:
+		return s
+	case cs != nil && cs.PreserveNL:
+		return collapsePreLine(s)
+	}
+	return collapseInline(s)
+}
+
+// collapsePreLine is white-space: pre-line for an inline piece: every
+// newline stays a forced break, the spaces and tabs next to it are
+// removed, other space runs collapse to one space, and a space at the
+// piece's start or end is kept (as collapseInline keeps it) as the gap to
+// the neighbouring piece.
+func collapsePreLine(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	lines := strings.Split(s, "\n")
+	for i, ln := range lines {
+		c := collapseInline(ln)
+		if ln == "" {
+			c = ""
+		}
+		if i > 0 {
+			c = strings.TrimLeft(c, " ")
+		}
+		if i < len(lines)-1 {
+			c = strings.TrimRight(c, " ")
+		}
+		lines[i] = c
+	}
+	return strings.Join(lines, "\n")
+}
+
 // collapseInline collapses whitespace runs to a single space but keeps a
 // leading/trailing space when present — this preserves the word gaps
 // between adjacent inline pieces ("text <a>link</a> more") that a full
