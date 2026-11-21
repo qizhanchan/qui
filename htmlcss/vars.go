@@ -1,6 +1,10 @@
 package htmlcss
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/qizhanchan/qui/htmlcss/internal/csssyntax"
+)
 
 // CSS custom properties (--x) + var() resolution. Custom properties
 // cascade like any declaration and INHERIT down the tree; var(--x,
@@ -148,7 +152,15 @@ func (r *varResolver) resolveProp(name string) (string, bool) {
 // hasSubstitution reports whether a value holds an arbitrary substitution
 // function qui resolves at computed-value time: var() or env().
 func hasSubstitution(v string) bool {
-	return strings.Contains(v, "var(") || strings.Contains(v, "env(")
+	if strings.Contains(v, "var(") || strings.Contains(v, "env(") {
+		return true
+	}
+	// Function names are ASCII case-insensitive (VAR(--x)).
+	if strings.ContainsAny(v, "VvEe") && strings.ContainsRune(v, '(') {
+		l := strings.ToLower(v)
+		return strings.Contains(l, "var(") || strings.Contains(l, "env(")
+	}
+	return false
 }
 
 // isIdentByte reports whether c can continue a CSS identifier (css-syntax-3
@@ -175,63 +187,149 @@ var uaEnvironment = map[string]string{
 // substitute replaces every var(--name[, fallback]) and env(name[,
 // fallback]) in value. It fails when a reference is unresolvable with no
 // (valid) fallback, or the result grows past maxVarExpansion.
+//
+// Substitution works on css-syntax-3 component values (css-variables-1
+// §3, css-values-5 §3): only var() / env() function tokens (ASCII
+// case-insensitive) are replaced — not "var(" inside a string or a url —
+// and a substituted value never merges with the token next to it
+// (`var(--n)px` stays a number then an ident: a space keeps them apart in
+// the text the value code reads).
 func (r *varResolver) substitute(value string) (string, bool) {
 	if !hasSubstitution(value) {
 		return value, true
 	}
+	p := csssyntax.NewParser(value, nil)
+	vs := p.ParseComponentValues()
 	var b strings.Builder
-	for i := 0; i < len(value); {
-		isVar := strings.HasPrefix(value[i:], "var(")
-		isEnv := !isVar && strings.HasPrefix(value[i:], "env(") && (i == 0 || !isIdentByte(value[i-1]))
-		if !isVar && !isEnv {
-			b.WriteByte(value[i])
-			i++
+	if !r.substituteList(p.Source(), vs, 0, len(p.Source()), &b) {
+		return "", false
+	}
+	return strings.TrimSpace(b.String()), true
+}
+
+// substituteList writes src[from:to], whose component values are vs,
+// with their substitution functions replaced.
+func (r *varResolver) substituteList(src string, vs []csssyntax.ComponentValue, from, to int, b *strings.Builder) bool {
+	at := from
+	for k := range vs {
+		cv := &vs[k]
+		if !containsSubstitution(cv) {
 			continue
 		}
-		j := i + 4
-		pd := 1
-		for j < len(value) {
-			switch value[j] {
-			case '(':
-				pd++
-			case ')':
-				pd--
+		start, end := int(cv.Start), int(cv.End)
+		b.WriteString(src[at:start])
+		if cv.IsFunction("var") || cv.IsFunction("env") {
+			repl, ok := r.substituteFunction(src, cv)
+			if !ok {
+				return false
 			}
-			if pd == 0 {
-				break
+			repl = strings.TrimSpace(repl)
+			if repl != "" && b.Len() > 0 && mergesAcross(b.String()[b.Len()-1], repl[0]) {
+				b.WriteByte(' ')
 			}
-			j++
-		}
-		inner := value[i+4 : j]
-		name, fallback := splitVarArgs(inner) // between '(' and ')'
-		var repl string
-		var ok bool
-		if isEnv {
-			// css-env-1 §3: a UA-defined name (no index arguments) takes
-			// its value; anything else falls back, or is invalid.
-			repl, ok = uaEnvironment[strings.TrimSpace(name)]
+			b.WriteString(repl)
+			if repl != "" && end < len(src) && end < to && mergesAcross(repl[len(repl)-1], src[end]) {
+				b.WriteByte(' ')
+			}
 		} else {
-			repl, ok = r.resolveProp(strings.TrimSpace(name))
-		}
-		if !ok {
-			if fallback == "" && len(splitTopLevel(inner, ',')) < 2 {
-				return "", false
+			// A function or block holding a substitution: keep its
+			// opening and closing text, substitute inside.
+			inStart, inEnd := end-1, end-1
+			if len(cv.Children) > 0 {
+				inStart = int(cv.Children[0].Start)
+				inEnd = int(cv.Children[len(cv.Children)-1].End)
+			} else if open := strings.IndexByte(src[start:end], '('); open >= 0 {
+				inStart = start + open + 1
 			}
-			if repl, ok = r.substitute(fallback); !ok {
-				return "", false
+			if cv.Flags&csssyntax.FlagUnclosed != 0 {
+				inEnd = end
 			}
+			b.WriteString(src[start:inStart])
+			if !r.substituteList(src, cv.Children, inStart, inEnd, b) {
+				return false
+			}
+			b.WriteString(src[inEnd:end])
 		}
-		b.WriteString(strings.TrimSpace(repl))
 		if b.Len() > maxVarExpansion {
-			return "", false
+			return false
 		}
-		if j < len(value) {
-			i = j + 1 // skip past ')'
-		} else {
-			i = j
+		at = end
+	}
+	b.WriteString(src[at:to])
+	return true
+}
+
+// substituteFunction resolves one var() / env() function.
+func (r *varResolver) substituteFunction(src string, cv *csssyntax.ComponentValue) (string, bool) {
+	args := cv.Children
+	i := 0
+	for i < len(args) && args[i].Type == csssyntax.Whitespace {
+		i++
+	}
+	if i == len(args) || args[i].Type != csssyntax.Ident {
+		return "", false
+	}
+	name := args[i].Value
+	// The fallback is everything after the first top-level comma
+	// (css-variables-1 §3: it may itself hold commas and var()).
+	comma := -1
+	for k := i + 1; k < len(args); k++ {
+		if args[k].Type == csssyntax.Comma {
+			comma = k
+			break
+		}
+		if args[k].Type != csssyntax.Whitespace && cv.IsFunction("var") {
+			return "", false // var( --name junk ): invalid
 		}
 	}
-	return b.String(), true
+	var repl string
+	var ok bool
+	if cv.IsFunction("env") {
+		// css-env-1 §3: a UA-defined name (no index arguments) takes its
+		// value; anything else falls back, or is invalid.
+		repl, ok = uaEnvironment[name]
+	} else {
+		repl, ok = r.resolveProp(name)
+	}
+	if ok {
+		return repl, true
+	}
+	if comma < 0 {
+		return "", false
+	}
+	fbStart := int(args[comma].End)
+	fbEnd := int(cv.End) - 1
+	if cv.Flags&csssyntax.FlagUnclosed != 0 {
+		fbEnd = int(cv.End)
+	}
+	if fbEnd < fbStart {
+		fbEnd = fbStart
+	}
+	fb := src[fbStart:fbEnd]
+	if !hasSubstitution(fb) {
+		return fb, true
+	}
+	return r.substitute(fb)
+}
+
+// containsSubstitution reports whether cv is, or holds, a var() / env().
+func containsSubstitution(cv *csssyntax.ComponentValue) bool {
+	if cv.IsFunction("var") || cv.IsFunction("env") {
+		return true
+	}
+	for k := range cv.Children {
+		if containsSubstitution(&cv.Children[k]) {
+			return true
+		}
+	}
+	return false
+}
+
+// mergesAcross reports whether two characters written next to each other
+// could join into one token (identifier / number characters, %, #, .).
+func mergesAcross(a, c byte) bool {
+	cont := func(x byte) bool { return isIdentByte(x) || x == '%' || x == '.' }
+	return cont(a) && (cont(c) || c == '(')
 }
 
 // splitVarArgs splits `--name, fallback...` at the first top-level comma.

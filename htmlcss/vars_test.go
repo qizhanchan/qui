@@ -71,3 +71,30 @@ func TestRootPseudoMatchesHTML(t *testing.T) {
 		t.Error(":root must not match a non-root element")
 	}
 }
+
+// var() substitution works on tokens (css-variables-1 §3): only real
+// var() functions are replaced, names are ASCII case-insensitive, and a
+// substituted value never glues onto the next token.
+func TestVarSubstituteTokens(t *testing.T) {
+	r := &varResolver{done: map[string]string{"--n": "10", "--c": "red", "--s": `"x"`}}
+	for _, c := range []struct{ in, want string }{
+		{`"var(--c)" var(--c)`, `"var(--c)" red`},
+		{`VAR(--c)`, `red`},
+		{`Var(--missing, blue)`, `blue`},
+		{`var(--n)px`, `10 px`},
+		{`calc(var(--n) * 2px)`, `calc(10 * 2px)`},
+		{`url(var(--c)) var(--c)`, `url(var(--c)) red`},
+		{`var(--missing, var(--c), x)`, `red, x`},
+		{`a var(--s) b`, `a "x" b`},
+	} {
+		got, ok := r.substitute(c.in)
+		if !ok || got != c.want {
+			t.Errorf("substitute(%q) = %q, %v; want %q", c.in, got, ok, c.want)
+		}
+	}
+	for _, bad := range []string{`var(--missing)`, `var(--c junk)`, `var(c)`} {
+		if got, ok := r.substitute(bad); ok {
+			t.Errorf("substitute(%q) = %q, want failure", bad, got)
+		}
+	}
+}
