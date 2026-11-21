@@ -115,3 +115,23 @@ func TestRootPercentHeightIsViewport(t *testing.T) {
 		t.Errorf("body height = %v, want %v", g.body.Bounds().H, wptViewport.H)
 	}
 }
+
+// A table caption is a block container: its text flows as an inline run
+// and wraps around a float (a floated ::before icon) instead of being a
+// single label beside it.
+func TestTableCaptionTextFlowsAroundFloat(t *testing.T) {
+	g := wptRender(`<!DOCTYPE html><style>body { margin: 0 }
+figure { display: table; margin: 0; width: 100px }
+figcaption { display: table-caption; font: 10px/10px monospace }
+figcaption::before { content: ""; float: right; width: 40px; height: 5px }
+</style><figure><figcaption id=c>aaaa bbbb cccc</figcaption></figure>`, "", false)
+	for _, e := range g.all() {
+		if e.attrs["id"] == "c" {
+			if h := e.Bounds().H; h < 20 {
+				t.Errorf("caption height = %v, want its text wrapped beside the float", h)
+			}
+			return
+		}
+	}
+	t.Fatal("caption not found")
+}

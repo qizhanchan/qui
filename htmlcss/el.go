@@ -3575,7 +3575,8 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		textOnly := false
 		if e.web() && !e.pseudoKids && e.flowKids == nil && e.text != "" && len(e.renderKids()) == 0 &&
 			e.iconSrc == nil && !e.isImg() && !e.isControl() && e.backing == nil &&
-			!strings.HasPrefix(cs.Display, "table") && !(cs.Ellipsis && cs.NoWrap) {
+			(!strings.HasPrefix(cs.Display, "table") || cs.Display == "table-caption") && !(cs.Ellipsis && cs.NoWrap) {
+			// A table caption is a block container too (css-tables-3 §2.1).
 			e.flowKids = e.buildPseudoLeaf(cs)
 			textOnly = true
 		}
