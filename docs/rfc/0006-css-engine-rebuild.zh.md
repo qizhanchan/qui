@@ -496,7 +496,10 @@ P5 余下：has-complexity.html（25,000 个节点）仍超时。实测每次 ap
 | 步骤 | 提交 | 结果 |
 |---|---|---|
 | resolved-value 层（06-4，P6 第 3 项） | qui 9af1154，q-browser 946baa5 | `El.ComputedValue(cs, prop)`：元数据表里任意属性的计算值，按 Chrome 序列化。取层叠值（直接或经简写），否则继承属性取父元素的计算值，否则初始值；长度（绝对单位和 em/rem）转 px，数学函数求值（含 `calc(N% ± Mpx)`），颜色、绘制、阴影、图像值里的 sRGB 颜色序列化为 rgb()/rgba()，空白规范化；按属性：font-weight 关键字与 bolder/lighter、边框/轮廓宽度（style 为 none 时 0px）、background-position-x/y 关键字转百分比、word-spacing normal 为 0px；简写由 longhand 合成（四边简写取最短形式）。q-browser 的 getComputedStyle 以它为通用路径 |
+| 读取屏障与几何（06-3、06-2，P6 第 2 项和第 1 项的一部分） | qui 5543e1b，q-browser 6301762 | getComputedStyle 和几何读取先收集本脚本插入或修改的样式表并立即应用（此前要等 microtask 和投递的 job），并先布局，让 size 容器查询读到当前尺寸；已定位元素的 inset resolved value（百分比按包含块解析，absolute/fixed 的 auto 取 used offset，relative 的 auto 取对边取反或 0px，sticky 保持 auto）；clientWidth/Height 是 padding box（表格取包装盒），clientTop/Left 是边框宽度；scrollWidth/Height 从 padding box 起点量后代边框盒的可滚动溢出（不进入嵌套裁剪；根元素至少是视口，body 不裁剪它）；零尺寸但已布局的盒报告其位置。容器查询中出现 unknown 时整条为 false（与 Chrome 一致） |
 
-q-browser WPT：cssom 1837 → 2107/3923，css-values 2094 → 2895/6390，css-variables 321 → 359/553，css-fonts/parsing 691 → 758/1773。
+q-browser WPT：cascade 82 → 165/865，cssom 1837 → 2721/3923，cssom-view 591 → 708/2186，container-queries 416 → 557/1249，properties-values-api 349 → 413/1085，css-values 2094 → 2963/6390，css-variables 321 → 386/553，css-fonts/parsing 691 → 758/1773。
+
+读取屏障让一批此前因样式未生效而“碰巧通过”的用例真实失败：vertical 书写模式的容器查询（writing-mode 未实现）、容器查询触发的 transition（P7）、quirks 模式下 body 的滚动（未检测 quirks 模式）、构造样式表的 baseURL、省略 initial-value 的后到 @property。
 
 已知：never-match-container 的 svg 用例此前靠原样返回 `red` 碰巧通过，实际上 svg 元素上的 size 容器查询错误地匹配了；variable-presentation-attribute 的 stroke、color-interpolation-filters 在 Chrome 中同样失败。
