@@ -415,6 +415,8 @@ var inheritedBuiltins = map[string]bool{
 	"cursor": true, "list-style-type": true, "accent-color": true,
 	"direction": true, "user-select": true,
 	"font-variant-ligatures": true, "font-feature-settings": true,
+	"font-variant-caps": true, "font-variant-numeric": true, "font-variant-east-asian": true,
+	"font-variant-position": true, "font-kerning": true, "font-variation-settings": true, "font-stretch": true,
 }
 
 // initialValue is a property's initial value as declaration text: the
@@ -440,6 +442,8 @@ var builtinInitial = map[string]string{
 	"list-style-type": "disc", "display": "inline",
 	"background": "transparent", "background-color": "transparent",
 	"font-variant-ligatures": "normal", "font-feature-settings": "normal",
+	"font-variant-caps": "normal", "font-variant-numeric": "normal", "font-variant-east-asian": "normal",
+	"font-variant-position": "normal", "font-kerning": "auto", "font-variation-settings": "normal", "font-stretch": "normal",
 }
 
 // resolveCSSWideKeywords applies inherit / initial / unset / revert on

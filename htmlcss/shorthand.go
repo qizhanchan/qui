@@ -11,6 +11,12 @@ import (
 // (setIfAbsent), matching CSS shorthand-then-longhand precedence within a
 // single declaration block being source-ordered anyway.
 func expandShorthands(m map[string]string) {
+	// font-variant first: it survives in m only when it follows `font`
+	// (mergedDecls drops what a later shorthand covers), and then its
+	// longhands win.
+	if v, ok := m["font-variant"]; ok {
+		expandFontVariant(v, m)
+	}
 	if v, ok := m["font"]; ok {
 		expandFont(v, m)
 	}
@@ -166,8 +172,9 @@ var shorthandLonghands = func() map[string][]string {
 		"background": {"background-color", "background-image", "background-position",
 			"background-size", "background-repeat", "background-attachment",
 			"background-origin", "background-clip"},
-		"font": {"font-style", "font-variant", "font-weight", "font-stretch",
-			"font-size", "line-height", "font-family"},
+		"font": append([]string{"font-style", "font-variant", "font-weight", "font-stretch",
+			"font-size", "line-height", "font-family"}, fontResetOnly...),
+		"font-variant": fontVariantLonghands,
 		"flex":            {"flex-grow", "flex-shrink", "flex-basis"},
 		"flex-flow":       {"flex-direction", "flex-wrap"},
 		"inset":           {"top", "right", "bottom", "left"},
@@ -292,9 +299,13 @@ func expandFont(v string, m map[string]string) {
 			setIfAbsent(m, "font-style", "italic")
 		case "bold", "bolder", "lighter", "normal":
 			setIfAbsent(m, "font-weight", low)
-		case "small-caps", "variant":
-			// ignored
+		case "small-caps":
+			setIfAbsent(m, "font-variant-caps", low)
 		default:
+			if _, ok := fontStretchKeywords[low]; ok {
+				setIfAbsent(m, "font-stretch", low)
+				continue
+			}
 			if _, ok := parseFloat(pre); ok {
 				setIfAbsent(m, "font-weight", pre) // numeric weight
 			}
@@ -315,8 +326,75 @@ func expandFont(v string, m map[string]string) {
 	setIfAbsent(m, "line-height", lh)
 	setIfAbsent(m, "font-weight", "normal")
 	setIfAbsent(m, "font-style", "normal")
+	setIfAbsent(m, "font-stretch", "normal")
+	for _, p := range fontResetOnly {
+		v, _ := initialValue(p)
+		setIfAbsent(m, p, v)
+	}
 	if sizeIdx+1 < len(fields) {
 		setIfAbsent(m, "font-family", strings.Join(fields[sizeIdx+1:], " "))
+	}
+}
+
+// fontVariantLonghands are font-variant's longhands.
+var fontVariantLonghands = []string{"font-variant-ligatures", "font-variant-caps",
+	"font-variant-alternates", "font-variant-numeric", "font-variant-east-asian",
+	"font-variant-position", "font-variant-emoji"}
+
+// fontResetOnly are the longhands `font` resets to their initial values
+// without being able to set them (css-fonts-4 §2.8; font-palette and
+// font-synthesis-* are deliberately not among them).
+var fontResetOnly = append(append([]string(nil), fontVariantLonghands...),
+	"font-kerning", "font-feature-settings", "font-variation-settings",
+	"font-optical-sizing", "font-language-override", "font-size-adjust")
+
+// fontVariantLonghandOf sorts font-variant's keywords by longhand.
+var fontVariantLonghandOf = func() map[string]string {
+	m := map[string]string{}
+	for kw := range ligatureKeywords {
+		m[kw] = "font-variant-ligatures"
+	}
+	for _, kw := range []string{"small-caps", "all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps"} {
+		m[kw] = "font-variant-caps"
+	}
+	for prop, table := range variantKeywordFeatures {
+		for kw := range table {
+			m[kw] = prop
+		}
+	}
+	for _, kw := range []string{"text", "emoji", "unicode"} {
+		m[kw] = "font-variant-emoji"
+	}
+	m["historical-forms"] = "font-variant-alternates"
+	return m
+}()
+
+// expandFontVariant expands `font-variant: normal | none | <keywords>`:
+// every longhand is set, the ones the value names to those keywords and
+// the rest to normal (`none` turns ligatures off). An unknown keyword
+// leaves the declaration unexpanded (invalid).
+func expandFontVariant(v string, m map[string]string) {
+	low := strings.ToLower(strings.TrimSpace(v))
+	vals := map[string][]string{}
+	switch low {
+	case "normal":
+	case "none":
+		vals["font-variant-ligatures"] = []string{"none"}
+	default:
+		for _, tok := range strings.Fields(low) {
+			prop, ok := fontVariantLonghandOf[tok]
+			if !ok {
+				return
+			}
+			vals[prop] = append(vals[prop], tok)
+		}
+	}
+	for _, p := range fontVariantLonghands {
+		if kws := vals[p]; len(kws) > 0 {
+			setIfAbsent(m, p, strings.Join(kws, " "))
+		} else {
+			setIfAbsent(m, p, "normal")
+		}
 	}
 }
 

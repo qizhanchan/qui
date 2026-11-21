@@ -1,6 +1,8 @@
 package htmlcss
 
 import (
+	"maps"
+	"strings"
 	"testing"
 
 	"github.com/qizhanchan/qui"
@@ -60,5 +62,39 @@ func TestFontFamilyListFallbacks(t *testing.T) {
 	chain := qui.GetFontFacesFor(fontFrom(cs))
 	if len(chain) != len(plain)+1 {
 		t.Fatalf("chain has %d faces, want %d (one author fallback)", len(chain), len(plain)+1)
+	}
+}
+
+// TestFontDescriptionFields: font-variant-*, font-kerning,
+// font-variation-settings and font-stretch reach qui.Font, the
+// font-variant shorthand expands, and `font` resets them (P7 5a).
+func TestFontDescriptionFields(t *testing.T) {
+	pick := func(r *Node) *Node { return nthOfTag(r, "b", 0) }
+	html := `<body><p class="x">a <b class="y">b</b></p></body>`
+	cases := []struct {
+		css      string
+		features string
+		caps     bool
+		vars     map[string]float32
+	}{
+		{`.y { font-variant-numeric: tabular-nums slashed-zero; font-kerning: none }`, "tnum zero -kern", false, nil},
+		{`.y { font-variant: small-caps oldstyle-nums no-common-ligatures }`, "-liga -clig onum", true, nil},
+		{`.x { font-variant-caps: all-small-caps; font-feature-settings: "ss01" }`, "c2sc ss01=1", true, nil},
+		{`.x { font-variant-numeric: tabular-nums } .y { font-variant-position: super }`, "tnum sups", false, nil},
+		{`.y { font-variation-settings: "wght" 650, 'GRAD' -20; font-stretch: condensed }`, "", false, map[string]float32{"wght": 650, "GRAD": -20, "wdth": 75}},
+		{`.y { font-stretch: 112.5%; font-variation-settings: "wdth" 90 }`, "", false, map[string]float32{"wdth": 90}},
+		// `font` resets the variant longhands set before it.
+		{`.y { font-variant-numeric: tabular-nums; font-variant-caps: small-caps; font: 12px serif }`, "", false, nil},
+		{`.y { font: small-caps condensed 12px serif }`, "", true, map[string]float32{"wdth": 75}},
+		// Invalid values leave the inherited switches alone.
+		{`.x { font-variant-numeric: tabular-nums } .y { font-variant-numeric: tabular-nums proportional-nums }`, "tnum", false, nil},
+	}
+	for _, c := range cases {
+		cs := computeFor(html, c.css, pick)
+		f := fontFrom(cs)
+		got := strings.Join(f.Features, " ")
+		if got != c.features || f.SmallCaps != c.caps || !maps.Equal(f.Variations, c.vars) {
+			t.Errorf("%s:\n  features %q caps %v vars %v\n  want     %q caps %v vars %v", c.css, got, f.SmallCaps, f.Variations, c.features, c.caps, c.vars)
+		}
 	}
 }

@@ -126,6 +126,19 @@ type ComputedStyle struct {
 	// that order, so the low-level setting wins (CSS Fonts 4 §7.2).
 	LigatureFeatures []string
 	FeatureSettings  []string
+	// VariantFeatures are the OpenType switches (each tagged `g:` with its
+	// longhand's group, see variantGroup) of font-variant-caps /
+	// -numeric / -east-asian / -position and font-kerning, in qui.Font
+	// form, applied between the ligature features and font-feature-settings
+	// (css-fonts-4 §7.2). SmallCaps synthesizes small-caps / petite-caps
+	// (Chrome synthesizes when the face lacks smcp). All inherited.
+	VariantFeatures []string
+	SmallCaps       bool
+	// FontVariations is font-variation-settings as `tag=value` pairs, and
+	// FontStretch font-stretch as a percentage (100 = normal), which sets
+	// the wdth axis unless the variations name it (css-fonts-4 §7.1).
+	FontVariations []string
+	FontStretch    float32
 	Underline        bool
 	LineThrough      bool
 	Overline         bool
@@ -1136,6 +1149,10 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		cs.TextTransform = parent.TextTransform
 		cs.LigatureFeatures = parent.LigatureFeatures
 		cs.FeatureSettings = parent.FeatureSettings
+		cs.VariantFeatures = parent.VariantFeatures
+		cs.SmallCaps = parent.SmallCaps
+		cs.FontVariations = parent.FontVariations
+		cs.FontStretch = parent.FontStretch
 		cs.UnderlineOffset, cs.HasUnderlineOffset = parent.UnderlineOffset, parent.HasUnderlineOffset
 		cs.AccentColor = parent.AccentColor
 		cs.HasAccentColor = parent.HasAccentColor
@@ -1471,6 +1488,19 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	if v, ok := m["font-feature-settings"]; ok {
 		if f, ok := parseFeatureSettings(v); ok {
 			cs.FeatureSettings = f
+		}
+	}
+	if hasAnyKey(m, fontVariantFeatureProps) {
+		cs.VariantFeatures, cs.SmallCaps = fontVariantFeatures(m, cs.VariantFeatures, cs.SmallCaps)
+	}
+	if v, ok := m["font-variation-settings"]; ok {
+		if f, ok := parseVariationSettings(v); ok {
+			cs.FontVariations = f
+		}
+	}
+	if v, ok := m["font-stretch"]; ok {
+		if pct, ok := parseFontStretch(v); ok {
+			cs.FontStretch = pct
 		}
 	}
 	if v, ok := m["text-indent"]; ok {
@@ -3205,13 +3235,227 @@ func parseAlign(v string) qui.AlignCross {
 // FontFeatures is the element's OpenType feature list for qui.Font:
 // font-variant-ligatures, then font-feature-settings (later wins).
 func (cs *ComputedStyle) FontFeatures() []string {
-	if len(cs.FeatureSettings) == 0 {
-		return cs.LigatureFeatures
+	if len(cs.VariantFeatures) == 0 {
+		if len(cs.FeatureSettings) == 0 {
+			return cs.LigatureFeatures
+		}
+		if len(cs.LigatureFeatures) == 0 {
+			return cs.FeatureSettings
+		}
 	}
-	if len(cs.LigatureFeatures) == 0 {
-		return cs.FeatureSettings
+	out := append([]string(nil), cs.LigatureFeatures...)
+	for _, f := range cs.VariantFeatures {
+		_, feat, _ := strings.Cut(f, ":") // drop the group tag
+		out = append(out, feat)
 	}
-	return append(append([]string(nil), cs.LigatureFeatures...), cs.FeatureSettings...)
+	return append(out, cs.FeatureSettings...)
+}
+
+// FontVariationMap is the variable-font axis settings the computed style
+// selects: font-variation-settings, plus wdth from a non-normal
+// font-stretch when the settings leave it out. nil when there are none.
+func (cs *ComputedStyle) FontVariationMap() map[string]float32 {
+	stretch := cs.FontStretch != 0 && cs.FontStretch != 100
+	if len(cs.FontVariations) == 0 && !stretch {
+		return nil
+	}
+	out := map[string]float32{}
+	for _, kv := range cs.FontVariations {
+		if i := strings.IndexByte(kv, '='); i > 0 {
+			if f, err := strconv.ParseFloat(kv[i+1:], 32); err == nil {
+				out[kv[:i]] = float32(f)
+			}
+		}
+	}
+	if _, ok := out["wdth"]; !ok && stretch {
+		out["wdth"] = cs.FontStretch
+	}
+	return out
+}
+
+// fontVariantFeatureProps are the longhands fontVariantFeatures reads.
+var fontVariantFeatureProps = []string{"font-variant-caps", "font-variant-numeric",
+	"font-variant-east-asian", "font-variant-position", "font-kerning"}
+
+func hasAnyKey(m map[string]string, keys []string) bool {
+	for _, k := range keys {
+		if _, ok := m[k]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// fontVariantFeatures recomputes the variant features: each longhand
+// present in m replaces its group, the others keep the inherited
+// switches (prev, tagged by group so one longhand can be replaced alone).
+func fontVariantFeatures(m map[string]string, prev []string, prevCaps bool) ([]string, bool) {
+	groups := map[string][]string{}
+	caps := prevCaps
+	for _, f := range prev {
+		g, _, _ := strings.Cut(f, ":")
+		groups[g] = append(groups[g], f)
+	}
+	set := func(prop string, feats []string) {
+		g := variantGroup[prop]
+		groups[g] = nil
+		for _, f := range feats {
+			groups[g] = append(groups[g], g+":"+f)
+		}
+	}
+	if v, ok := m["font-variant-caps"]; ok {
+		if f, c, ok := parseVariantCaps(v); ok {
+			set("font-variant-caps", f)
+			caps = c
+		}
+	}
+	for _, prop := range []string{"font-variant-numeric", "font-variant-east-asian", "font-variant-position", "font-kerning"} {
+		if v, ok := m[prop]; ok {
+			if f, ok := parseVariantKeywords(prop, v); ok {
+				set(prop, f)
+			}
+		}
+	}
+	var out []string
+	for _, g := range []string{"c", "n", "e", "p", "k"} {
+		out = append(out, groups[g]...)
+	}
+	return out, caps
+}
+
+// variantGroup tags each longhand's switches in VariantFeatures.
+var variantGroup = map[string]string{"font-variant-caps": "c", "font-variant-numeric": "n",
+	"font-variant-east-asian": "e", "font-variant-position": "p", "font-kerning": "k"}
+
+// parseVariantCaps parses font-variant-caps: the features it switches on
+// and whether to synthesize small capitals. small-caps / petite-caps
+// synthesize (their smcp / pcap form is what most faces lack); the
+// all-* forms also turn capitals into small capitals where the face has
+// c2sc / c2pc.
+func parseVariantCaps(v string) ([]string, bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "normal":
+		return nil, false, true
+	case "small-caps", "petite-caps":
+		return nil, true, true
+	case "all-small-caps":
+		return []string{"c2sc"}, true, true
+	case "all-petite-caps":
+		return []string{"c2pc"}, true, true
+	case "unicase":
+		return []string{"unic"}, false, true
+	case "titling-caps":
+		return []string{"titl"}, false, true
+	}
+	return nil, false, false
+}
+
+// variantKeywordFeatures maps the keywords of font-variant-numeric,
+// -east-asian and -position to OpenType features (css-fonts-4 §6.5–6.10).
+var variantKeywordFeatures = map[string]map[string]string{
+	"font-variant-numeric": {"lining-nums": "lnum", "oldstyle-nums": "onum",
+		"proportional-nums": "pnum", "tabular-nums": "tnum", "diagonal-fractions": "frac",
+		"stacked-fractions": "afrc", "ordinal": "ordn", "slashed-zero": "zero"},
+	"font-variant-east-asian": {"jis78": "jp78", "jis83": "jp83", "jis90": "jp90",
+		"jis04": "jp04", "simplified": "smpl", "traditional": "trad", "full-width": "fwid",
+		"proportional-width": "pwid", "ruby": "ruby"},
+	"font-variant-position": {"sub": "subs", "super": "sups"},
+}
+
+// variantExclusive lists keyword groups at most one of which may appear.
+var variantExclusive = [][]string{
+	{"lining-nums", "oldstyle-nums"}, {"proportional-nums", "tabular-nums"},
+	{"diagonal-fractions", "stacked-fractions"},
+	{"jis78", "jis83", "jis90", "jis04", "simplified", "traditional"},
+	{"full-width", "proportional-width"}, {"sub", "super"},
+}
+
+// parseVariantKeywords parses font-variant-numeric / -east-asian /
+// -position / font-kerning into features; a repeated, conflicting or
+// unknown keyword makes the value invalid.
+func parseVariantKeywords(prop, v string) ([]string, bool) {
+	low := strings.ToLower(strings.TrimSpace(v))
+	if prop == "font-kerning" {
+		switch low {
+		case "auto", "normal":
+			return nil, true
+		case "none":
+			return []string{"-kern"}, true
+		}
+		return nil, false
+	}
+	if low == "normal" {
+		return nil, true
+	}
+	table := variantKeywordFeatures[prop]
+	seen := map[string]bool{}
+	var out []string
+	for _, tok := range strings.Fields(low) {
+		f, ok := table[tok]
+		if !ok || seen[tok] {
+			return nil, false
+		}
+		for _, ex := range variantExclusive {
+			if slices.Contains(ex, tok) {
+				for _, o := range ex {
+					if seen[o] {
+						return nil, false
+					}
+				}
+			}
+		}
+		seen[tok] = true
+		out = append(out, f)
+	}
+	return out, len(out) > 0
+}
+
+// parseVariationSettings parses font-variation-settings: normal or a
+// comma list of `"tag" <number>`.
+func parseVariationSettings(v string) ([]string, bool) {
+	v = strings.TrimSpace(v)
+	if strings.EqualFold(v, "normal") {
+		return nil, true
+	}
+	var out []string
+	for _, item := range strings.Split(v, ",") {
+		item = strings.TrimSpace(item)
+		if len(item) < 7 || (item[0] != '"' && item[0] != '\'') || item[5] != item[0] {
+			return nil, false
+		}
+		tag := item[1:5]
+		for i := 0; i < 4; i++ {
+			if tag[i] < 0x20 || tag[i] > 0x7e {
+				return nil, false
+			}
+		}
+		n, err := strconv.ParseFloat(strings.TrimSpace(item[6:]), 32)
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, tag+"="+strconv.FormatFloat(n, 'g', -1, 32))
+	}
+	return out, true
+}
+
+// fontStretchKeywords are font-stretch's keywords as percentages.
+var fontStretchKeywords = map[string]float32{"ultra-condensed": 50, "extra-condensed": 62.5,
+	"condensed": 75, "semi-condensed": 87.5, "normal": 100, "semi-expanded": 112.5,
+	"expanded": 125, "extra-expanded": 150, "ultra-expanded": 200}
+
+// parseFontStretch parses font-stretch (a keyword or a non-negative
+// percentage) as a percentage.
+func parseFontStretch(v string) (float32, bool) {
+	low := strings.ToLower(strings.TrimSpace(v))
+	if p, ok := fontStretchKeywords[low]; ok {
+		return p, true
+	}
+	if strings.HasSuffix(low, "%") {
+		if f, err := strconv.ParseFloat(strings.TrimSuffix(low, "%"), 32); err == nil && f >= 0 {
+			return float32(f), true
+		}
+	}
+	return 0, false
 }
 
 // ligatureKeywords maps font-variant-ligatures keywords to the features
@@ -3376,7 +3620,8 @@ var initialRootUnits = func() func() *rootUnitInfo {
 
 // styleFont is the font a computed style selects.
 func styleFont(cs *ComputedStyle) qui.Font {
-	return qui.Font{Family: cs.FontFamily, Fallbacks: cs.fallbackList(), Size: max(cs.FontSize, zeroFontSize), Weight: cs.FontWeight, Italic: cs.Italic}
+	return qui.Font{Family: cs.FontFamily, Fallbacks: cs.fallbackList(), Size: max(cs.FontSize, zeroFontSize), Weight: cs.FontWeight, Italic: cs.Italic,
+		Variations: cs.FontVariationMap(), SmallCaps: cs.SmallCaps}
 }
 
 // fallbackList splits FontFallbacks for qui.Font.Fallbacks.

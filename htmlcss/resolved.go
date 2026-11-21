@@ -504,6 +504,9 @@ func (e *El) computedShorthand(cs *ComputedStyle, prop string, lhs []string) str
 		}
 		return t + " " + r + " " + b + " " + l
 	}
+	if prop == "font-variant" {
+		return fontVariantFromLonghands(vals)
+	}
 	same := true
 	for _, v := range vals[1:] {
 		if v != vals[0] {
@@ -591,3 +594,34 @@ var (
 	computedNamesOnce sync.Once
 	computedNames     []string
 )
+
+// fontVariantFromLonghands serializes font-variant from its longhands'
+// values (in fontVariantLonghands order): normal when all are, none when
+// only ligatures are off, else the non-normal values; "" when
+// font-variant-ligatures: none combines with another value, which the
+// shorthand cannot express (cssom-1 §serialize-a-css-value).
+func fontVariantFromLonghands(vals []string) string {
+	var parts []string
+	none := false
+	for i, v := range vals {
+		switch v {
+		case "normal", "":
+			continue
+		case "none":
+			if i == 0 {
+				none = true
+				continue
+			}
+		}
+		parts = append(parts, v)
+	}
+	switch {
+	case none && len(parts) == 0:
+		return "none"
+	case none:
+		return ""
+	case len(parts) == 0:
+		return "normal"
+	}
+	return strings.Join(parts, " ")
+}
