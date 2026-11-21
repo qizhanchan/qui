@@ -1,0 +1,67 @@
+<!doctype html>
+<html><head><style>
+/* CSS-wide keywords (css-cascade-5 section 7.3): initial, inherit, unset,
+   revert, revert-layer and the all shorthand. Audit 01: H4, H5, H9, M11,
+   M12. The parent carries non-default values of inherited and
+   non-inherited properties so each keyword's result is visible. */
+body { font-size: 16px; color: #222; }
+.par { color: rgb(0, 128, 0); font-size: 10px; font-weight: 700; line-height: 30px; letter-spacing: 2px;
+       padding-left: 2em; margin-left: 7px; border-top: 3px solid rgb(0, 0, 255); background-color: rgb(238, 238, 238);
+       text-align: center; text-transform: uppercase; white-space: nowrap; opacity: 0.5; }
+.big { font-size: 20px; }
+.c-initial { color: initial; }
+.d-initial { display: initial; }
+.fs-initial { font-size: initial; }
+.lh-initial { line-height: initial; }
+.fw-initial { font-weight: initial; }
+.c-unset { color: unset; }
+.p-unset { padding-left: unset; }
+.bg-inherit { background-color: inherit; }
+.m-inherit { margin-left: inherit; }
+/* M11: inherit takes the parent's computed value (20px), not its specified 2em. */
+.pl-inherit { padding-left: inherit; }
+.bw-inherit { border-top-width: inherit; }
+/* revert rolls back to the user-agent value (H5). */
+.d-revert { display: revert; }
+p.m-revert-src { margin: 3px; } #m-revert { margin-top: revert; margin-bottom: revert; }
+strong.fw-revert-src { font-weight: 300; } #fw-revert { font-weight: revert; }
+a.c-revert-src { color: rgb(255, 0, 0); } #c-revert { color: revert; }
+/* revert-layer rolls back to the previous cascade layer (H9). */
+@layer base, top;
+@layer base { .rl { color: rgb(0, 128, 0); padding-top: 9px; } }
+@layer top { .rl { color: rgb(255, 0, 0); padding-top: 1px; } .rl { color: revert-layer; padding-top: revert-layer; } }
+.rl-unlayered { color: revert-layer; }
+/* all (H4). */
+.all-initial { all: initial; }
+.all-inherit { all: inherit; }
+.all-unset { all: unset; }
+.all-revert { all: revert; }
+.all-then-color { all: initial; color: rgb(255, 0, 0); }
+.color-then-all { color: rgb(255, 0, 0); all: unset; }
+</style></head><body>
+<div class="par">
+  <div id="c-initial" class="c-initial">c</div>
+  <div id="d-initial" class="d-initial">d</div>
+  <div id="fs-initial" class="fs-initial">fs</div>
+  <div id="lh-initial" class="lh-initial">lh</div>
+  <div id="fw-initial" class="fw-initial">fw</div>
+  <div id="c-unset" class="c-unset">c</div>
+  <div id="p-unset" class="p-unset">p</div>
+  <div id="bg-inherit" class="bg-inherit">bg</div>
+  <div id="m-inherit" class="m-inherit">m</div>
+  <div id="pl-inherit" class="pl-inherit big">pl</div>
+  <div id="bw-inherit" class="bw-inherit">bw</div>
+  <div id="all-initial" class="all-initial">ai</div>
+  <div id="all-inherit" class="all-inherit">ah</div>
+  <div id="all-unset" class="all-unset">au</div>
+  <p id="all-revert" class="all-revert">ar</p>
+  <div id="all-then-color" class="all-then-color">atc</div>
+  <div id="color-then-all" class="color-then-all">cta</div>
+</div>
+<div id="d-revert" class="d-revert">d</div>
+<p id="m-revert" class="m-revert-src">m</p>
+<strong id="fw-revert" class="fw-revert-src">s</strong>
+<a id="c-revert" class="c-revert-src" href="#">a</a>
+<div id="rl" class="rl">rl</div>
+<div id="rl-unlayered" class="rl-unlayered">rl</div>
+</body></html>

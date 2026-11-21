@@ -1,0 +1,53 @@
+<!doctype html>
+<html><head><style>
+/* Length units (css-values-4 section 6). Audit 01: H1 (rem in the font
+   shorthand, and in values with quotes), L4 (absolute units), M18
+   (rex/rch/ric/rcap/lh/rlh, font-size's own ex/ch), M1 (opacity %).
+   GoRegular gives Chrome and qui the same font metrics. */
+@font-face { font-family: GoRegular; src: url("../../../widgets/scripts/web/go-regular.ttf"); }
+:root { font: 20px/24px GoRegular; }
+/* The cases sit in a wrapper rather than relying on a body rule: the
+   wrapper is the parent font (16px/20px) for every case. */
+.w { font-size: 16px; line-height: 20px; color: #222; }
+/* H1: rem inside the font shorthand is the ROOT font size (20px). */
+#font-rem { font: 1.5rem/2rem GoRegular; }
+#fs-rem { font-size: 1.5rem; }
+/* H1: a value holding quotes skips the rem rewrite. */
+#font-rem-quoted { font: 1rem/2rem "GoRegular", serif; }
+#m-rem { margin-left: 2rem; padding-left: calc(1rem + 1px); }
+/* L4: absolute units. 1in = 96px = 2.54cm = 25.4mm = 101.6Q = 6pc = 72pt. */
+#abs-in { margin-left: 1in; margin-right: 1cm; margin-top: 10mm; margin-bottom: 40Q; }
+#abs-pc { padding-left: 1pc; padding-right: 12pt; text-indent: 0.5in; }
+/* M18: root-relative font units, lh / rlh, cap / ic. */
+#rel-lh { margin-left: 1lh; margin-right: 1rlh; padding-left: 2rex; padding-right: 2rch; }
+#rel-font { margin-left: 2ex; margin-right: 3ch; padding-left: 1cap; padding-right: 1ic; }
+#rel-ric { margin-left: 1ric; margin-right: 1rcap; }
+/* M18: font-size's own ex / ch use the PARENT's font. */
+#fs-ex { font-size: 2ex; }
+#fs-ch { font-size: 3ch; }
+/* em chains: font-size em is of the parent; other em of the element. */
+#em { font-size: 1.25em; padding-left: 2em; letter-spacing: 0.1em; word-spacing: 0.5em; }
+/* Viewport units against 640x480. */
+#vw { margin-left: 10vw; margin-right: 10vh; padding-left: 5vmin; padding-right: 5vmax; }
+/* M1 / 05:L01: opacity takes a percentage. */
+#op-pct { opacity: 50%; }
+#op-calc { opacity: calc(0.25 + 0.25); }
+</style></head><body>
+<div class="w">
+<div id="font-rem">font rem</div>
+<div id="fs-rem">fs rem</div>
+<div id="font-rem-quoted">font rem quoted</div>
+<div id="m-rem">margin rem</div>
+<div id="abs-in">absolute</div>
+<div id="abs-pc">absolute</div>
+<div id="rel-lh">lh</div>
+<div id="rel-font">ex ch</div>
+<div id="rel-ric">ric</div>
+<div id="fs-ex">fs ex</div>
+<div id="fs-ch">fs ch</div>
+<div id="em">em</div>
+<div id="vw">vw</div>
+<div id="op-pct">op</div>
+<div id="op-calc">op</div>
+</div>
+</body></html>
