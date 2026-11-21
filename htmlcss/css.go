@@ -146,6 +146,9 @@ type Rule struct {
 	// rank (1 = first declared). Unlayered rules beat every layer; a later
 	// layer beats an earlier one — before specificity is compared.
 	Layer int
+	// Starting marks a rule inside @starting-style: it applies only to
+	// the starting style (css-transitions-2 §3.1).
+	Starting bool
 }
 
 // selectorState is the interactive state passed into matching so state
@@ -193,6 +196,8 @@ type selectorState struct {
 	focusNodes   []*Node
 	focusedNodes []*Node
 	activeNodes  []*Node
+	// starting matches @starting-style rules too (the starting style).
+	starting bool
 }
 
 func nodeIn(list []*Node, n *Node) bool {
@@ -235,6 +240,8 @@ type Stylesheet struct {
 	// selectors, :has makes an element's match depend on descendants, so a
 	// mutation may invalidate every ancestor up to its top-level style root.
 	HasHas bool
+	// HasStarting is true when the sheet has @starting-style rules.
+	HasStarting bool
 	// HasFormState is true when a selector uses a pseudo-class whose
 	// match can change with ANOTHER element's form state (:valid on a
 	// form or fieldset, :checked / :default on an option, a radio
@@ -355,6 +362,8 @@ type cssParseCtx struct {
 	layerParent []int
 	anonLayer   int
 	containers  []string
+	// starting is set while reading an @starting-style block.
+	starting bool
 }
 
 // layerID returns the id of the layer named name inside the layer parent

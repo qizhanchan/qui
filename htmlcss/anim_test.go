@@ -252,3 +252,52 @@ func TestFilterInterpolation(t *testing.T) {
 		t.Errorf("filter halfway = %#v, want blur(5px)", f.Box.Filter)
 	}
 }
+
+// TestStartingStyle (css-transitions-2 §3.1): an element's first style
+// transitions from its @starting-style style.
+func TestStartingStyle(t *testing.T) {
+	_, res := renderWeb(t, `<!doctype html><html><head><style>
+#s { opacity: 1; transition: opacity 100ms linear; width: 10px; height: 10px }
+@starting-style { #s { opacity: 0 } }
+#n { opacity: 1; transition: opacity 100ms linear; width: 10px; height: 10px }
+</style></head><body><div id=s></div><div id=n></div></body></html>`)
+	s, n := res.ByID["s"].(*El), res.ByID["n"].(*El)
+	if n.anim != nil && n.anim.trans["opacity"] != nil {
+		t.Error("an element without a starting style transitioned in")
+	}
+	tr := s.anim.trans["opacity"]
+	if s.anim == nil || tr == nil {
+		t.Fatal("no transition from the starting style")
+	}
+	s.tickAnimations(tr.start.Add(50 * time.Millisecond))
+	if o := s.Style().Opacity; math.Abs(float64(o)-0.5) > 0.02 {
+		t.Errorf("opacity halfway = %v, want 0.5", o)
+	}
+	// The starting rule never applies at rest.
+	if s.lastCS.HasOpacity && s.lastCS.Opacity != 1 {
+		t.Errorf("resting opacity = %v", s.lastCS.Opacity)
+	}
+}
+
+// TestWidthTransition: a px width interpolates and lays out each frame.
+func TestWidthTransition(t *testing.T) {
+	_, res := renderWeb(t, `<!doctype html><html><head><style>
+#w { width: 100px; height: 10px; transition: width 100ms linear }
+#w.wide { width: 200px }
+</style></head><body><div id=w></div></body></html>`)
+	w := res.ByID["w"].(*El)
+	w.SetClass("wide")
+	res.Engine.FlushPendingStyles()
+	tr := w.anim.trans["width"]
+	if tr == nil {
+		t.Fatal("no width transition")
+	}
+	w.tickAnimations(tr.start.Add(50 * time.Millisecond))
+	if got := w.Style().Width; math.Abs(float64(got)-150) > 1 {
+		t.Errorf("width halfway = %v, want 150", got)
+	}
+	w.tickAnimations(tr.start.Add(200 * time.Millisecond))
+	if got := w.Style().Width; got != 200 {
+		t.Errorf("final width = %v, want 200", got)
+	}
+}

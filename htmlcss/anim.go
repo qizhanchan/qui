@@ -317,7 +317,7 @@ func (cs *ComputedStyle) animations() []animSpec {
 // --- animated values ---
 
 // animatedProps are the properties animations drive frame by frame.
-var animatedProps = []string{"opacity", "transform", "background-color", "border-color", "box-shadow", "filter"}
+var animatedProps = []string{"opacity", "transform", "background-color", "border-color", "box-shadow", "filter", "width", "height"}
 
 // transitionProps are the properties whose change is detected to start a
 // transition (and, for the non-animated ones, to report transitionend).
@@ -343,6 +343,9 @@ type animVal struct {
 	sh  []qui.ShadowStyle // box-shadow layers; nil = none
 	// filter is a filter value as text ("" = none), parsed when applied.
 	filter string
+	// length marks f as a px length (width / height); false for auto or
+	// a percentage, which switch discretely.
+	length bool
 }
 
 // lerpColorPremul interpolates in premultiplied sRGB (css-color-4
@@ -398,6 +401,13 @@ func lerpVal(prop string, a, b animVal, t float64) animVal {
 		return animVal{ops: interpTransformOps(a.ops, b.ops, t)}
 	case "filter":
 		return animVal{filter: lerpFilter(a.filter, b.filter, t)}
+	case "width", "height":
+		if a.length && b.length {
+			return animVal{f: lerp32(a.f, b.f, t), length: true}
+		}
+		if t < 0.5 {
+			return a
+		}
 	}
 	return b
 }
@@ -586,6 +596,14 @@ func valueOf(prop string, cs *ComputedStyle) animVal {
 		if cs.Transform != nil {
 			return animVal{ops: cs.Transform.ops}
 		}
+	case "width":
+		if cs.HasWidth && cs.WidthPct == 0 {
+			return animVal{f: cs.Width, length: true}
+		}
+	case "height":
+		if cs.HasHeight && cs.HeightPct == 0 {
+			return animVal{f: cs.Height, length: true}
+		}
 	case "filter":
 		if cs.Filter != nil {
 			return animVal{filter: absolutizeLengths(strings.TrimSpace(cs.raw["filter"]), unitsEm, &unitContext{em: cs.FontSize})}
@@ -621,6 +639,11 @@ func valueFromDecl(prop string, decls map[string]string, fs float32) (animVal, b
 			return animVal{ops: t.ops}, true
 		}
 		return animVal{}, true // none
+	case "width", "height":
+		if px, ok := parseLength(v, fs, 0); ok && !strings.Contains(v, "%") {
+			return animVal{f: px, length: true}, true
+		}
+		return animVal{}, true // auto, a percentage: discrete
 	case "filter":
 		if strings.EqualFold(strings.TrimSpace(v), "none") {
 			return animVal{}, true
@@ -719,11 +742,14 @@ type elAnimations struct {
 	anims      []*runAnimation
 	registered bool
 	cur        map[string]animVal // what is on screen for animated props
-	quiet      bool               // sampling without events or state changes
-	layer      bool               // marked as an animated layer (widgets)
-	lastDirty  qui.Rect           // the animator's last damage, window space
-	lastTick   time.Time          // the frame time of the last tick
-	sameFrame  bool               // this tick is at the last tick's frame time
+	// sized marks width / height the animations have written a length
+	// to (and must put back when they let go).
+	sized     map[string]bool
+	quiet     bool      // sampling without events or state changes
+	layer     bool      // marked as an animated layer (widgets)
+	lastDirty qui.Rect  // the animator's last damage, window space
+	lastTick  time.Time // the frame time of the last tick
+	sameFrame bool      // this tick is at the last tick's frame time
 	// The animation whose compositor curve the box has (syncCompositorCurve),
 	// and what the curve captured.
 	curveOf    *runAnimation
@@ -852,6 +878,21 @@ func (e *El) updateAnimations(prev, cs *ComputedStyle) {
 				}
 				st.trans[prop] = tr
 				e.animEvent("transitionrun", prop, 0)
+			}
+		}
+	}
+	// A running transition whose property transition-property no longer
+	// covers is cancelled (css-transitions-1 §3): the new value applies
+	// at once.
+	if st != nil && len(st.trans) > 0 {
+		specs := cs.transitions()
+		for prop := range st.trans {
+			if _, ok := transitionFor(specs, prop); !ok {
+				delete(st.trans, prop)
+				e.animEvent("transitioncancel", prop, 0)
+				if isAnimated(prop) {
+					e.applyAnimated(map[string]animVal{})
+				}
 			}
 		}
 	}
@@ -1006,6 +1047,11 @@ func (e *El) tickAnimations(now time.Time) bool {
 			running = true
 		}
 	}
+	type endedTransition struct {
+		prop    string
+		elapsed float64
+	}
+	var ended []endedTransition
 	for prop, tr := range st.trans {
 		el := now.Sub(tr.start) - tr.spec.delay
 		if el < 0 {
@@ -1026,7 +1072,7 @@ func (e *El) tickAnimations(now time.Time) bool {
 		if t >= 1 && !st.quiet {
 			delete(st.trans, prop)
 			delete(st.cur, prop)
-			e.animEvent("transitionend", prop, tr.spec.dur.Seconds())
+			ended = append(ended, endedTransition{prop, tr.spec.dur.Seconds()})
 			if isAnimated(prop) {
 				over[prop] = tr.to
 			}
@@ -1035,6 +1081,11 @@ func (e *El) tickAnimations(now time.Time) bool {
 		running = true
 	}
 	e.applyAnimated(over)
+	// transitionend goes out once the final values are on the box, so a
+	// listener reading the property sees the end value.
+	for _, x := range ended {
+		e.animEvent("transitionend", x.prop, x.elapsed)
+	}
 	layer := false
 	for _, a := range st.anims {
 		layer = layer || isLayerAnimation(a)
@@ -1305,6 +1356,41 @@ func (e *El) applyAnimated(over map[string]animVal) {
 			if len(v.sh) > 0 {
 				st.Shadow, st.ExtraShadows = v.sh[0], v.sh[1:]
 			}
+		case "width", "height":
+			// A px length interpolates. Anything else (auto, a percentage,
+			// revert) leaves the box as its style sized it; a length the
+			// animation wrote is put back when it lets go.
+			extraH, extraV := cs.boxSizingExtra()
+			box := e.Style()
+			if v.length && animated {
+				if st.sized == nil {
+					st.sized = map[string]bool{}
+				}
+				st.sized[prop] = true
+				if prop == "width" {
+					box.Width, box.WidthSet, box.WidthPct = v.f+extraH, true, 0
+				} else {
+					box.Height, box.HeightSet, box.HeightPct = v.f+extraV, true, 0
+				}
+				e.InvalidateLayout()
+				continue
+			}
+			if !st.sized[prop] {
+				continue
+			}
+			delete(st.sized, prop)
+			if prop == "width" {
+				box.Width, box.WidthSet, box.WidthPct = 0, cs.HasWidth, cs.WidthPct
+				if cs.HasWidth {
+					box.Width = cs.Width + extraH
+				}
+			} else {
+				box.Height, box.HeightSet, box.HeightPct = 0, cs.HasHeight, cs.HeightPct
+				if cs.HasHeight {
+					box.Height = cs.Height + extraV
+				}
+			}
+			e.InvalidateLayout()
 		case "filter":
 			if v.filter == "" {
 				e.Box.Filter = nil

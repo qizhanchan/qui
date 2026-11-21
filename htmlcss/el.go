@@ -3170,6 +3170,13 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	e.applySearchCancelButton()
 	prev := e.lastCS
 	e.lastCS = cs
+	if cs != nil && (prev == nil || prev.displayNoneFlag()) && cs.Display != "none" {
+		// First style (or back from display: none): transitions start
+		// from the @starting-style style, when one applies.
+		if start := e.startingStyle(cs); start != nil {
+			prev = start
+		}
+	}
 	if cs != nil {
 		defer e.updateAnimations(prev, cs)
 	} else {
@@ -8044,3 +8051,18 @@ func paintOutlineRing(canvas qui.Canvas, b qui.Rect, w, off, radius float32, col
 // HasVisibleDescendants reports a hidden element that still has to draw a
 // visible descendant (widgets.boxChildHidden).
 func (e *El) HasVisibleDescendants() bool { return e.visibleDesc }
+
+// startingStyle is the element's starting style (css-transitions-2 §3.1):
+// its style with the @starting-style rules applied, or nil when the sheet
+// has none or the element has no transitions to run from it.
+func (e *El) startingStyle(cs *ComputedStyle) *ComputedStyle {
+	if e.engine == nil || e.engine.sheet == nil || !e.engine.sheet.HasStarting || e.node == nil || len(cs.transitions()) == 0 {
+		return nil
+	}
+	sheet := e.engine.sheet
+	var parent *ComputedStyle
+	if p := e.inheritParent(); p != nil {
+		parent = p.lastCS
+	}
+	return interpret(e.node, mergedDecls(e.node, sheet, selectorState{starting: true}), parent, sheet.FontFamilies)
+}

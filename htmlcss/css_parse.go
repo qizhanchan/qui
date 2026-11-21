@@ -172,6 +172,7 @@ func (c *cssParseCtx) addStyleRule(list *selector.List, ds []csssyntax.Declarati
 		Selectors:    parseSelectorList(list.ResolvedString()),
 		Declarations: c.propertyDecls(ds),
 		Layer:        layer,
+		Starting:     c.starting,
 	}
 	if len(rule.Selectors) > 0 && len(rule.Declarations) > 0 {
 		sheet.addRule(rule)
@@ -281,8 +282,20 @@ func (c *cssParseCtx) atRule(r *csssyntax.AtRule, sheet *Stylesheet, layer int, 
 			}
 			sheet.Keyframes[name] = c.keyframes(r.Block)
 		}
+	case "starting-style":
+		// css-transitions-2 §3.1: its rules style an element's starting
+		// style only — the before-change style of an element styled for
+		// the first time — so it can transition in.
+		if r.Block == nil {
+			return
+		}
+		was := c.starting
+		c.starting = true
+		sheet.HasStarting = true
+		c.group(r.Block, sheet, layer, parents)
+		c.starting = was
 	default:
-		// @scope and @starting-style are not modeled; @import is the
+		// @scope is not modeled; @import is the
 		// host's; @page, @counter-style, … do not style elements here.
 	}
 }

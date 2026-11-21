@@ -892,7 +892,7 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 	}
 	for k, ri := range cands {
 		rule := &sheet.Rules[ri]
-		if !matchesContainers(n, rule.Containers) {
+		if (rule.Starting && !st.starting) || !matchesContainers(n, rule.Containers) {
 			if record && rest != nil {
 				rest.spec[k] = -1
 			}
