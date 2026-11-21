@@ -14,13 +14,14 @@ import (
 // transformSpec is a parsed CSS `transform` (translate/rotate/scale),
 // accumulated across the space-separated function list.
 type transformSpec struct {
-	tx, ty    float32
-	rotate    float32 // radians
-	sx, sy    float32 // scale (1 = identity)
-	kx, ky    float32 // skew (radians)
-	matrix    *qui.Matrix
-	ox, oy    float32 // transform-origin fraction (0..1)
-	hasOrigin bool
+	tx, ty     float32
+	rotate     float32 // radians
+	sx, sy     float32 // scale (1 = identity)
+	kx, ky     float32 // skew (radians)
+	matrix     *qui.Matrix
+	ox, oy     float32 // transform-origin fraction (0..1)
+	oxPx, oyPx float32 // plus a length part (px)
+	hasOrigin  bool
 	// ops is the function list in source order; when set it is the
 	// transform (the decomposed fields above stay identity). Percentages
 	// in translate resolve against the border box at paint time.
@@ -172,8 +173,17 @@ func parseBoxShadow(v string, fs float32) (qui.ShadowStyle, bool) {
 }
 
 // parseBoxShadows parses a possibly-multi-layer `box-shadow` value into its
-// layers (in source order), including inset shadows.
+// layers (in source order), including inset shadows. A layer without a
+// color takes the initial `color` (black); interpret uses
+// parseBoxShadowsColor with the element's own.
 func parseBoxShadows(v string, fs float32) []qui.ShadowStyle {
+	return parseBoxShadowsColor(v, fs, qui.Color{A: 1})
+}
+
+// parseBoxShadowsColor is parseBoxShadows where a layer that omits its
+// color uses current: css-backgrounds-3 §7.1, "if the color is absent, it
+// defaults to currentcolor".
+func parseBoxShadowsColor(v string, fs float32, current qui.Color) []qui.ShadowStyle {
 	v = strings.TrimSpace(v)
 	if v == "" || strings.EqualFold(v, "none") {
 		return nil
@@ -211,7 +221,7 @@ func parseBoxShadows(v string, fs float32) []qui.ShadowStyle {
 			sh.Spread = lens[3]
 		}
 		if !haveColor {
-			sh.Color = qui.Color{R: 0, G: 0, B: 0, A: 0.35}
+			sh.Color = current
 		}
 		if sh.Color.A <= 0 {
 			continue
@@ -418,45 +428,106 @@ func individualTransformOps(m map[string]string, fs float32) []transformOp {
 	return ops
 }
 
-// parseTransformOrigin resolves transform-origin into (0..1, 0..1) fractions.
-// Accepts keywords (left/center/right/top/bottom) and percentages.
-func parseTransformOrigin(v string) (ox, oy float32, ok bool) {
-	fields := strings.Fields(strings.ToLower(strings.TrimSpace(v)))
-	if len(fields) == 0 {
-		return 0, 0, false
+// transformOrigin is a resolved transform-origin: per axis a fraction of
+// the reference box plus a length in px (`calc(50% + 4px)` is .5 and 4).
+type transformOrigin struct {
+	fx, fy float32
+	px, py float32
+}
+
+// parseTransformOrigin parses transform-origin (css-transforms-1 §6):
+//
+//	[ left | center | right | top | bottom | <length-percentage> ]
+//	| [ left | center | right | <length-percentage> ]
+//	  [ top | center | bottom | <length-percentage> ] <length>?
+//	| [ [ center | left | right ] && [ center | top | bottom ] ] <length>?
+//
+// A lone vertical keyword sets y (`top` is 50% 0); a keyword pair may come
+// in either order; the optional z <length> is accepted and ignored (2D).
+// Anything else is invalid.
+func parseTransformOrigin(v string, fs float32) (o transformOrigin, ok bool) {
+	fields := fieldsTopLevel(strings.ToLower(strings.TrimSpace(v)))
+	if len(fields) == 0 || len(fields) > 3 {
+		return o, false
 	}
-	axis := func(f string, horiz bool) (float32, bool) {
+	if len(fields) == 3 {
+		if strings.Contains(fields[2], "%") {
+			return o, false
+		}
+		if _, ok := parseLength(fields[2], fs, 0); !ok {
+			return o, false
+		}
+		fields = fields[:2]
+	}
+	// kw classifies a keyword: 'x' horizontal, 'y' vertical, 'c' center.
+	kw := func(f string) (byte, float32) {
 		switch f {
 		case "left":
-			return 0, true
+			return 'x', 0
 		case "right":
-			return 1, true
+			return 'x', 1
 		case "top":
-			return 0, true
+			return 'y', 0
 		case "bottom":
-			return 1, true
+			return 'y', 1
 		case "center":
-			return 0.5, true
+			return 'c', 0.5
 		}
-		if strings.HasSuffix(f, "%") {
-			if p, o := parseFloat(strings.TrimSuffix(f, "%")); o {
-				return p / 100, true
+		return 0, 0
+	}
+	length := func(f string) (frac, px float32, ok bool) {
+		px, frac, _, ok = parseLengthPct(f, fs)
+		return frac, px, ok
+	}
+	o = transformOrigin{fx: 0.5, fy: 0.5}
+	if len(fields) == 1 {
+		switch k, f := kw(fields[0]); k {
+		case 'x', 'c':
+			o.fx = f
+		case 'y':
+			o.fy = f
+		default:
+			if o.fx, o.px, ok = length(fields[0]); !ok {
+				return o, false
 			}
 		}
-		return 0, false
+		return o, true
 	}
-	ox, oy = 0.5, 0.5
-	if len(fields) >= 1 {
-		if x, o := axis(fields[0], true); o {
-			ox = x
+	k0, f0 := kw(fields[0])
+	k1, f1 := kw(fields[1])
+	if k0 != 0 && k1 != 0 {
+		// Two keywords, either order; at most one per axis.
+		if k0 == 'y' || k1 == 'x' {
+			k0, f0, k1, f1 = k1, f1, k0, f0
+		}
+		if k0 == 'y' || k1 == 'x' {
+			return o, false
+		}
+		o.fx, o.fy = f0, f1
+		return o, true
+	}
+	// With a length the order is x then y.
+	switch k0 {
+	case 'x', 'c':
+		o.fx = f0
+	case 'y':
+		return o, false
+	default:
+		if o.fx, o.px, ok = length(fields[0]); !ok {
+			return o, false
 		}
 	}
-	if len(fields) >= 2 {
-		if y, o := axis(fields[1], false); o {
-			oy = y
+	switch k1 {
+	case 'y', 'c':
+		o.fy = f1
+	case 'x':
+		return o, false
+	default:
+		if o.fy, o.py, ok = length(fields[1]); !ok {
+			return o, false
 		}
 	}
-	return ox, oy, true
+	return o, true
 }
 
 // parseLinearGradient parses `linear-gradient(<dir>?, <stop>, <stop>...)`.

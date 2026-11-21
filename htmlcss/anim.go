@@ -898,7 +898,16 @@ func keyframeValue(prop string, frames []keyframe, p float64, sp animSpec, fs fl
 	if hiOff > loOff {
 		t = (p - float64(loOff)) / float64(hiOff-loOff)
 	}
-	return lerpVal(prop, loV, hiV, sp.ease(t)), true
+	// css-animations-1 §3: an animation-timing-function inside a keyframe
+	// eases the interval from that keyframe to the next one, in place of
+	// the element's.
+	ease := sp.ease
+	if lo != nil {
+		if v, ok := lo.decls["animation-timing-function"]; ok {
+			ease = parseEasing(v)
+		}
+	}
+	return lerpVal(prop, loV, hiV, ease(t)), true
 }
 
 // compositorCurve captures a playing transform animation as a pure
@@ -913,10 +922,10 @@ func (e *El) compositorCurve(a *runAnimation) func(time.Time) (*widgets.BoxTrans
 	sp, frames, start := a.spec, a.frames, a.start
 	fs := cs.FontSize
 	base := valueOf("transform", cs)
-	var ox, oy float32
+	var ox, oy, oxPx, oyPx float32
 	hasOrigin := false
-	if cs.Transform != nil {
-		ox, oy, hasOrigin = cs.Transform.ox, cs.Transform.oy, cs.Transform.hasOrigin
+	if t := cs.Transform; t != nil {
+		ox, oy, oxPx, oyPx, hasOrigin = t.ox, t.oy, t.oxPx, t.oyPx, t.hasOrigin
 	}
 	total := math.Inf(1)
 	if !math.IsInf(sp.iterations, 1) {
@@ -937,7 +946,7 @@ func (e *El) compositorCurve(a *runAnimation) func(time.Time) (*widgets.BoxTrans
 			return nil, true
 		}
 		ops := v.ops
-		return &widgets.BoxTransform{SX: 1, SY: 1, OX: ox, OY: oy, HasOrigin: hasOrigin,
+		return &widgets.BoxTransform{SX: 1, SY: 1, OX: ox, OY: oy, OXPx: oxPx, OYPx: oyPx, HasOrigin: hasOrigin,
 			Resolve: func(w, h float32) qui.Matrix { return resolveTransformOps(ops, w, h) }}, true
 	}
 }
@@ -1040,7 +1049,7 @@ func (e *El) applyAnimated(over map[string]animVal) {
 				ops := v.ops
 				t := &widgets.BoxTransform{SX: 1, SY: 1}
 				if cs.Transform != nil {
-					t.OX, t.OY, t.HasOrigin = cs.Transform.ox, cs.Transform.oy, cs.Transform.hasOrigin
+					t.OX, t.OY, t.OXPx, t.OYPx, t.HasOrigin = cs.Transform.ox, cs.Transform.oy, cs.Transform.oxPx, cs.Transform.oyPx, cs.Transform.hasOrigin
 				}
 				t.Resolve = func(w, h float32) qui.Matrix { return resolveTransformOps(ops, w, h) }
 				e.Box.Transform = t
@@ -1089,7 +1098,7 @@ func boxTransformOf(cs *ComputedStyle) *widgets.BoxTransform {
 	bt := &widgets.BoxTransform{
 		TX: t.tx, TY: t.ty, Rotate: t.rotate, SX: t.sx, SY: t.sy,
 		KX: t.kx, KY: t.ky, Matrix: t.matrix,
-		OX: t.ox, OY: t.oy, HasOrigin: t.hasOrigin,
+		OX: t.ox, OY: t.oy, OXPx: t.oxPx, OYPx: t.oyPx, HasOrigin: t.hasOrigin,
 	}
 	if ops := t.ops; len(ops) > 0 {
 		bt.Resolve = func(w, h float32) qui.Matrix { return resolveTransformOps(ops, w, h) }

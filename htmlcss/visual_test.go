@@ -71,12 +71,12 @@ func TestParseTransformSkewMatrixOrigin(t *testing.T) {
 	if ts, ok := parseTransform("matrix(1,0,0,1,30,40)", 16); !ok || ts.matrix == nil || ts.matrix.TX != 30 || ts.matrix.TY != 40 {
 		t.Errorf("matrix() should set the affine matrix, got %+v", ts)
 	}
-	ox, oy, ok := parseTransformOrigin("left bottom")
-	if !ok || ox != 0 || oy != 1 {
-		t.Errorf("transform-origin left bottom = (%v,%v), want (0,1)", ox, oy)
+	o, ok := parseTransformOrigin("left bottom", 16)
+	if !ok || o.fx != 0 || o.fy != 1 {
+		t.Errorf("transform-origin left bottom = %+v, want (0,1)", o)
 	}
-	if ox, oy, _ := parseTransformOrigin("25% 75%"); ox != 0.25 || oy != 0.75 {
-		t.Errorf("transform-origin 25%% 75%% = (%v,%v)", ox, oy)
+	if o, _ := parseTransformOrigin("25% 75%", 16); o.fx != 0.25 || o.fy != 0.75 {
+		t.Errorf("transform-origin 25%% 75%% = %+v", o)
 	}
 }
 

@@ -820,9 +820,9 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 	}
 	for _, d := range uaDeclarations(uaTag) {
 		// The UA sheet keys off the tag alone, but a bare <a> with no href is
-		// not a link: browsers scope both the link color and `cursor: pointer`
-		// to :any-link. Drop those two for an anchor placeholder.
-		if n.Tag == "a" && (d.Property == "cursor" || d.Property == "color") {
+		// not a link: the link color, underline and `cursor: pointer` are
+		// `:link` rules (HTML §15.3.4), so an anchor placeholder drops them.
+		if n.Tag == "a" && (d.Property == "cursor" || d.Property == "color" || d.Property == "text-decoration") {
 			if _, ok := n.Attr("href"); !ok {
 				continue
 			}
@@ -1452,15 +1452,8 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	if v, ok := m["background"]; ok {
 		// Every background shorthand resets its omitted color to transparent.
 		cs.Background, cs.HasBackground = qui.Color{}, true
-		// Simplification: treat `background` as a color if it parses as one. Try the whole
-		// value first (so functional colors like rgb()/hsl() with internal
-		// spaces/commas survive), then fall back to the first field.
-		if c, ok := parseColor(strings.TrimSpace(v)); ok {
-			cs.Background, cs.HasBackground = c, true
-		} else if fields := strings.Fields(v); len(fields) > 0 {
-			if c, ok := parseColor(fields[0]); ok {
-				cs.Background, cs.HasBackground = c, true
-			}
+		if c, ok := backgroundShorthandColor(v); ok {
+			cs.Background = c
 		}
 	}
 	if v, ok := m["background-color"]; ok {
@@ -1491,7 +1484,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 
 	// --- effects: box-shadow / opacity / transform ---
 	if v, ok := m["box-shadow"]; ok {
-		if layers := parseBoxShadows(v, fs); len(layers) > 0 {
+		if layers := parseBoxShadowsColor(v, fs, cs.Color); len(layers) > 0 {
 			cs.Shadow, cs.HasShadow = layers[0], true
 			if len(layers) > 1 {
 				cs.ExtraShadows = layers[1:]
@@ -1535,8 +1528,9 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	cs.Mask, _ = parseMask(m, fs)
 	parseListAndCounters(n, m, cs)
 	if v, ok := m["transform-origin"]; ok && cs.Transform != nil {
-		if ox, oy, ok := parseTransformOrigin(v); ok {
-			cs.Transform.ox, cs.Transform.oy, cs.Transform.hasOrigin = ox, oy, true
+		if o, ok := parseTransformOrigin(v, fs); ok {
+			t := cs.Transform
+			t.ox, t.oy, t.oxPx, t.oyPx, t.hasOrigin = o.fx, o.fy, o.px, o.py, true
 		}
 	}
 
@@ -2322,6 +2316,25 @@ func borderStyleKeyword(tok string) (qui.BorderStyle, bool) {
 // parsePercentFraction parses a bare top-level percentage ("50%") into a
 // fraction (0.5). Unlike parsePercentage it does not clamp, and it rejects
 // anything that isn't exactly `<number>%` (calc/min/max keep their own path).
+// backgroundShorthandColor finds the <color> of a `background` shorthand.
+// Only the final layer may carry one (css-backgrounds-3 §3.10, <final-bg-
+// layer>), anywhere among that layer's components: `url(a.png) #f5f5f5
+// no-repeat` and `none, linear-gradient(…) red` both set it.
+func backgroundShorthandColor(v string) (qui.Color, bool) {
+	layers := splitTopLevel(v, ',')
+	last := strings.TrimSpace(layers[len(layers)-1])
+	for _, tok := range fieldsTopLevel(last) {
+		low := strings.ToLower(tok)
+		if strings.Contains(low, "gradient(") || strings.HasPrefix(low, "url(") || strings.HasPrefix(low, "image-set(") {
+			continue
+		}
+		if c, ok := parseColor(tok); ok {
+			return c, true
+		}
+	}
+	return qui.Color{}, false
+}
+
 func parsePercentFraction(v string) (float32, bool) {
 	v = strings.TrimSpace(v)
 	if !strings.HasSuffix(v, "%") {
@@ -2434,8 +2447,8 @@ func parseBoxRelative(m map[string]string, prop string, fs, ref float32) qui.Ins
 //   - reset:    `auto` / CSS-wide `initial` — drop any inherited declaration
 //     and hand the decision back to the widget's built-in shape.
 //   - declared: a recognized keyword. Keywords qui has no native shape for
-//     (move / grab / not-allowed / wait / help / zoom-* /
-//     none) still count as declared and degrade to CursorDefault: the author
+//     (move / grab / not-allowed / wait / help / zoom-*) still count as
+//     declared and degrade to CursorDefault (`none` hides it): the author
 //     said "not text here", and suppressing a nested I-beam is the part of
 //     that intent qui can honor. GLFW 3.3 only offers six standard shapes,
 //     so widening the set means adding CursorShape values plus cocoa/glfw
@@ -2468,7 +2481,10 @@ func parseCursor(v string) (shape qui.CursorShape, declared, reset bool) {
 			return qui.CursorResizeNWSE, true, false
 		case "nesw-resize", "ne-resize", "sw-resize":
 			return qui.CursorResizeNESW, true, false
-		case "default", "none", "context-menu", "help", "progress", "wait",
+		case "none":
+			// css-ui-4 §5.2: "No cursor is rendered."
+			return qui.CursorHidden, true, false
+		case "default", "context-menu", "help", "progress", "wait",
 			"move", "grab", "grabbing", "not-allowed", "no-drop", "alias",
 			"copy", "all-scroll", "zoom-in", "zoom-out":
 			// Recognized, but no native shape → declared + degraded.

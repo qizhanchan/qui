@@ -572,13 +572,10 @@ func (i *Image) Draw(canvas Canvas) {
 		canvas.DrawImage(i.Image, b)
 		return
 	}
-	sc := b.W / iw
-	if h := b.H / ih; (i.Fit == ImageContain && h < sc) || (i.Fit == ImageCover && h > sc) {
-		sc = h
-	}
+	sc, crop := FitScale(i.Fit, iw, ih, b.W, b.H)
 	dw, dh := iw*sc, ih*sc
 	dst := Rect{X: b.X + (b.W-dw)/2, Y: b.Y + (b.H-dh)/2, W: dw, H: dh}
-	if i.Fit == ImageCover {
+	if crop && (dw > b.W || dh > b.H) {
 		// Crop overflow to the box.
 		depth := canvas.Save()
 		canvas.ClipRect(b)

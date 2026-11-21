@@ -252,44 +252,100 @@ func parseHexColor(s string) (qui.Color, bool) {
 	return qui.Color{}, false
 }
 
+// parseRGBColor parses rgb() / rgba() strictly (css-color-4 §5.1): the
+// legacy comma form takes three numbers or three percentages plus an
+// optional alpha; the modern space form takes any mix of number /
+// percentage / none, then an optional `/ alpha`. Anything else — a stray
+// token, a missing channel, relative `rgb(from …)` — fails the whole
+// color, so the declaration does not silently become black.
 func parseRGBColor(s string) (qui.Color, bool) {
 	open := strings.IndexByte(s, '(')
-	closeI := strings.IndexByte(s, ')')
-	if open < 0 || closeI < 0 || closeI < open {
+	if open < 0 || !strings.HasSuffix(s, ")") {
 		return qui.Color{}, false
 	}
-	fields := strings.FieldsFunc(s[open+1:closeI], func(r rune) bool {
-		return r == ',' || r == ' ' || r == '/'
-	})
-	if len(fields) < 3 {
+	if fn := strings.TrimSpace(s[:open]); fn != "rgb" && fn != "rgba" {
 		return qui.Color{}, false
 	}
-	r := parseColorComponent(fields[0])
-	g := parseColorComponent(fields[1])
-	b := parseColorComponent(fields[2])
-	a := float32(1)
-	if len(fields) >= 4 {
-		// parseAlpha takes a percentage too (`rgb(0 0 0 / 50%)`) and
-		// clamps to [0,1], matching parseHSLColor.
-		if v, ok := parseAlpha(fields[3]); ok {
-			a = v
+	inner := s[open+1 : len(s)-1]
+	var ch [3]string
+	alpha := ""
+	legacy := strings.Contains(inner, ",")
+	if legacy {
+		parts := strings.Split(inner, ",")
+		if len(parts) != 3 && len(parts) != 4 {
+			return qui.Color{}, false
+		}
+		for i := range parts {
+			parts[i] = strings.TrimSpace(parts[i])
+			if parts[i] == "" || strings.ContainsAny(parts[i], " \t\n/") {
+				return qui.Color{}, false
+			}
+		}
+		copy(ch[:], parts[:3])
+		if len(parts) == 4 {
+			alpha = parts[3]
+		}
+		// All three channels are numbers or all are percentages.
+		pct := strings.HasSuffix(ch[0], "%")
+		for _, c := range ch[1:] {
+			if strings.HasSuffix(c, "%") != pct {
+				return qui.Color{}, false
+			}
+		}
+	} else {
+		main, a, hasSlash := strings.Cut(inner, "/")
+		f := strings.Fields(main)
+		if len(f) != 3 {
+			return qui.Color{}, false
+		}
+		copy(ch[:], f)
+		if hasSlash {
+			af := strings.Fields(a)
+			if len(af) != 1 {
+				return qui.Color{}, false
+			}
+			alpha = af[0]
 		}
 	}
-	return qui.Color{R: r, G: g, B: b, A: a}, true
+	var rgb [3]float32
+	for i, c := range ch {
+		v, ok := parseRGBChannel(c, !legacy)
+		if !ok {
+			return qui.Color{}, false
+		}
+		rgb[i] = v
+	}
+	a := float32(1)
+	if alpha != "" {
+		if alpha == "none" && !legacy {
+			a = 0
+		} else if v, ok := parseAlpha(alpha); ok {
+			a = v
+		} else {
+			return qui.Color{}, false
+		}
+	}
+	return qui.Color{R: rgb[0], G: rgb[1], B: rgb[2], A: a}, true
 }
 
-func parseColorComponent(s string) float32 {
-	s = strings.TrimSpace(s)
+// parseRGBChannel parses one rgb() channel to 0..1: a number (0..255) or
+// a percentage, clamped; `none` (modern syntax only) is 0.
+func parseRGBChannel(s string, allowNone bool) (float32, bool) {
+	if s == "none" {
+		return 0, allowNone
+	}
 	if strings.HasSuffix(s, "%") {
-		if v, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 32); err == nil {
-			return clamp01(float32(v) / 100)
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 32)
+		if err != nil {
+			return 0, false
 		}
-		return 0
+		return clamp01(float32(v) / 100), true
 	}
-	if v, err := strconv.ParseFloat(s, 32); err == nil {
-		return clamp01(float32(v) / 255)
+	v, ok := parseNumber(s)
+	if !ok {
+		return 0, false
 	}
-	return 0
+	return clamp01(v / 255), true
 }
 
 func hexByte(s string) (int, bool) {

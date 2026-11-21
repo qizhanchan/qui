@@ -280,7 +280,7 @@ func applyBox(box *widgets.Box, cs *ComputedStyle, forceContainingBlock bool) {
 		box.Transform = &widgets.BoxTransform{
 			TX: t.tx, TY: t.ty, Rotate: t.rotate, SX: t.sx, SY: t.sy,
 			KX: t.kx, KY: t.ky, Matrix: t.matrix,
-			OX: t.ox, OY: t.oy, HasOrigin: t.hasOrigin,
+			OX: t.ox, OY: t.oy, OXPx: t.oxPx, OYPx: t.oyPx, HasOrigin: t.hasOrigin,
 		}
 		if ops := t.ops; len(ops) > 0 {
 			box.Transform.Resolve = func(w, h float32) qui.Matrix { return resolveTransformOps(ops, w, h) }
@@ -1099,7 +1099,9 @@ func applyStacking(box *widgets.Box, cs *ComputedStyle) {
 	op := cs.Opacity
 	box.StackingContext = box.Positioned && cs.ZIndexSet ||
 		cs.Position == "fixed" || cs.Position == "sticky" ||
-		(op > 0 && op < 1) || cs.Transform != nil || cs.Filter != nil ||
+		// Any opacity below 1, 0 included, makes a stacking context
+		// (css-color-4 §11.2).
+		(cs.HasOpacity && op < 1) || cs.Transform != nil || cs.Filter != nil ||
 		cs.ClipPath != nil || cs.Mask != nil || cs.BackdropFilter != nil ||
 		strings.EqualFold(strings.TrimSpace(cs.raw["isolation"]), "isolate")
 }
