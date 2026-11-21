@@ -180,9 +180,9 @@ func TestCalcSignsAndNestedFunctions(t *testing.T) {
 
 func TestFlexShorthandForms(t *testing.T) {
 	for in, want := range map[string][3]string{
-		"1":         {"1", "1", "0"},
+		"1":         {"1", "1", "0%"},
 		"2 200px":   {"2", "1", "200px"},
-		"2 3":       {"2", "3", "0"},
+		"2 3":       {"2", "3", "0%"},
 		"200px":     {"1", "1", "200px"},
 		"auto":      {"1", "1", "auto"},
 		"none":      {"0", "0", "auto"},

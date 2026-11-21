@@ -3123,6 +3123,8 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		} else {
 			contentLayout = gridLayout(cs, len(e.renderKids()))
 		}
+	} else if isFlexDisplay(cs.Display) && e.web() && os.Getenv("QUI_OLD_FLEX") != "1" {
+		contentLayout = cssFlex{el: e, cs: cs}
 	} else {
 		contentLayout = chooseLayout(cs)
 	}

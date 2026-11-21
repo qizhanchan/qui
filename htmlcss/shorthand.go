@@ -360,7 +360,7 @@ func expandFlex(v string, m map[string]string) {
 			shrink = "1"
 		}
 		if basis == "" {
-			basis = "0"
+			basis = "0%" // css-flexbox-1 §7.1.1: an omitted basis is 0 — Chrome's 0%
 		}
 	}
 	setIfAbsent(m, "flex-grow", grow)

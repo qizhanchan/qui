@@ -526,6 +526,14 @@ func (c *Container) layoutAbsoluteDescendants(cb Rect) {
 	}
 }
 
+// StaticPositioner is implemented by a layout engine that decides its
+// container's absolutely positioned children's static positions (a CSS
+// flex container aligns one as its sole item). The point is the child's
+// margin-box start corner; content is the container's content box.
+type StaticPositioner interface {
+	StaticPosition(child Widget, content Rect) (Point, bool)
+}
+
 // AbsoluteCBProvider is implemented by a layout engine that gives its
 // container's absolutely positioned children a containing block other than
 // the padding box — a CSS grid's grid area (css-grid-2 §9.1). padding is
@@ -559,6 +567,12 @@ func (c *Container) recordStaticPositions(content Rect) {
 		sp, ok := ch.(interface{ SetStaticPosition(Point) })
 		if !ok {
 			continue
+		}
+		if spr, ok := c.LayoutEngine.(StaticPositioner); ok {
+			if p, ok := spr.StaticPosition(ch, content); ok {
+				sp.SetStaticPosition(p)
+				continue
+			}
 		}
 		p := Point{X: content.X, Y: content.Y}
 		if a, ok := ch.(interface{ StaticAnchor() Widget }); ok {
