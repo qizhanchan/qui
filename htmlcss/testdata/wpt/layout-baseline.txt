@@ -8,7 +8,7 @@
 # css/css-sizing                   files   97  pass   19  fail   54  needs-js   24  (pass 19/73 runnable)
 # css/CSS2/normal-flow             files   12  pass    4  fail    0  needs-js    8  (pass 4/4 runnable)
 # css/CSS2/margin-padding-clear    files    0  pass    0  fail    0  needs-js    0  (pass 0/0 runnable)
-# css/css-tables                   files   45  pass    9  fail   32  needs-js    4  (pass 9/41 runnable)
+# css/css-tables                   files   45  pass   11  fail   30  needs-js    4  (pass 11/41 runnable)
 # css/CSS2/floats                  files    4  pass    4  fail    0  needs-js    0  (pass 4/4 runnable)
 # css/CSS2/positioning             files    1  pass    1  fail    0  needs-js    0  (pass 1/1 runnable)
 # css/CSS2/linebox                 files    1  pass    0  fail    1  needs-js    0  (pass 0/1 runnable)
@@ -18,8 +18,8 @@
 # css/css-text                     files    7  pass    1  fail    5  needs-js    1  (pass 1/6 runnable)
 # css/css-logical                  files    4  pass    0  fail    4  needs-js    0  (pass 0/4 runnable)
 # css/css-align/blocks             files   34  pass   15  fail   13  needs-js    6  (pass 15/28 runnable)
-# merged/03 §5 set                 files  255  pass   62  fail  149  needs-js   44  (pass 62/211 runnable)
-# total                            files 1127  pass  514  fail  386  needs-js  227  (pass 514/900 runnable)
+# merged/03 §5 set                 files  255  pass   64  fail  147  needs-js   44  (pass 64/211 runnable)
+# total                            files 1127  pass  516  fail  384  needs-js  227  (pass 516/900 runnable)
 #
 css/CSS2/floats/zero-space-between-floats-001.html	pass
 css/CSS2/floats/zero-space-between-floats-002.html	pass
@@ -1098,7 +1098,7 @@ css/css-sizing/table-percentage-min-width-below-float.html	pass
 css/css-sizing/table-percentage-min-width-beside-float.html	pass
 css/css-tables/absolute-tables-001.html	fail	span.cell clientWidth: got 0 want 40
 css/css-tables/absolute-tables-002.html	fail	table.table.horizontal width: got 50 want 208
-css/css-tables/absolute-tables-003.html	fail	td.cell width: got 4 want 46
+css/css-tables/absolute-tables-003.html	fail	table.table.vertical width: got 50 want 108
 css/css-tables/absolute-tables-004.html	fail	table.table height: got 50 want 208
 css/css-tables/absolute-tables-005.html	fail	table.table height: got 50 want 108
 css/css-tables/absolute-tables-height-001.html	fail	table.table height: got 0 want 50
@@ -1113,15 +1113,15 @@ css/css-tables/dynamic-rowspan-change.html	needs-js	script logic: ; document.que
 css/css-tables/fixed-layout-calc-width-001.html	fail	td width: got 120 want 100
 css/css-tables/fixed-layout-excess-width-distribution-001.html	fail	td width: got 20 want 180
 css/css-tables/fractional-percent-width.html	pass
-css/css-tables/height-distribution/extra-height-given-to-all-row-groups-003.html	fail	tbody height: got 10 want 50
-css/css-tables/height-distribution/extra-height-given-to-all-row-groups-004.html	fail	thead height: got 10 want 50
+css/css-tables/height-distribution/extra-height-given-to-all-row-groups-003.html	pass
+css/css-tables/height-distribution/extra-height-given-to-all-row-groups-004.html	pass
 css/css-tables/percent-height-overflow-auto-in-restricted-block-size-cell.html	pass
 css/css-tables/percent-width-ignored-001.tentative.html	fail	td width: got 260 want 100
 css/css-tables/percent-width-ignored-002.tentative.html	pass
 css/css-tables/percent-width-ignored-003.tentative.html	fail	td width: got 260 want 100
 css/css-tables/table-min-max-width-intrinsic-contribution.html	fail	div.container width: got 50 want 100
 css/css-tables/tentative/baseline-table.html	fail	table offsetTop: got 40 want 10
-css/css-tables/tentative/baseline-td.html	fail	div.m offsetTop: got 13 want 25
+css/css-tables/tentative/baseline-td.html	fail	div.m offsetTop: got -280 want 0
 css/css-tables/tentative/caption.html	fail	caption width: got 33 want 50
 css/css-tables/tentative/col-collapse-table-size.html	pass
 css/css-tables/tentative/colgroup-col.html	fail	td width: got 18 want 100

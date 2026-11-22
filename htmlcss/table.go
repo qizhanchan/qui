@@ -627,7 +627,21 @@ func (t *tableLayout) Measure(children []qui.Widget, avail qui.Size) qui.Size {
 
 func (t *tableLayout) Apply(children []qui.Widget, bounds qui.Rect) {
 	children = t.gridItems(children)
-	t.resolved(children, bounds.W).ApplyWithRows(children, bounds, func(bands []qui.Rect) {
+	g := t.resolved(children, bounds.W)
+	if t.owner.web() && len(t.rows) > 0 {
+		// A table taller than its rows gives the rows the extra height
+		// (css-tables-3 §3.10 height distribution).
+		if nat := g.Measure(children, qui.Size{W: bounds.W}).H; bounds.H > nat+0.5 {
+			var heights []float32
+			g.ApplyWithRows(children, bounds, func(bands []qui.Rect) {
+				for _, b := range bands {
+					heights = append(heights, b.H)
+				}
+			})
+			g = t.distributeExtraHeight(g, heights, bounds.H-nat)
+		}
+	}
+	g.ApplyWithRows(children, bounds, func(bands []qui.Rect) {
 		t.partRects = make(map[*El]qui.Rect)
 		for i, row := range t.rows {
 			if i+t.rowOffset >= len(bands) {
@@ -1238,4 +1252,30 @@ func tableSpacing(cs *ComputedStyle) (h, v float32) {
 		}
 	}
 	return h, v
+}
+
+// distributeExtraHeight raises the data rows' minimum heights so they
+// share extra in proportion to their heights (evenly when they have
+// none), whatever group they are in (css-tables-3 §3.10; WPT
+// extra-height-given-to-all-row-groups).
+func (t *tableLayout) distributeExtraHeight(g qui.GridLayout, heights []float32, extra float32) qui.GridLayout {
+	g.Rows = append([]qui.GridTrack(nil), g.Rows...)
+	var idx []int
+	for i := range t.rows {
+		if k := i + t.rowOffset; k < len(heights) && k < len(g.Rows) {
+			idx = append(idx, k)
+		}
+	}
+	var total float32
+	for _, k := range idx {
+		total += heights[k]
+	}
+	for _, k := range idx {
+		add := extra / float32(len(idx))
+		if total > 0 {
+			add = extra * heights[k] / total
+		}
+		g.Rows[k].Min = max(g.Rows[k].Min, heights[k]+add)
+	}
+	return g
 }
