@@ -925,7 +925,7 @@ func (f cssFlex) alignCross(ln *fLine) {
 		case it.autoM[3]:
 			off = 0
 		default:
-			off = crossAlignOffset(f.alignSelf(it), free, wrapRev)
+			off = crossAlignOffset(f.selfCrossAlign(it), free, wrapRev)
 		}
 		it.crossPos = off + it.m[2]
 	}
@@ -1083,6 +1083,22 @@ func (f cssFlex) baselineItems(lines []*fLine, wrapRev, rtl bool) (out [2]qui.Wi
 		out[1], last[1] = it.w, true
 	}
 	return
+}
+
+// selfCrossAlign is the item's align-self with self-start / self-end
+// resolved by its own writing mode and direction (css-align-3 §4.1)
+// against the container's cross-start side.
+func (f cssFlex) selfCrossAlign(it *fItem) string {
+	a := f.alignSelf(it)
+	if it.cs == nil || !strings.Contains(a, "self-") {
+		return a
+	}
+	fx, fy := it.cs.selfStartFlips()
+	flip := fy
+	if f.column() {
+		flip = fx != (f.cs.Direction == "rtl")
+	}
+	return selfSideIn(strings.TrimPrefix(strings.TrimPrefix(a, "unsafe "), "safe "), flip)
 }
 
 // crossAlignOffset is an item's cross-axis offset for an align-self value
@@ -1292,7 +1308,7 @@ func (f cssFlex) StaticPosition(child qui.Widget, content qui.Rect) (qui.Point, 
 		mainOff = mainFree - mainOff // measured from main-start
 	}
 	it := &fItem{w: child, cs: e.lastCS, st: st}
-	crossOff := crossAlignOffset(f.alignSelf(it), crossFree, f.wrapMode() == "wrap-reverse")
+	crossOff := crossAlignOffset(f.selfCrossAlign(it), crossFree, f.wrapMode() == "wrap-reverse")
 	var x, y float32
 	if f.column() {
 		x, y = crossOff, mainOff
