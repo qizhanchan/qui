@@ -391,6 +391,19 @@ func (w wmLayout) fallbackInline() float32 {
 	return vp[0]
 }
 
+// definiteInline is an orthogonal flow's specified inline size: its
+// content-box height in the parent's space.
+func (w wmLayout) definiteInline() (float32, bool) {
+	cs := w.el.lastCS
+	if cs == nil || !cs.HasHeight {
+		return 0, false
+	}
+	if cs.BoxSizing == "border-box" {
+		return max(cs.Height-w.el.Style().ContentInsets().Vertical(), 0), true
+	}
+	return cs.Height, true
+}
+
 func (w wmLayout) Measure(children []qui.Widget, avail qui.Size) qui.Size {
 	in := w.innerSize(avail)
 	m, ok := w.inner.(qui.LayoutMeasurer)
@@ -403,6 +416,14 @@ func (w wmLayout) Measure(children []qui.Widget, avail qui.Size) qui.Size {
 	// An orthogonal flow's inline size is fit-content within the available
 	// inline space, the initial containing block's when indefinite
 	// (css-writing-modes-4 §7.3).
+	if h, ok := w.definiteInline(); ok && in.W <= 0 && !w.el.isFlexItem() {
+		// A definite height in the parent's space is the flow's inline
+		// size when the parent offers none (a flex container sizes its
+		// items' main size itself, probing content sizes this way).
+		out := m.Measure(children, qui.Size{W: h})
+		out.W = h
+		return w.innerSize(out)
+	}
 	if in.W <= 0 {
 		in.W = w.fallbackInline()
 	}
@@ -431,8 +452,8 @@ func (w wmLayout) blockExtent(children []qui.Widget) float32 {
 		return 0
 	}
 	inline := w.fallbackInline()
-	if cs := w.el.lastCS; cs != nil && cs.HasHeight {
-		inline = max(cs.Height-w.el.Style().ContentInsets().Vertical(), 0)
+	if h, ok := w.definiteInline(); ok {
+		inline = h
 	}
 	return m.Measure(children, qui.Size{W: inline}).H
 }
@@ -595,4 +616,14 @@ func (cs *ComputedStyle) centralBaseline() bool {
 // baseline sits mirrored within each line (Blink IsFlippedLinesWritingMode).
 func (cs *ComputedStyle) flippedLines() bool {
 	return cs != nil && cs.WritingMode == wmVerticalLR && cs.SidewaysText
+}
+
+// isFlexItem reports an element whose parent is a flex container.
+func (e *El) isFlexItem() bool {
+	p := e.elParent
+	if p == nil || p.lastCS == nil {
+		return false
+	}
+	_, ok := p.LayoutEngine.(cssFlex)
+	return ok || strings.HasSuffix(p.lastCS.Display, "flex")
 }

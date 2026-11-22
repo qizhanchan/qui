@@ -1816,7 +1816,7 @@ func (g cssGrid) selfAlign(it *gItem, column bool) string {
 	v = strings.TrimPrefix(strings.TrimPrefix(v, "unsafe "), "safe ")
 	v = strings.TrimSuffix(strings.TrimSuffix(v, " unsafe"), " safe")
 	if v == "" || v == "normal" {
-		if e, ok := it.w.(*El); ok && (e.isImg() || e.hasNaturalSize()) {
+		if e, ok := it.w.(*El); ok && (e.isImg() || e.hasNaturalSize() || e.plainCanvas()) {
 			return "start"
 		}
 		return "stretch"
@@ -2119,8 +2119,18 @@ func (g cssGrid) itemRect(it *gItem, area qui.Rect, rtl bool) qui.Rect {
 	m := st.Margin
 	in := qui.Rect{X: area.X + m.Left, Y: area.Y + m.Top, W: max(area.W-m.Horizontal(), 0), H: max(area.H-m.Vertical(), 0)}
 	w := g.itemWidth(it, in.W)
+	var rep qui.Size
+	if e, ok := it.w.(*El); ok && e.ratioReplaced() && !(st.Width > 0 || st.WidthSet || st.WidthPct > 0) && !g.selfStretch(it, true) {
+		// A replaced item keeps its ratio under min / max constraints
+		// that resolve against its grid area (CSS 2.1 §10.4 table).
+		if sz, ok := e.replacedSize(qui.Size{W: in.W, H: in.H}); ok {
+			w, rep = sz.W, sz
+		}
+	}
 	var h float32
 	switch {
+	case rep.H > 0 && !(st.Height > 0 || st.HeightSet || st.HeightPct > 0) && !g.selfStretch(it, false):
+		h = rep.H
 	case st.Height > 0 || st.HeightSet:
 		h = clampH(st, st.Height)
 	case st.HeightPct > 0:

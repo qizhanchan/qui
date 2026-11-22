@@ -357,10 +357,10 @@ type ComputedStyle struct {
 	// box sits in a vertical space (intoSpace swaps the axes).
 	heightKeyword, minHeightKeyword, maxHeightKeyword string
 	minHeightPctOffset, maxHeightPctOffset            float32
-	FlexBasisPct, FlexBasisPctOffset     float32 // a percentage flex-basis (and its calc() px)   // z-index is an integer, not auto
-	InlineStatic                         bool    // an inline-level box blockified by absolute/fixed (its static position is on the line)
-	Top, Right, Bottom, Left             float32
-	HasTop, HasRight, HasBottom, HasLeft bool
+	FlexBasisPct, FlexBasisPctOffset                  float32 // a percentage flex-basis (and its calc() px)   // z-index is an integer, not auto
+	InlineStatic                                      bool    // an inline-level box blockified by absolute/fixed (its static position is on the line)
+	Top, Right, Bottom, Left                          float32
+	HasTop, HasRight, HasBottom, HasLeft              bool
 	// InsetPct holds percentage insets (top, right, bottom, left) as
 	// fractions of the containing block, resolved at layout time; the
 	// matching Has* is set and the px field stays 0.
@@ -2091,6 +2091,9 @@ func resolveHeightDefiniteness(n *Node, cs, parent *ComputedStyle) {
 	root := parent == nil || n.Tag == "html"
 	outOfFlow := cs.Position == "absolute" || cs.Position == "fixed"
 	parentDefinite := root || (parent != nil && parent.HeightDefinite)
+	// A grid item's percentages resolve against its grid area, which
+	// track sizing makes definite (css-grid-2 §6.1 / §11.1).
+	gridItem := parent != nil && isGridDisplay(parent.Display)
 	// A stretched item of a row flex container takes the container's
 	// resolved cross size, which is definite for its descendants even
 	// when the flex line was sized from its content.
@@ -2101,10 +2104,10 @@ func resolveHeightDefiniteness(n *Node, cs, parent *ComputedStyle) {
 	if cs.HeightPct > 0 && !parentDefinite && !outOfFlow {
 		cs.HeightPct = 0
 	}
-	if cs.MinHeightPct > 0 && !parentDefinite && !outOfFlow {
+	if cs.MinHeightPct > 0 && !parentDefinite && !outOfFlow && !gridItem {
 		cs.MinHeightPct = 0
 	}
-	if cs.MaxHeightPct > 0 && !parentDefinite && !outOfFlow {
+	if cs.MaxHeightPct > 0 && !parentDefinite && !outOfFlow && !gridItem {
 		cs.MaxHeightPct = 0
 	}
 	// The root's percentages resolve against the viewport (the initial

@@ -643,9 +643,17 @@ func (e *El) resolveChildPctMargins(border qui.Size) {
 		// The children's inline axis is this box's vertical one.
 		cbW = max(border.H-ins.Vertical(), 0)
 		if border.H <= 0 {
-			cbW = defaultViewport()[1]
-			if e.engine != nil {
-				cbW = e.engine.viewport()[1]
+			if wl, ok := e.LayoutEngine.(wmLayout); ok {
+				if h, ok := wl.definiteInline(); ok {
+					cbW = h
+				} else {
+					cbW = wl.fallbackInline()
+				}
+			} else {
+				cbW = defaultViewport()[1]
+				if e.engine != nil {
+					cbW = e.engine.viewport()[1]
+				}
 			}
 		}
 	}
@@ -3168,7 +3176,7 @@ func (e *El) ResolveRelativeSize(cb qui.Size) (size qui.Size, width, height bool
 	// their intrinsic ratio. Measuring again at the resolved used width
 	// would apply that percentage twice when determining the auto height.
 	if cs := e.lastCS; cs != nil && cs.widthExpr == "" && cs.heightExpr == "" &&
-		(e.web() && e.isImg() && e.iconSrc == nil || e.hasNaturalSize()) {
+		e.ratioReplaced() {
 		if sz, ok := e.replacedSize(cb); ok {
 			return sz, true, true
 		}
@@ -5658,7 +5666,7 @@ func (e *El) Measure(available qui.Size) qui.Size {
 		m.H = h
 		return m
 	}
-	if e.web() && e.isImg() && e.iconSrc == nil || e.hasNaturalSize() {
+	if e.ratioReplaced() {
 		if sz, ok := e.replacedSize(available); ok {
 			return sz
 		}
@@ -5738,8 +5746,23 @@ func (fillLayout) Measure(children []qui.Widget, avail qui.Size) qui.Size {
 	return out
 }
 
+// ratioReplaced reports a replaced element sized by CSS replaced-element
+// rules (replacedSize): a picture, a custom element with a natural size,
+// or a plain <canvas> (its width / height attributes are its natural size).
+func (e *El) ratioReplaced() bool {
+	return e.web() && e.isImg() && e.iconSrc == nil || e.hasNaturalSize() || e.plainCanvas()
+}
+
+// plainCanvas is a web <canvas> drawn by the page (no hosted widget).
+func (e *El) plainCanvas() bool {
+	return e.web() && e.tag == "canvas" && e.canvasUser == nil && !e.hostsWidget
+}
+
 // naturalImageSize is the loaded picture's intrinsic size.
 func (e *El) naturalImageSize() (qui.Size, bool) {
+	if e.plainCanvas() {
+		return qui.Size{W: canvasAttrDim(e, "width", 300), H: canvasAttrDim(e, "height", 150)}, true
+	}
 	if def, ok := lookupElement(e.tag); ok && def.NaturalSize != nil {
 		if e.canvasUser == nil {
 			return qui.Size{}, false
@@ -5908,6 +5931,11 @@ func (e *El) replacedSize(avail qui.Size) (qui.Size, bool) {
 	if cs == nil || !ok {
 		return qui.Size{}, false
 	}
+	if cs.space.vertical() {
+		// Laid out in a vertical writing mode's space: the natural
+		// width runs along y there.
+		nat.W, nat.H = nat.H, nat.W
+	}
 	ins := e.Style().ContentInsets()
 	box := func(px float32) float32 { // a declared border-box size → content
 		if cs.BoxSizing == "border-box" {
@@ -5962,6 +5990,11 @@ func (e *El) replacedSize(avail qui.Size) (qui.Size, bool) {
 		h = w / ratio
 	default:
 		w, h = nat.W, nat.H
+		if cs.AspectRatio > 0 && !strings.HasPrefix(strings.TrimSpace(cs.raw["aspect-ratio"]), "auto") {
+			// A preferred ratio without auto overrides the natural one
+			// (css-sizing-4 §aspect-ratio): the natural width transfers.
+			h = w / ratio
+		}
 	}
 	maxW := float32(0)
 	if cs.MaxWidth > 0 {
@@ -5981,8 +6014,14 @@ func (e *El) replacedSize(avail qui.Size) (qui.Size, bool) {
 			h = w / ratio
 		}
 	}
-	if cs.MaxHeight > 0 && h > boxH(cs.MaxHeight) {
-		h = boxH(cs.MaxHeight)
+	maxH := float32(0)
+	if cs.MaxHeight > 0 {
+		maxH = boxH(cs.MaxHeight)
+	} else if cs.MaxHeightPct > 0 && avail.H > 0 && avail.H < 1e6 {
+		maxH = max(boxH(cs.MaxHeightPct*avail.H+cs.maxHeightPctOffset), 0.001)
+	}
+	if maxH > 0 && h > maxH {
+		h = maxH
 		if !hasW {
 			w = h * ratio
 		}

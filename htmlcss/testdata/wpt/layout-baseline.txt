@@ -2,10 +2,10 @@
 # Regenerate: QUI_WPT_UPDATE=1 go test ./htmlcss -run TestWPTLayoutBaseline
 #
 # css/css-flexbox                  files  232  pass  131  fail   60  needs-js   41  (pass 131/191 runnable)
-# css/css-grid                     files  567  pass  306  fail  119  needs-js  142  (pass 306/425 runnable)
+# css/css-grid                     files  567  pass  307  fail  118  needs-js  142  (pass 307/425 runnable)
 # css/css-align                    files  107  pass   68  fail   33  needs-js    6  (pass 68/101 runnable)
 # css/css-position                 files    4  pass    1  fail    2  needs-js    1  (pass 1/3 runnable)
-# css/css-sizing                   files   97  pass   20  fail   53  needs-js   24  (pass 20/73 runnable)
+# css/css-sizing                   files   97  pass   21  fail   52  needs-js   24  (pass 21/73 runnable)
 # css/CSS2/normal-flow             files   12  pass    4  fail    0  needs-js    8  (pass 4/4 runnable)
 # css/CSS2/margin-padding-clear    files    0  pass    0  fail    0  needs-js    0  (pass 0/0 runnable)
 # css/css-tables                   files   45  pass   11  fail   30  needs-js    4  (pass 11/41 runnable)
@@ -18,8 +18,8 @@
 # css/css-text                     files    7  pass    1  fail    5  needs-js    1  (pass 1/6 runnable)
 # css/css-logical                  files    4  pass    0  fail    4  needs-js    0  (pass 0/4 runnable)
 # css/css-align/blocks             files   34  pass   15  fail   13  needs-js    6  (pass 15/28 runnable)
-# merged/03 §5 set                 files  255  pass   65  fail  146  needs-js   44  (pass 65/211 runnable)
-# total                            files 1127  pass  555  fail  345  needs-js  227  (pass 555/900 runnable)
+# merged/03 §5 set                 files  255  pass   66  fail  145  needs-js   44  (pass 66/211 runnable)
+# total                            files 1127  pass  557  fail  343  needs-js  227  (pass 557/900 runnable)
 #
 css/CSS2/floats/zero-space-between-floats-001.html	pass
 css/CSS2/floats/zero-space-between-floats-002.html	pass
@@ -468,7 +468,7 @@ css/css-grid/alignment/grid-align-baseline-nested-intrinsic-sizing-001.html	pass
 css/css-grid/alignment/grid-align-baseline-overflow-001.html	fail	div offsetTop: got -20 want 10
 css/css-grid/alignment/grid-align-baseline-overflow-002.html	fail	div offsetLeft: got -10 want 10
 css/css-grid/alignment/grid-align-baseline-overflow-003.html	fail	div offsetLeft: got -10 want 10
-css/css-grid/alignment/grid-align-baseline-single-item-001.html	fail	div.grid height: got 200 want 75
+css/css-grid/alignment/grid-align-baseline-single-item-001.html	pass
 css/css-grid/alignment/grid-align-baseline-table-001.html	fail	div offsetTop: got 75 want 70
 css/css-grid/alignment/grid-align-baseline-table-002.html	fail	div offsetLeft: got 70 want 115
 css/css-grid/alignment/grid-align-baseline-table-003.html	fail	div offsetLeft: got 50 want 45
@@ -1004,8 +1004,8 @@ css/css-sizing/aspect-ratio/aspect-ratio-minimum-size-single-axis-scroll-contain
 css/css-sizing/aspect-ratio/box-sizing-dimensions.html	fail	img.item.aspect.border-box height: got 70 want 50
 css/css-sizing/aspect-ratio/box-sizing-squashed.html	fail	img.item.horizontal height: got 45 want 40
 css/css-sizing/aspect-ratio/fractional-aspect-ratio.html	pass
-css/css-sizing/aspect-ratio/replaced-element-042.html	fail	canvas height: got 70 want 50
-css/css-sizing/aspect-ratio/replaced-element-043.html	fail	canvas height: got 10 want 5
+css/css-sizing/aspect-ratio/replaced-element-042.html	fail	canvas width: got 20 want 50
+css/css-sizing/aspect-ratio/replaced-element-043.html	fail	canvas width: got 15 want 20
 css/css-sizing/aspect-ratio/replaced-element-044.html	pass
 css/css-sizing/aspect-ratio/replaced-element-intrinsic-contribution-transferred-min-width-001.html	fail	div.container width: got 100 want 200
 css/css-sizing/available-height-for-replaced-content-001.html	fail	img height: got 0 want 20
@@ -1019,7 +1019,7 @@ css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-032.html	needs-js	s
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-033.html	needs-js	script logic: addEventListener("load", async { const wrapper = document.ge…
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-logical-003.html	fail	div.test.cis-none clientWidth: got 40 want 0
 css/css-sizing/intrinsic-percent-replaced-028.html	fail	div.wrapper clientWidth: got 100 want 0
-css/css-sizing/intrinsic-percent-replaced-033.html	fail	canvas width: got 10 want 100
+css/css-sizing/intrinsic-percent-replaced-033.html	pass
 css/css-sizing/intrinsic-size-fallback-replaced.html	fail	iframe.test width: got 0 want 300
 css/css-sizing/intrinsic-size-fallback-video.html	fail	div.wrapper clientWidth: got 0 want 300
 css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html	fail	div.container width: got 10 want 200
@@ -1030,7 +1030,7 @@ css/css-sizing/keyword-sizes-on-flex-item-001.html	fail	div.test.width width: go
 css/css-sizing/keyword-sizes-on-flex-item-002.html	fail	div.test.width width: got 90 want 30
 css/css-sizing/keyword-sizes-on-floated-element.html	fail	div.test.min-width width: got 30 want 70
 css/css-sizing/keyword-sizes-on-inline-block.html	fail	div.test.min-width width: got 30 want 70
-css/css-sizing/keyword-sizes-on-replaced-element.html	fail	canvas.test.min-width.height height: got 10 want 60
+css/css-sizing/keyword-sizes-on-replaced-element.html	fail	canvas.test.min-width.height width: got 10 want 60
 css/css-sizing/min-max-width-contribution-box-sizing.html	pass
 css/css-sizing/percentage-height-replaced-content-in-auto-cb.html	needs-js	script logic: img.src = "/css/support/60x60-green.png?" + Math.random(); i…
 css/css-sizing/percentage-min-width.html	pass
