@@ -166,6 +166,44 @@ func (e *El) buildTable(cs *ComputedStyle) {
 		})
 		cells = append(cells, p.cell)
 	}
+	tl.items = cells
+	// The table's box tree (css-tables-3 §2.2): row groups hold rows, rows
+	// hold their cells; each lays its children out where the table
+	// algorithm put them (tablePartLayout).
+	parts := []qui.Widget{}
+	if caption != nil {
+		parts = append(parts, caption)
+	}
+	if e.web() {
+		tl.partKids = map[*El][]qui.Widget{}
+		for _, p := range places {
+			tr := p.cell.elParent
+			tl.partKids[tr] = append(tl.partKids[tr], p.cell)
+		}
+		seen := map[*El]bool{}
+		for _, tr := range rows {
+			if _, ok := tl.partKids[tr]; !ok {
+				tl.partKids[tr] = nil
+			}
+			child := tr
+			for g := tr.elParent; g != nil && g != e; g = g.elParent {
+				if !seen[child] {
+					seen[child] = true
+					tl.partKids[g] = append(tl.partKids[g], child)
+				}
+				child = g
+			}
+			if !seen[child] {
+				seen[child] = true
+				parts = append(parts, child)
+			}
+		}
+		for part, kids := range tl.partKids {
+			part.flowKids = nil
+			part.setContainerChildren(kids)
+			part.LayoutEngine = tablePartLayout{tl}
+		}
+	}
 
 	e.flowKids = nil
 	applyBox(&e.Box, cs, e.isStyleRoot()) // the table's own background / border / etc.
@@ -191,7 +229,53 @@ func (e *El) buildTable(cs *ComputedStyle) {
 			st.Padding.Left += gapH
 		})
 	}
-	e.setContainerChildren(cells)
+	if e.web() {
+		e.setContainerChildren(parts)
+	} else {
+		e.setContainerChildren(cells)
+	}
+}
+
+// tablePartLayout is a table row group's or row's layout: the table
+// algorithm placed its children (rows, cells) already; it lays each out
+// where the table put it.
+type tablePartLayout struct{ t *tableLayout }
+
+func (p tablePartLayout) Apply(children []qui.Widget, bounds qui.Rect) {
+	for _, ch := range children {
+		if r, ok := p.t.placed[ch]; ok {
+			ch.Layout(r)
+		}
+	}
+}
+
+func (p tablePartLayout) Measure(children []qui.Widget, avail qui.Size) qui.Size {
+	var u qui.Rect
+	for i, ch := range children {
+		r := p.t.placed[ch]
+		if i == 0 {
+			u = r
+		} else {
+			u = u.Union(r)
+		}
+	}
+	return qui.Size{W: u.W, H: u.H}
+}
+
+// tablePartOf returns the table layout a row or row group belongs to.
+func (e *El) tablePartOf() *tableLayout {
+	for p := e.elParent; p != nil; p = p.elParent {
+		if t, ok := p.LayoutEngine.(*tableLayout); ok {
+			if _, mine := t.partKids[e]; mine {
+				return t
+			}
+			return nil
+		}
+		if p.lastCS == nil || !strings.HasPrefix(p.lastCS.Display, "table-") {
+			return nil
+		}
+	}
+	return nil
 }
 
 // applyCellVAlign places a table cell's content block-wise in its row
@@ -459,6 +543,13 @@ type tableLayout struct {
 	collapse bool
 	caption  qui.Widget // spans all columns; plays no part in column widths
 	cells    []tableCellPos
+	// items are the caption and the cells: the grid's items, whatever
+	// box (row, row group) holds them.
+	items []qui.Widget
+	// partKids: each row's cells and each row group's rows (web mode).
+	partKids map[*El][]qui.Widget
+	// placed: where the last layout put each row group, row and cell.
+	placed map[qui.Widget]qui.Rect
 }
 
 // tableCellPos is a cell and the data rows it occupies.
@@ -470,6 +561,7 @@ type tableCellPos struct {
 // MaxContentWidth implements qui.MaxContentLayout: the columns at their
 // max-content widths, plus the gaps.
 func (t *tableLayout) MaxContentWidth(children []qui.Widget) float32 {
+	children = t.gridItems(children)
 	g := t.resolved(children, tableMaxContent)
 	var sum float32
 	for _, c := range g.Columns {
@@ -488,6 +580,7 @@ func (t *tableLayout) MaxContentWidth(children []qui.Widget) float32 {
 }
 
 func (t *tableLayout) resolvedNoFill(children []qui.Widget) qui.GridLayout {
+	children = t.gridItems(children)
 	saved := t.fill
 	t.fill = false
 	defer func() { t.fill = saved }()
@@ -497,6 +590,7 @@ func (t *tableLayout) resolvedNoFill(children []qui.Widget) qui.GridLayout {
 // MinContentWidth implements qui.MinContentLayout: the columns at their
 // min-content widths, plus the gaps.
 func (t *tableLayout) MinContentWidth(children []qui.Widget) float32 {
+	children = t.gridItems(children)
 	g := t.resolved(children, 0)
 	var sum float32
 	for _, c := range g.Columns {
@@ -506,10 +600,12 @@ func (t *tableLayout) MinContentWidth(children []qui.Widget) float32 {
 }
 
 func (t *tableLayout) Measure(children []qui.Widget, avail qui.Size) qui.Size {
+	children = t.gridItems(children)
 	return t.resolved(children, avail.W).Measure(children, avail)
 }
 
 func (t *tableLayout) Apply(children []qui.Widget, bounds qui.Rect) {
+	children = t.gridItems(children)
 	t.resolved(children, bounds.W).ApplyWithRows(children, bounds, func(bands []qui.Rect) {
 		t.partRects = make(map[*El]qui.Rect)
 		for i, row := range t.rows {
@@ -528,6 +624,29 @@ func (t *tableLayout) Apply(children []qui.Widget, bounds qui.Rect) {
 		}
 	})
 	t.alignCellBaselines()
+	if t.partKids != nil {
+		t.placed = make(map[qui.Widget]qui.Rect, len(children)+len(t.partRects))
+		for _, ch := range children {
+			t.placed[ch] = ch.Bounds()
+		}
+		for part, r := range t.partRects {
+			t.placed[part] = r
+		}
+		for _, ch := range t.owner.ChildList() {
+			if r, ok := t.placed[ch]; ok && ch != t.caption {
+				ch.Layout(r)
+			}
+		}
+	}
+}
+
+// gridItems is what the table's grid lays out: the caption and the cells
+// (the container's own children are its row groups in web mode).
+func (t *tableLayout) gridItems(children []qui.Widget) []qui.Widget {
+	if t.partKids == nil {
+		return children
+	}
+	return t.items
 }
 
 // TablePartBounds returns a structural row/group's border box in window

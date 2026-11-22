@@ -3494,8 +3494,15 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		return
 	}
 	if cs.Display == "table-row" || cs.Display == "table-row-group" ||
+		cs.Display == "table-header-group" || cs.Display == "table-footer-group" ||
 		cs.Display == "table-column" || cs.Display == "table-column-group" {
 		e.flowKids = nil
+		if t := e.tablePartOf(); t != nil {
+			// A row or row group box of a table (its table placed it).
+			e.setContainerChildren(t.partKids[e])
+			e.LayoutEngine = tablePartLayout{t}
+			return
+		}
 		e.setContainerChildren(nil)
 		return
 	}
@@ -3556,7 +3563,7 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	// <tr>'s background (the restyle walk styles the tr before its cells, so
 	// its computed style is ready). This is how `tr:nth-child(even){...}`
 	// paints a continuous row band under the flattened grid.
-	if (e.tag == "td" || e.tag == "th") && !cs.HasBackground &&
+	if (e.tag == "td" || e.tag == "th") && !cs.HasBackground && !e.web() &&
 		e.elParent != nil && e.elParent.lastCS != nil && e.elParent.lastCS.HasBackground {
 		qui.UpdateStyle(e, func(style *qui.Style) {
 			style.Background = e.elParent.lastCS.Background

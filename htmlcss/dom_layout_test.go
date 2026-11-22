@@ -86,9 +86,6 @@ var domLayoutAllowlist = []domLayoutAllow{
 
 	// A table row is not a box of its own: its cells sit on the table's
 	// grid, so a row element has no geometry (Chrome reports the row band).
-	{"web-table", "dr[12]", "y", "qui:table-row-box", "a table row has no box; its cells sit on the table's grid"},
-	{"web-table", "dr[12]", "w", "qui:table-row-box", "a table row has no box; its cells sit on the table's grid"},
-	{"web-table", "dr[12]", "h", "qui:table-row-box", "a table row has no box; its cells sit on the table's grid"},
 
 	// Undocumented differences — each a fix candidate.
 	{"pre-wrap", "flex-short", "h", "04:G24", "flex items have no content-based automatic minimum (min-height: auto): qui shrinks text below its content in a too-short column"},
@@ -623,7 +620,6 @@ var domAllowBudget = map[string]int{
 	"qui:list-item-display":      1,
 	"qui:native-controls":        10,
 	"qui:pre-wrap-final-newline": 1,
-	"qui:table-row-box":          3,
 }
 
 // TestDOMAllowlistGaps counts the Chrome-golden allowlists per gap, checks
