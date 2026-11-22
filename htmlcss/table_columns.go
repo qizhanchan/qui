@@ -327,7 +327,7 @@ func (t *tableLayout) autoColumns(children []qui.Widget, spacing float32) []tCol
 // gridMinMax is the table grid's min- and max-content inline size
 // (Blink's ComputeGridInlineMinMax, css-tables-3 §3.9.1), without
 // spacing: percentages of the content's own size bound GRIDMAX from below.
-func gridMinMax(cols []tColumn) (minW, maxW float32) {
+func gridMinMax(cols []tColumn, allowPct bool) (minW, maxW float32) {
 	var pctEstimate, nonPctMax, pctSum float32
 	for _, c := range cols {
 		minW += c.min
@@ -342,7 +342,7 @@ func gridMinMax(cols []tColumn) (minW, maxW float32) {
 		}
 	}
 	pctSum = min(pctSum, 100)
-	if pctSum > 0 {
+	if pctSum > 0 && allowPct {
 		if nonPctMax > 0 {
 			if pctSum == 100 {
 				maxW = max(maxW, tableMaxContent)
@@ -506,4 +506,27 @@ func distributeFixed(target float32, cols []tColumn) []float32 {
 		out[last] += target - assigned
 	}
 	return out
+}
+
+// allowColumnPercentages reports whether percentage columns bound the
+// table's max-content width from below (Blink's AllowColumnPercentages):
+// not for a max-content table, and — outside layout — not inside a table
+// cell, flex or grid container, whose own sizing would feed it back.
+func (t *tableLayout) allowColumnPercentages(layoutPass bool) bool {
+	if cs := t.owner.lastCS; cs != nil && cs.WidthKeyword == "max-content" {
+		return false
+	}
+	if layoutPass {
+		return true
+	}
+	for p := t.owner.elParent; p != nil; p = p.elParent {
+		cs := p.lastCS
+		if cs == nil {
+			continue
+		}
+		if cs.Display == "table-cell" || isFlexDisplay(cs.Display) || isGridDisplay(cs.Display) {
+			return false
+		}
+	}
+	return true
 }

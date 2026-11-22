@@ -583,7 +583,7 @@ func (t *tableLayout) MaxContentWidth(children []qui.Widget) float32 {
 	}
 	if !t.fixed && t.owner.web() {
 		cols := t.autoColumns(children, t.grid.ColGap)
-		_, mx := gridMinMax(cols)
+		_, mx := gridMinMax(cols, t.allowColumnPercentages(false))
 		return mx + t.grid.ColGap*float32(max(len(cols)-1, 0))
 	}
 	g := t.resolved(children, tableMaxContent)
@@ -633,7 +633,7 @@ func (t *tableLayout) MinContentWidth(children []qui.Widget) float32 {
 	}
 	if !t.fixed && t.owner.web() {
 		cols := t.autoColumns(children, t.grid.ColGap)
-		mn, _ := gridMinMax(cols)
+		mn, _ := gridMinMax(cols, t.allowColumnPercentages(false))
 		return mn + t.grid.ColGap*float32(max(len(cols)-1, 0))
 	}
 	g := t.resolved(children, 0)
@@ -651,7 +651,7 @@ func (t *tableLayout) Measure(children []qui.Widget, avail qui.Size) qui.Size {
 		// An auto-width table is as wide as its grid wants within the
 		// available width: min(max(GRIDMIN, avail), GRIDMAX).
 		gaps := t.grid.ColGap * float32(max(len(t.cols)-1, 0))
-		mn, mx := gridMinMax(t.autoColumns(children, t.grid.ColGap))
+		mn, mx := gridMinMax(t.autoColumns(children, t.grid.ColGap), t.allowColumnPercentages(true))
 		if w <= 0 || w > mx+gaps {
 			w = mx + gaps
 		}
@@ -874,7 +874,7 @@ func (t *tableLayout) resolved(children []qui.Widget, availW float32) qui.GridLa
 		cols := t.autoColumns(children, g.ColGap)
 		target := space
 		if availW >= tableMaxContent {
-			_, mx := gridMinMax(cols)
+			_, mx := gridMinMax(cols, t.allowColumnPercentages(false))
 			target = mx
 		}
 		for i, w := range distributeAuto(target, cols, true) {
