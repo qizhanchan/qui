@@ -1980,6 +1980,7 @@ func (g cssGrid) Apply(children []qui.Widget, bounds qui.Rect) {
 		p.it.w.Layout(p.r)
 	}
 	g.el.baseItems = g.baselineItems(gr)
+	g.el.baseItemLast = [2]bool{false, true}
 }
 
 // baselineItems picks the items the grid container's first and last

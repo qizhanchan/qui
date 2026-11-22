@@ -1026,72 +1026,59 @@ func alignmentBaseline(w qui.Widget, container, own wmMode, alongX, reversed, la
 }
 
 // baselineItems picks the items the container's first and last baselines
-// come from (css-flexbox-1 §8.5): in the line nearest the block-start
-// (block-end) edge, an item that takes part in first (last) baseline
-// alignment, else the item nearest the inline-start (inline-end) edge.
-// "First" and "last" follow the writing mode, not flex order.
-func (f cssFlex) baselineItems(lines []*fLine, wrapRev, rtl bool) [2]qui.Widget {
-	var out [2]qui.Widget
+// come from, and whether each is read as its last baseline (css-flexbox-1
+// §8.5, as Blink's BaselineAccumulator does): the first line's start
+// baseline-sharing group, else its end group, else the line's first item
+// (its first baseline); the last line's end group, else its start group,
+// else its last item (its last baseline). Lines are in cross order
+// (wrap-reverse puts the last line first).
+func (f cssFlex) baselineItems(lines []*fLine, wrapRev, rtl bool) (out [2]qui.Widget, last [2]bool) {
 	if len(lines) == 0 {
-		return out
+		return
 	}
-	// Visual positions within a line: main offset, flipped for reverse
-	// directions so "start" means physical start.
+	first, lastLn := lines[0], lines[len(lines)-1]
+	if wrapRev {
+		first, lastLn = lastLn, first
+	}
+	group := func(ln *fLine, end bool) *fItem {
+		for _, it := range ln.items {
+			if it.baselineSet && !it.autoM[2] && !it.autoM[3] && it.baseEnd == end {
+				return it
+			}
+		}
+		return nil
+	}
+	// The fallback item is the visually first (last) one on the line.
 	startOf := func(it *fItem) float32 {
-		if f.reverse() {
+		if f.reverse() != (rtl && !f.column()) {
 			return -it.mainPos
 		}
 		return it.mainPos
 	}
-	pick := func(ln *fLine, last bool) qui.Widget {
-		for _, it := range ln.items {
-			if it.baselineSet && f.lastBaseline(it) == last {
-				return it.w
-			}
-		}
+	edge := func(ln *fLine, last bool) *fItem {
 		var best *fItem
 		for _, it := range ln.items {
 			if best == nil || (startOf(it) < startOf(best)) != last && startOf(it) != startOf(best) {
 				best = it
 			}
 		}
-		if best == nil {
-			return nil
-		}
-		return best.w
+		return best
 	}
-	if f.column() {
-		// Lines are columns; the baseline item is the block-start-most
-		// (block-end-most) item of the inline-start-most (-end-most) column.
-		first, lastLn := lines[0], lines[len(lines)-1]
-		if wrapRev != rtl {
-			first, lastLn = lastLn, first
-		}
-		top := func(ln *fLine, last bool) qui.Widget {
-			var best *fItem
-			for _, it := range ln.items {
-				if best == nil || (startOf(it) < startOf(best)) != last && startOf(it) != startOf(best) {
-					best = it
-				}
-			}
-			if best == nil {
-				return nil
-			}
-			return best.w
-		}
-		out[0], out[1] = top(first, false), top(lastLn, true)
-		return out
+	if it := group(first, false); it != nil {
+		out[0], last[0] = it.w, f.lastBaseline(it)
+	} else if it := group(first, true); it != nil {
+		out[0], last[0] = it.w, f.lastBaseline(it)
+	} else if it := edge(first, false); it != nil {
+		out[0] = it.w
 	}
-	first, lastLn := lines[0], lines[len(lines)-1]
-	if wrapRev {
-		first, lastLn = lastLn, first
+	if it := group(lastLn, true); it != nil {
+		out[1], last[1] = it.w, f.lastBaseline(it)
+	} else if it := group(lastLn, false); it != nil {
+		out[1], last[1] = it.w, f.lastBaseline(it)
+	} else if it := edge(lastLn, true); it != nil {
+		out[1], last[1] = it.w, true
 	}
-	if rtl {
-		startOf0 := startOf
-		startOf = func(it *fItem) float32 { return -startOf0(it) }
-	}
-	out[0], out[1] = pick(first, false), pick(lastLn, true)
-	return out
+	return
 }
 
 // crossAlignOffset is an item's cross-axis offset for an align-self value
@@ -1132,7 +1119,7 @@ func (f cssFlex) Apply(children []qui.Widget, bounds qui.Rect) {
 	}
 	lines, _, containerCross := f.layout(children, mainSize, crossSize, true, true, rtl)
 	wrapRev := f.wrapMode() == "wrap-reverse"
-	f.el.baseItems = f.baselineItems(lines, wrapRev, rtl)
+	f.el.baseItems, f.el.baseItemLast = f.baselineItems(lines, wrapRev, rtl)
 	for _, ln := range lines {
 		for _, it := range ln.items {
 			main := it.mainPos

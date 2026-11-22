@@ -444,7 +444,9 @@ func containerItemBaseline(v *El, depth int, q baseReq) (b float32, ok, done boo
 	if item == nil || item.Parent() != qui.Widget(v) {
 		return 0, false, false
 	}
-	b, ok = boxBaseline(item, depth+1, q)
+	iq := q
+	iq.last = v.baseItemLast[i]
+	b, ok = boxBaseline(item, depth+1, iq)
 	if !ok {
 		r := item.Bounds()
 		b, ok = r.Y+r.H, true

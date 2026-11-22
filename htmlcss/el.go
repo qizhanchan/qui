@@ -466,6 +466,8 @@ type El struct {
 	// baselines come from after its last layout (css-flexbox-1 §8.5,
 	// css-grid-2 §11.8; flexng.go, gridng.go).
 	baseItems [2]qui.Widget
+	// baseItemLast: read that item's last baseline (not its first).
+	baseItemLast [2]bool
 }
 
 // stateTrigger is one element whose interactive state drives another
