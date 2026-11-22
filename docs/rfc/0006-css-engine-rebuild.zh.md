@@ -598,3 +598,9 @@ P7 余下：text-decoration-skip-ink（M45，需要把字形墨迹区间传到�
 | background-attachment fixed / local（M42） | 9a46a87 | fixed 层以最近滚动容器的视口（没有时为窗口）为定位区域，local 层以元素滚动容器的已滚动内容为定位区域；两者都向该 ScrollView 登记，像素平移滚动时重绘该元素而不是平移它的像素 |
 
 至此 P7 的条目全部完成。验收：css-backgrounds/parsing 911/933（74/74 文件），css-fonts/parsing 1596/1773（87/87 文件）；未通过的用例是 Chrome 稳定版未开启的特性（font-width、font-synthesis-position、oblique-only）、cross-fade()、x-start / y-start 关键字、需要字体度量的 font-size-adjust from-font 等。其余基线、语料库（83.5 / 94.2）不变。
+
+**P7 验收口径修正（同日）**：上面按“通过数”算的验收不够，改为“与 Chrome 自身通过集对齐”：Chromium 每个 WPT 用例的 `-expected.txt` 列出了 Chrome 自己失败的子测试，gap = 我们失败而 Chrome 通过的子测试。按这个口径逐套件收尾：
+
+| 套件 | 提交 | 结果 |
+|---|---|---|
+| css-fonts/parsing | qui 103de97，q-browser 70f5dfc | palette-mix() 改为 n 元（插值方法可省，缺省百分比平分剩余，均分时省略）；@font-face font-width / font-stretch 描述符语法（`auto | <width>{1,2}`，两者是同一描述符），tech() 关键字小写；font-variant 的 alternates 函数展开到 font-variant-alternates 并按语法顺序序列化；font-palette-values 名字只要求 `--` 前缀、覆盖色按指定值序列化；font-variation-settings 计算值排序去重，font-weight 计算值夹到 [1,1000]，font-size-adjust 负值夹到 0、from-font 按字体度量求值；指定值 calc() 按 Chrome 的规则序列化（`calc_serialize.go`）；CSS.supports() 自动闭合末尾未闭合的块。1596 → 1713/1773，gap 0（剩下 60 条 Chrome 也失败） |
