@@ -1062,7 +1062,7 @@ func (g cssGrid) baselineShims(gr *gGrid) {
 			continue // spanning, or a subgrid's item sized through it
 		}
 		a := g.selfAlign(it, false)
-		if a != "baseline" && a != "first baseline" && a != "last baseline" {
+		if a != "baseline" && a != "first baseline" && a != "last baseline" || baselineCyclic(gr, it, false) {
 			continue
 		}
 		st := it.w.Style()
@@ -1114,33 +1114,66 @@ func (g cssGrid) baselineShims(gr *gGrid) {
 	}
 }
 
+// baselineCyclic reports an item whose size in the alignment axis is a
+// percentage of an intrinsically sized track it spans: its size depends
+// on the track the alignment would size, so it does not take part in
+// baseline alignment and aligns as start (css-align-3 §9.3, Blink's
+// grid baseline cyclic-dependency check).
+func baselineCyclic(gr *gGrid, it *gItem, inline bool) bool {
+	st := it.w.Style()
+	pct := st.HeightPct > 0
+	tracks := gr.rows
+	if inline {
+		pct, tracks = st.WidthPct > 0, gr.cols
+	}
+	if !pct {
+		return false
+	}
+	s, n := it.span(inline)
+	for i := s; i < s+n && i < len(tracks); i++ {
+		if tracks[i].min.kind != gFixed || tracks[i].max.kind != gFixed {
+			return true
+		}
+	}
+	return false
+}
+
+// orthogonalBlockWidth is an orthogonal flow root's border-box width (its
+// block size) laid out in an area of border-box height areaH; ok is false
+// for other widgets and for a specified width.
+func orthogonalBlockWidth(w qui.Widget, areaH float32) (float32, bool) {
+	e, ok := w.(*El)
+	if !ok || e.lastCS == nil || e.lastCS.HasWidth || e.lastCS.WidthPct > 0 {
+		return 0, false
+	}
+	wl, ok := e.LayoutEngine.(wmLayout)
+	if !ok || !swapsAxes(wl.lin) {
+		return 0, false
+	}
+	m, ok := wl.inner.(qui.LayoutMeasurer)
+	if !ok {
+		return 0, false
+	}
+	st := e.Style()
+	ins := st.ContentInsets()
+	inline := max(areaH-ins.Vertical(), 0)
+	if h, ok := wl.definiteInline(); ok {
+		inline = h
+	}
+	return clampW(st, m.Measure(e.ChildList(), qui.Size{W: inline}).H+ins.Horizontal()), true
+}
+
 // orthogonalSecondPass resets the column contributions of orthogonal
 // items without a specified width to their block size laid out at their
 // row area's height; it reports whether any changed.
 func (g cssGrid) orthogonalSecondPass(gr *gGrid) bool {
 	changed := false
 	for _, it := range gr.items {
-		e, ok := it.w.(*El)
-		if !ok || e.lastCS == nil || e.lastCS.HasWidth || e.lastCS.WidthPct > 0 {
-			continue
-		}
-		wl, ok := e.LayoutEngine.(wmLayout)
-		if !ok || !swapsAxes(wl.lin) {
-			continue
-		}
-		m, ok := wl.inner.(qui.LayoutMeasurer)
+		bw, ok := orthogonalBlockWidth(it.w, gr.areaSize(it, false)-it.margins(false))
 		if !ok {
 			continue
 		}
-		st := e.Style()
-		ins := st.ContentInsets()
-		inline := max(gr.areaSize(it, false)-it.margins(false)-ins.Vertical(), 0)
-		if e.lastCS.HasHeight {
-			if h, ok := wl.definiteInline(); ok {
-				inline = h
-			}
-		}
-		ext := clampW(st, m.Measure(e.ChildList(), qui.Size{W: inline}).H+ins.Horizontal()) + it.margins(true)
+		ext := bw + it.margins(true)
 		if it.haveC[0] && it.minC[0] == ext && it.maxC[0] == ext {
 			continue
 		}
@@ -2069,7 +2102,7 @@ func (g cssGrid) Apply(children []qui.Widget, bounds qui.Rect) {
 		for i := range all {
 			p := &all[i]
 			a := g.selfAlign(p.it, inline)
-			if a != "baseline" && a != "first baseline" && a != "last baseline" {
+			if a != "baseline" && a != "first baseline" && a != "last baseline" || baselineCyclic(gr, p.it, inline) {
 				continue
 			}
 			st := p.it.w.Style()
@@ -2276,6 +2309,11 @@ func (g cssGrid) itemRect(it *gItem, area qui.Rect, rtl bool) qui.Rect {
 	}
 	in := qui.Rect{X: area.X + m.Left, Y: area.Y + m.Top, W: max(area.W-m.Horizontal(), 0), H: max(area.H-m.Vertical(), 0)}
 	w := g.itemWidth(it, in.W)
+	if !g.selfStretch(it, true) {
+		if bw, ok := orthogonalBlockWidth(it.w, in.H); ok {
+			w = bw // its block size, laid out at the area's height
+		}
+	}
 	if cs := it.cs; cs != nil && cs.AspectRatio > 0 && !(st.Width > 0 || st.WidthSet || st.WidthPct > 0) && g.selfAlign(it, true) != "stretch" {
 		// A definite height transfers through the preferred aspect
 		// ratio (css-sizing-4 §5.1), the area resolving percentages.

@@ -2101,7 +2101,7 @@ func resolveHeightDefiniteness(n *Node, cs, parent *ComputedStyle) {
 		!cs.HasHeight && cs.HeightPct == 0 &&
 		(cs.AlignSelf == qui.AlignDefault && (parent.AlignItems == qui.AlignStretch || parent.AlignItems == qui.AlignDefault) ||
 			cs.AlignSelf == qui.AlignStretch)
-	if cs.HeightPct > 0 && !parentDefinite && !outOfFlow {
+	if cs.HeightPct > 0 && !parentDefinite && !outOfFlow && !gridItem {
 		cs.HeightPct = 0
 	}
 	if cs.MinHeightPct > 0 && !parentDefinite && !outOfFlow && !gridItem {
