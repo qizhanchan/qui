@@ -437,3 +437,44 @@ func (b *InlineBox) currentHyphenation() bool {
 	}
 	return b.Hyphenate
 }
+
+// InlineLineFragment is one line of an InlineBox as fragments: the line
+// box and each inline element's box on it (css-inline-3 §2.1), relative
+// to the InlineBox's origin.
+type InlineLineFragment struct {
+	Rect  Rect
+	Spans []InlineSpanFragment
+}
+
+// InlineSpanFragment is an inline element's box on one line, its
+// padding and border included.
+type InlineSpanFragment struct {
+	Source any
+	Rect   Rect
+}
+
+// LineFragments returns the laid-out lines with the inline element boxes
+// on each, in source order of the elements.
+func (b *InlineBox) LineFragments() []InlineLineFragment {
+	rects := b.spanLineRects()
+	out := make([]InlineLineFragment, len(b.layout.Lines))
+	for li, line := range b.layout.Lines {
+		x0, x1 := float32(0), float32(0)
+		for i, f := range line.Frags {
+			if i == 0 || f.Rect.X < x0 {
+				x0 = f.Rect.X
+			}
+			x1 = max(x1, f.Rect.X+f.Rect.W)
+		}
+		lf := InlineLineFragment{Rect: Rect{X: x0, Y: line.Y, W: max(0, x1-x0), H: line.Height}}
+		if li < len(rects) {
+			for id := int32(1); id <= int32(len(b.spans)); id++ {
+				if r, ok := rects[li][id]; ok {
+					lf.Spans = append(lf.Spans, InlineSpanFragment{Source: b.spans[id-1].style.Source, Rect: r})
+				}
+			}
+		}
+		out[li] = lf
+	}
+	return out
+}

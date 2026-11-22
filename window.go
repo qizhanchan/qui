@@ -895,3 +895,8 @@ func (w *Window) EnsureRoot() error {
 	}
 	return nil
 }
+
+// DamageEpoch is a counter that advances with every frame and layout
+// pass: geometry read from the widget tree at one epoch stays valid until
+// it changes (a cache key for derived layout data).
+func (w *Window) DamageEpoch() uint64 { return w.damageEpoch }
