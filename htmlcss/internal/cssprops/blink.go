@@ -119,6 +119,8 @@ const (
 // properties Blink parses with its own code (no keyword fast path), and
 // spec properties whose Chrome grammar differs from the draft.
 var blinkGrammars = map[string]string{
+	// Chrome parses the legacy distribute as inter-character.
+	"text-justify": `auto | none | inter-word | inter-character | distribute`,
 	// Chrome has no discard-* white-space collapsing.
 	"white-space-collapse": `collapse | preserve | preserve-breaks | break-spaces`,
 	"white-space":          `normal | pre | pre-wrap | pre-line | [ <'white-space-collapse'> || <'text-wrap-mode'> ]`,

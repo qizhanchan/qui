@@ -64,6 +64,10 @@ func canonicalForProp(prop, v string, specified bool) string {
 		return canonicalTransform(v)
 	case "transition-timing-function", "animation-timing-function":
 		return canonicalEasingList(v, specified)
+	case "text-justify":
+		if strings.EqualFold(strings.TrimSpace(v), "distribute") {
+			return "inter-character"
+		}
 	case "letter-spacing", "word-spacing":
 		if strings.TrimSpace(v) == "0" {
 			v = "0px"

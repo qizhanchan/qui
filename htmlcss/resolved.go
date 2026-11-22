@@ -621,6 +621,11 @@ func (n *valueNormalizer) colorText(c *csssyntax.ComponentValue) (string, bool) 
 			return "", false
 		}
 	}
+	if c.Type == csssyntax.Function && strings.EqualFold(c.Value, "color") {
+		// color() keeps its space as a computed value (css-color-4 §15):
+		// only the legacy sRGB forms become rgb().
+		return "", false
+	}
 	cv, ok := csscolor.Parse([]csssyntax.ComponentValue{*c})
 	if !ok {
 		return "", false
