@@ -2126,6 +2126,19 @@ func sumTracks(sizes []float32, collapse []bool, gap float32) float32 {
 func (g cssGrid) itemRect(it *gItem, area qui.Rect, rtl bool) qui.Rect {
 	st := it.w.Style()
 	m := st.Margin
+	// An auto margin's used value comes from the free space only.
+	if st.MarginLeftAuto {
+		m.Left = 0
+	}
+	if st.MarginRightAuto {
+		m.Right = 0
+	}
+	if st.MarginTopAuto {
+		m.Top = 0
+	}
+	if st.MarginBottomAuto {
+		m.Bottom = 0
+	}
 	in := qui.Rect{X: area.X + m.Left, Y: area.Y + m.Top, W: max(area.W-m.Horizontal(), 0), H: max(area.H-m.Vertical(), 0)}
 	w := g.itemWidth(it, in.W)
 	if cs := it.cs; cs != nil && cs.AspectRatio > 0 && !(st.Width > 0 || st.WidthSet || st.WidthPct > 0) && g.selfAlign(it, true) != "stretch" {

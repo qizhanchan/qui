@@ -2,7 +2,7 @@
 # Regenerate: QUI_WPT_UPDATE=1 go test ./htmlcss -run TestWPTLayoutBaseline
 #
 # css/css-flexbox                  files  232  pass  131  fail   60  needs-js   41  (pass 131/191 runnable)
-# css/css-grid                     files  567  pass  310  fail  115  needs-js  142  (pass 310/425 runnable)
+# css/css-grid                     files  567  pass  311  fail  114  needs-js  142  (pass 311/425 runnable)
 # css/css-align                    files  107  pass   68  fail   33  needs-js    6  (pass 68/101 runnable)
 # css/css-position                 files    4  pass    1  fail    2  needs-js    1  (pass 1/3 runnable)
 # css/css-sizing                   files   97  pass   21  fail   52  needs-js   24  (pass 21/73 runnable)
@@ -19,7 +19,7 @@
 # css/css-logical                  files    4  pass    0  fail    4  needs-js    0  (pass 0/4 runnable)
 # css/css-align/blocks             files   34  pass   15  fail   13  needs-js    6  (pass 15/28 runnable)
 # merged/03 §5 set                 files  255  pass   66  fail  145  needs-js   44  (pass 66/211 runnable)
-# total                            files 1127  pass  560  fail  340  needs-js  227  (pass 560/900 runnable)
+# total                            files 1127  pass  561  fail  339  needs-js  227  (pass 561/900 runnable)
 #
 css/CSS2/floats/zero-space-between-floats-001.html	pass
 css/CSS2/floats/zero-space-between-floats-002.html	pass
@@ -603,7 +603,7 @@ css/css-grid/alignment/grid-item-aspect-ratio-justify-self-002.html	pass
 css/css-grid/alignment/grid-item-auto-margins-alignment-vertical-lr.html	pass
 css/css-grid/alignment/grid-item-auto-margins-alignment-vertical-rl.html	pass
 css/css-grid/alignment/grid-item-auto-margins-alignment.html	pass
-css/css-grid/alignment/grid-item-auto-margins-and-specified-margins-001.html	fail	div.item.autoMarginLeft.autoMarginRight offsetLeft: got 43 want 40
+css/css-grid/alignment/grid-item-auto-margins-and-specified-margins-001.html	pass
 css/css-grid/alignment/grid-item-auto-margins-and-stretch-001.html	pass
 css/css-grid/alignment/grid-item-stretch-dynamic-size-margin-change-001.html	needs-js	script logic: ; document.getElementById("fromFixedHeight").style.height = …
 css/css-grid/alignment/grid-item-stretch-margin-border-padding-001.html	pass
