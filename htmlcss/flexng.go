@@ -683,23 +683,26 @@ func (f cssFlex) crossInsets() float32 {
 	return ins.Vertical()
 }
 
-// flexContentValue maps flex-start / flex-end (and their reverse) for
-// align-content / justify-content offsets.
+// flexContentValue maps align-content values to offsets along the line
+// stacking order. Lines are laid out from the cross-start edge — the far
+// (bottom / right) edge under wrap-reverse, which Apply mirrors — so
+// flex-start / flex-end keep their sense and start / end (the writing
+// mode's edges) swap when reversed.
 func flexContentValue(v string, reversed bool) string {
 	v = strings.TrimPrefix(strings.TrimPrefix(v, "unsafe "), "safe ")
 	switch v {
-	case "flex-start":
+	case "flex-start", "normal", "stretch":
+		return "start"
+	case "flex-end":
+		return "end"
+	case "start":
 		if reversed {
 			return "end"
 		}
-		return "start"
-	case "flex-end":
+	case "end":
 		if reversed {
 			return "start"
 		}
-		return "end"
-	case "normal", "stretch":
-		return "start"
 	}
 	return v
 }
@@ -958,7 +961,13 @@ func (f cssFlex) itemBaseline(it *fItem, main float32) {
 		r = qui.Rect{W: it.cross, H: main}
 	}
 	it.w.Layout(r)
-	it.baseline, it.baseEnd = alignmentBaseline(it.w, f.cs, col, col && f.cs.Direction == "rtl", f.lastBaseline(it), it.cross)
+	// wrap-reverse puts the cross-start edge at the bottom (right) of the
+	// line: baselines group against that edge.
+	reversed := col && f.cs.Direction == "rtl"
+	if f.wrapMode() == "wrap-reverse" {
+		reversed = !reversed
+	}
+	it.baseline, it.baseEnd = alignmentBaseline(it.w, f.cs, col, reversed, f.lastBaseline(it), it.cross)
 	it.baselineSet = true
 }
 
