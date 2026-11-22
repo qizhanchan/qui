@@ -2264,6 +2264,18 @@ func (g cssGrid) AbsoluteContainingBlock(child qui.Widget, padding qui.Rect) (qu
 		return qui.Rect{}, false
 	}
 	gr := geo.gr
+	padLo := func(column bool) float32 {
+		if column {
+			return padding.X
+		}
+		return padding.Y
+	}
+	padHi := func(column bool) float32 {
+		if column {
+			return padding.X + padding.W
+		}
+		return padding.Y + padding.H
+	}
 	edges := func(column bool) (lo, hi float32) {
 		ax, shift, pos, gap := gr.rowAxis, gr.shiftR, geo.rowPos, geo.rowGap
 		lo, hi = padding.Y, padding.Y+padding.H
@@ -2283,8 +2295,32 @@ func (g cssGrid) AbsoluteContainingBlock(child qui.Widget, padding qui.Rect) (qu
 			}
 			return k, true
 		}
+		// A named line past either end of the grid (an unknown name
+		// resolves to the first implicit line after it, as Blink does) is
+		// that padding edge; start and end then swap if crossed.
+		outside := func(l gLine, start bool) (float32, bool) {
+			if l.auto || l.span || l.name == "" {
+				return 0, false // a numbered line past the grid acts as auto
+			}
+			k := ax.resolveLine(l, start) - 1 + shift
+			switch {
+			case k > n:
+				return padHi(column), true
+			case k < 0:
+				return padLo(column), true
+			}
+			return 0, false
+		}
+		_, sOut := outside(s, true)
+		_, eOut := outside(en, false)
+		both := sOut && eOut // both unknown: auto / auto
 		if k, ok := line(s, true); ok {
 			lo = pos[k]
+		} else if v, ok := outside(s, true); ok && !both {
+			lo = v
+		}
+		if v, ok := outside(en, false); ok && !both {
+			hi = v
 		}
 		if k, ok := line(en, false); ok {
 			hi = pos[k]
@@ -2309,7 +2345,10 @@ func (g cssGrid) AbsoluteContainingBlock(child qui.Widget, padding qui.Rect) (qu
 				}
 			}
 		}
-		return lo, max(hi, lo)
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		return lo, hi
 	}
 	x0, x1 := edges(true)
 	y0, y1 := edges(false)
