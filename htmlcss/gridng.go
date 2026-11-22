@@ -1814,6 +1814,7 @@ func (g cssGrid) selfAlign(it *gItem, column bool) string {
 		v = strings.TrimPrefix(v, "legacy ")
 	}
 	v = strings.TrimPrefix(strings.TrimPrefix(v, "unsafe "), "safe ")
+	v = strings.TrimSuffix(strings.TrimSuffix(v, " unsafe"), " safe")
 	if v == "" || v == "normal" {
 		if e, ok := it.w.(*El); ok && (e.isImg() || e.hasNaturalSize()) {
 			return "start"
@@ -1821,6 +1822,20 @@ func (g cssGrid) selfAlign(it *gItem, column bool) string {
 		return "stretch"
 	}
 	return v
+}
+
+// selfSafe reports safe overflow alignment on an item's self-alignment
+// (css-align-3 §4.4): an item that overflows its area aligns as start.
+func (g cssGrid) selfSafe(it *gItem, column bool) bool {
+	self, items := "justify-self", "justify-items"
+	if !column {
+		self, items = "align-self", "align-items"
+	}
+	v := strings.ToLower(strings.TrimSpace(it.cs.raw[self]))
+	if v == "" || v == "auto" {
+		v = strings.ToLower(strings.TrimSpace(g.cs.raw[items]))
+	}
+	return strings.HasPrefix(v, "safe ") || strings.HasSuffix(v, " safe")
 }
 
 func (g cssGrid) selfStretch(it *gItem, column bool) bool {
@@ -2128,8 +2143,16 @@ func (g cssGrid) itemRect(it *gItem, area qui.Rect, rtl bool) qui.Rect {
 		flipX, flipY = it.cs.selfStartFlips()
 		flipX = flipX != rtl
 	}
-	x := in.X + alignOffset(selfSideIn(physicalToLogical(g.selfAlign(it, true), rtl), flipX), in.W-w, autoS, autoE)
-	y := in.Y + alignOffset(selfSideIn(g.selfAlign(it, false), flipY), in.H-h, st.MarginTopAuto, st.MarginBottomAuto)
+	ja := selfSideIn(physicalToLogical(g.selfAlign(it, true), rtl), flipX)
+	aa := selfSideIn(g.selfAlign(it, false), flipY)
+	if in.W-w < 0 && g.selfSafe(it, true) {
+		ja = "start"
+	}
+	if in.H-h < 0 && g.selfSafe(it, false) {
+		aa = "start"
+	}
+	x := in.X + alignOffset(ja, in.W-w, autoS, autoE)
+	y := in.Y + alignOffset(aa, in.H-h, st.MarginTopAuto, st.MarginBottomAuto)
 	return qui.Rect{X: x, Y: y, W: w, H: h}
 }
 
