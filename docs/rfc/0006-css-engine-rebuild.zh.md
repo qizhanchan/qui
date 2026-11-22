@@ -624,3 +624,24 @@ P7 余下：text-decoration-skip-ink（M45，需要把字形墨迹区间传到�
 | `QUI_DEBUG_IDLE` 计数 map 被页面线程与 UI 线程并发写导致崩溃 | qui 4004d70 | 加锁 |
 
 结果：瓦片作废从每秒约 2500 降到 100–300；fixed 头部不再进瓦片。仍未解决：滚动时约 25% CPU 花在 grid 测量对容器查询的试探重算（被试探的容器实例从未被正式布局，`containerLaidOut` 一直为 false，疑为节点被持续替换），约 35% 在 GC（堆过大，4.0e 的内存问题）；慢帧 80–100ms。下一步先查清试探容器的来源，再进入 4.0b 主体（DocumentView 按片段树绘制）。
+
+### 2026-11-22 第十三轮：P4 冲刺（writing-mode、对齐与基线、subgrid、表格）
+
+起点：WPT check-layout 283/900，617 个失败文件里 360 个依赖 writing-mode。
+
+| 步骤 | 提交 | 做法 |
+|---|---|---|
+| writing-mode | qui 3f4524a，q-browser 67efb73 | 布局在各书写模式的逻辑空间里进行（行内轴水平、块轴向下），流式 / flex / grid / 行内引擎不需要知道竖排。子元素书写模式与自身不同的盒子是**书写模式边界**：子元素在它们的空间里布局，再由 `widgets.Box.ChildMatrix`（四分之一旋转或转置）映射回自己的空间，相当于 LayoutNG 的 WritingModeConverter。每个元素的物理属性（width、margin-left、top…）在计算样式时就表达成它所在布局空间（父元素的书写模式）的值（`ComputedStyle.intoSpace`），逻辑属性随之自动正确。正交流的行内尺寸在可用（或 ICB）尺寸内取 fit-content，自身宽度收缩到内容的块尺寸（css-writing-modes-4 §7.3）。边界盒是层叠上下文和绝对定位包含块（Chrome 不是，偏差记在这里）。片段树和 check-layout 读物理几何（`physicalBounds`）。qui 根新增 `AbsoluteSpaceMapper`；`Box` 实现子变换接口，`layout_viewport` 只把真正的滚动视图当作嵌套视口 |
+| abspos 网格区域对齐、self-start、跨书写模式的基线 | e3726c2 | 网格里 inset 为 auto 的 abspos 子项在网格区域（静态位置矩形）内按 justify-self / align-self 对齐（css-align-3 §6.1）；self-start / self-end 按子项自己的书写模式和方向。基线查询可沿布局空间的任一轴（`boxBaseline`），经书写模式边界映射；竖排行导出 central 基线。flex（两个方向）和 grid（两个轴）按 Blink baseline_utils 的规则（BSD）分基线共享组并合成缺失的基线（`alignmentBaseline`） |
+| 空网格、网格项百分比盒 | 765c6dd | 没有子项的 grid 也按显式轨道测量（`qui.EmptyMeasurer`）；网格项的百分比 margin / padding 以其网格区域宽度为基准，列尺寸阶段不贡献，行尺寸阶段按已定的列宽解析 |
+| subgrid | f108175 | subgrid 轴的显式网格正好是它在父网格里跨越的轨道数，继承父网格的线名并加上自己的 line-name-list；布局时取父网格的实际轨道尺寸与间距（两端轨道扣除自身 margin / border / padding），忽略自身的内容分布，父网格在该轴上总是拉伸它；它的子项（嵌套 subgrid 递归展开、贴边的子项带上各层的 margin / border / padding）代替它参与父网格的轨道尺寸计算 |
+| 表格行与行组成为盒子（P4 第 7 项第一步） | a45c63b | 行组包含行、行包含单元格（css-tables-3 §2.2）；表格算法放好每个单元格、行和行组，各部分按表格的结果布置子元素（`tablePartLayout`）；行自己绘制背景。TestDOMLayout 的 `qui:table-row-box` 差距关闭 |
+| css-tables-3 列宽分配（第二步） | 14d43b6 | `table_columns.go`：按 Blink table_layout_utils（BSD）的做法，单元格 min / max（基于内容，指定宽度约束 max）、Encompass 合并到列、跨列单元格按跨度从窄到宽分配（含百分比）、百分比总和封顶 100%、带百分比下界的 GRIDMIN / GRIDMAX，可分配宽度按 min / percentage / specified / max 四个猜测值插值（§3.9.3）；auto 宽度的表格测量为 min(max(GRIDMIN, avail), GRIDMAX) |
+
+结果：WPT check-layout 283 → 514/900（grid/alignment 31 → 153、css-flexbox/alignment 3 → 9…），无回退。语料库 MEAN pos 83.5 → 83.8、size 94.2 → 95.1（postgres-docs 100%，stripe 89.7 → 95.9，wiki-zh size 58.4 → 84.7）。q-browser 基线：container-queries 的 percentage-padding-orthogonal 两条此前因忽略 writing-mode 碰巧通过，现在是已知失败（正交流百分比 padding 的循环，需要 Chrome 式的二次布局），同文件另两条转为通过。
+
+P4 余下：
+- 表格：行高算法（行 / 行组 / 表格高度分配、rowspan）、caption 宽度、fixed 布局按规范重写、TableBorders 冲突解析（第 7 项余下部分）；
+- 对齐：grid/alignment 余下多为垂直模式下 abspos 的 static position、margin 的 auto 与 safe 溢出；css-align/blocks、css-sizing/stretch；
+- 竖排文字的字形：`text-orientation: upright`（CJK 直立）未做，vertical-lr 的逐行翻转未做（几何正确，字形朝向错）；
+- P4.0b–e（DocumentView 按片段树绘制、命中与 AX 迁到片段、布局树、去掉逐元素 widget）未开始。
