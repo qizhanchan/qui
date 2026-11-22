@@ -61,3 +61,26 @@ func TestRepeatedGradientTilePaint(t *testing.T) {
 		}
 	}
 }
+
+// Tailwind v4's ring: `calc(1px + var(--tw-ring-offset-width))` with the
+// offset registered as <length> with `initial-value: 0`. A registered
+// length's zero computes to 0px; left as a number the calc() — and the
+// whole box-shadow — was invalid.
+func TestRegisteredLengthZeroComputesToPx(t *testing.T) {
+	r := RenderDoc(`<body><div id="init"></div><div id="decl"></div><div id="num"></div></body>`, `
+ @property --off {syntax:"<length>";inherits:false;initial-value:0}
+ @property --n {syntax:"<number>";inherits:false;initial-value:0}
+ #init{box-shadow:0 0 0 calc(1px + var(--off)) red}
+ #decl{--off:0;box-shadow:0 0 0 calc(2px + var(--off)) red}
+ #num{width:calc(10px * (1 + var(--n)))}
+ `, Options{Web: true})
+	for id, want := range map[string]float32{"init": 1, "decl": 2} {
+		cs := r.ByID[id].(*El).lastCS
+		if !cs.HasShadow || cs.Shadow.Spread != want {
+			t.Errorf("#%s: ring spread = %+v, want %v", id, cs.Shadow, want)
+		}
+	}
+	if v, _ := r.ByID["num"].(*El).lastCS.customProps.get("--n"); v != "0" {
+		t.Errorf("<number> zero computed to %q, want 0", v)
+	}
+}

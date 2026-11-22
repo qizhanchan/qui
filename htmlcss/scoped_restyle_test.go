@@ -301,7 +301,9 @@ func TestHasRuleDoesNotWidenOtherSelectedAttributes(t *testing.T) {
 	eng, _, section, _, p, _, _, _ := scopedFixture(t, `div:has([data-other]){color:red}p[data-active]{color:blue}`)
 	before := eng.styled
 	p.SetAttr("data-active", "")
-	if walked := eng.styled - before; walked != 3 {
+	if walked := eng.styled - before; walked > 3 {
+		// At most the local parent's walk (invalidation sets keep the
+		// siblings no rule names off it).
 		t.Fatalf("unrelated :has widened local attribute to %d elements", walked)
 	}
 	if p.lastCS.Color.B < .9 {
@@ -317,7 +319,7 @@ func TestHasRuleClassIdentityInvalidation(t *testing.T) {
 	eng, _, section, _, p, _, _, _ := scopedFixture(t, `div:has(.selected){color:red}.local{background:blue}`)
 	before := eng.styled
 	p.SetClass("local")
-	if got := eng.styled - before; got != 3 {
+	if got := eng.styled - before; got > 3 {
 		t.Fatalf("unrelated class walked %d elements", got)
 	}
 	p.SetClass("local selected")

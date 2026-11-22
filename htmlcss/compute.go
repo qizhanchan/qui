@@ -243,6 +243,10 @@ type ComputedStyle struct {
 	// box resolves start / end and its over-constrained case against its
 	// containing block's (approximated by the parent's).
 	ParentDirection string
+	// GridStaticAlign is the grid parent's align-items when align-self is
+	// auto: the block-axis alignment of an absolutely positioned child's
+	// static position (css-grid-2 §10.1).
+	GridStaticAlign string
 	// JustifySelfValue is justify-self with auto resolved to the parent's
 	// justify-items, lowercased ("" or normal for the default).
 	JustifySelfValue string
@@ -1011,10 +1015,14 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 			// mismatch is invalid at computed-value time, which acts as
 			// unset (css-properties-values-api-1 §2.4).
 			merged[registeredKey(name)] = encodeRegistration(def)
-			if !hasSubstitution(v) && !def.registeredSyntax().matches(v) {
+			ps := def.registeredSyntax()
+			if !hasSubstitution(v) && !ps.matches(v) {
 				v = "unset"
 				merged[name] = v
 			} else {
+				if !hasSubstitution(v) {
+					merged[name] = ps.zeroLengths(v)
+				}
 				continue
 			}
 		}
@@ -1131,6 +1139,14 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 			ji = ""
 		}
 		cs.JustifySelfValue = ji
+	}
+	// An absolutely positioned child of a grid container takes its static
+	// position as the sole item of a grid area (css-grid-2 §10.1): there
+	// align-self: auto is the grid's align-items.
+	if parent != nil && strings.Contains(strings.ToLower(parent.raw["display"]), "grid") {
+		if as := strings.ToLower(strings.TrimSpace(m["align-self"])); as == "" || as == "auto" {
+			cs.GridStaticAlign = strings.ToLower(strings.TrimSpace(parent.raw["align-items"]))
+		}
 	}
 	if dir, ok := n.Attr("dir"); ok && (dir == "rtl" || dir == "ltr") {
 		cs.Direction = dir

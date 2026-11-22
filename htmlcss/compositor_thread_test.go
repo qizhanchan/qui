@@ -156,10 +156,3 @@ body { margin: 0 }
 		t.Fatalf("the UI thread presented %d redraw-only frames for a layer the compositor drives", r.redraws-redraws)
 	}
 }
-
-func abs32(v float32) float32 {
-	if v < 0 {
-		return -v
-	}
-	return v
-}

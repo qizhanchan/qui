@@ -595,11 +595,13 @@ func interpTransformOps(a, b []transformOp, t float64) []transformOp {
 		out := make([]transformOp, len(a))
 		for i := range a {
 			x, y := a[i], b[i]
-			if x.kind != y.kind || x.kind == 'm' || x.kind == 'L' {
+			if x.kind != y.kind || x.kind == 'm' || x.kind == 'L' || x.kind == 'M' ||
+				x.kind == 'R' && (x.a != y.a || x.b != y.b || x.c != y.c) {
 				out = nil
 				break
 			}
 			out[i] = transformOp{kind: x.kind, a: lerp32(x.a, y.a, t), b: lerp32(x.b, y.b, t),
+				c: lerp32(x.c, y.c, t), d: lerp32(x.d, y.d, t),
 				aPct: lerp32(x.aPct, y.aPct, t), bPct: lerp32(x.bPct, y.bPct, t)}
 		}
 		if out != nil {
@@ -616,7 +618,11 @@ func identityOps(ops []transformOp) []transformOp {
 		switch op.kind {
 		case 's':
 			out[i] = transformOp{kind: 's', a: 1, b: 1}
-		case 'm', 'L':
+		case 'z':
+			out[i] = transformOp{kind: 'z', a: 1}
+		case 'R':
+			out[i] = transformOp{kind: 'R', a: op.a, b: op.b, c: op.c} // angle 0 about the same axis
+		case 'm', 'L', 'M':
 			out[i] = transformOp{kind: 'm', m: qui.IdentityMatrix()}
 		default:
 			out[i] = transformOp{kind: op.kind}
@@ -1492,6 +1498,7 @@ func (e *El) applyAnimated(over map[string]animVal) {
 					t.OX, t.OY, t.OXPx, t.OYPx, t.HasOrigin = cs.Transform.ox, cs.Transform.oy, cs.Transform.oxPx, cs.Transform.oyPx, cs.Transform.hasOrigin
 				}
 				t.Resolve = func(w, h float32) qui.Matrix { return resolveTransformOps(ops, w, h) }
+				setResolve3D(t, ops)
 				e.Box.Transform = t
 			}
 		}
@@ -1565,8 +1572,18 @@ func boxTransformOf(cs *ComputedStyle) *widgets.BoxTransform {
 	}
 	if ops := t.ops; len(ops) > 0 {
 		bt.Resolve = func(w, h float32) qui.Matrix { return resolveTransformOps(ops, w, h) }
+		setResolve3D(bt, ops)
 	}
 	return bt
+}
+
+// setResolve3D gives a box transform its 3D matrix when ops have 3D
+// functions: under perspective the box paints through its projection.
+func setResolve3D(bt *widgets.BoxTransform, ops []transformOp) {
+	if !has3DOps(ops) {
+		return
+	}
+	bt.Resolve3D = func(w, h float32) widgets.Mat4 { return widgets.Mat4(resolveTransformOps4(ops, w, h)) }
 }
 
 // reapplyAnimated re-puts the on-screen animated values after a restyle

@@ -52,7 +52,18 @@ type contentTile struct {
 	stale   bool        // img predates content damage too large to repaint in place
 	private bool        // img was copied for an in-place repaint this frame
 	used    uint64      // paint seq it was last needed in
+	// damaged is when content damage last reached the tile while it was
+	// out of view: an off-screen animation keeps damaging it, and it is
+	// rasterized again only once the damage settles (offscreenSettle) or
+	// it comes into view.
+	damaged time.Time
 }
+
+// offscreenSettle is how long an out-of-view tile's content must have been
+// still before it is rasterized again ahead of a scroll. A page animating
+// below the fold (a transition demo, a spinner) would otherwise cost a
+// tile raster per frame for pixels nobody sees.
+const offscreenSettle = 300 * time.Millisecond
 
 type scrollCache struct {
 	tiles   map[image.Point]*contentTile // by tile index in content device space
@@ -65,7 +76,7 @@ type scrollCache struct {
 	disabled bool
 	seq      uint64 // window paint the damage was last applied for
 	seqSet   bool
-	layers   []*Box // animated layers kept out of it (anim_layer.go)
+	layers   []Widget // animated layers and their covers, kept out of it (anim_layer.go)
 	// pic is the content recorded over picRect (content device space);
 	// nil once content damage made it stale.
 	pic     *Picture
@@ -303,7 +314,7 @@ func (s *ScrollView) drawCached(canvas Canvas, effClip, vp Rect) bool {
 					int(math.Ceil(float64(dr.X+dr.W))), int(math.Ceil(float64(dr.Y+dr.H)))).Add(off)
 				dev = append(dev, d)
 			}
-			if s.repaintDamage(canvas, m, off, dev, layers) {
+			if s.repaintDamage(canvas, m, off, phys.Add(off), dev, layers) {
 				c.disabled = true
 				s.dropCache()
 				s.dropGPULayers()
@@ -458,6 +469,14 @@ func (s *ScrollView) prepareTiles(canvas Canvas, m Matrix, off image.Point, view
 		t.used = seq
 		if (t.img != nil && !t.stale) || t.pending != nil {
 			return t, true
+		}
+		if !visible && !t.damaged.IsZero() {
+			if wait := offscreenSettle - time.Since(t.damaged); wait > 0 {
+				// Still being damaged off screen: come back once it settles.
+				win.RequestTickAt(time.Now().Add(wait))
+				return t, true
+			}
+			t.damaged = time.Time{}
 		}
 		tr := tileRect(k)
 		if c.pic == nil || !tr.In(c.picRect) {
@@ -630,10 +649,7 @@ func (s *ScrollView) drawContentInto(window, cc Canvas, m Matrix, off image.Poin
 	s.applyContentTransform(cc)
 	suppressed := s.coverBoxes()
 	if len(layers) > 0 {
-		suppressed = slices.Clone(suppressed)
-		for _, l := range layers {
-			suppressed = append(suppressed, l.box.Self())
-		}
+		suppressed = append(slices.Clone(suppressed), layerSuppressed(layers)...)
 	}
 	restore := s.Window().SuppressDraw(suppressed)
 	if !boxChildHidden(s.Content) {
@@ -647,7 +663,7 @@ func (s *ScrollView) drawContentInto(window, cc Canvas, m Matrix, off image.Poin
 // (content device rectangles). Small damage is repainted into the tiles
 // on this thread; tiles whose damaged share is large are re-rasterized
 // instead. True means the content needed the window's GPU canvas.
-func (s *ScrollView) repaintDamage(window Canvas, m Matrix, off image.Point, dev []image.Rectangle, layers []cacheLayer) bool {
+func (s *ScrollView) repaintDamage(window Canvas, m Matrix, off image.Point, view image.Rectangle, dev []image.Rectangle, layers []cacheLayer) bool {
 	c := s.cache
 	c.pic = nil // recorded before the damage
 	share := map[image.Point]int{}
@@ -660,8 +676,20 @@ func (s *ScrollView) repaintDamage(window Canvas, m Matrix, off image.Point, dev
 		}
 	}
 	inPlace := map[image.Point]bool{}
+	now := time.Now()
 	for k, area := range share {
 		t := c.tiles[k]
+		if !tileRect(k).Overlaps(view) {
+			// Out of view: no pixels are drawn for it now — it is stale
+			// until the damage settles or a scroll shows it.
+			t.damaged = now
+			if t.pending != nil {
+				t.pending.Cancel()
+				t.pending = nil
+			}
+			t.stale = t.img != nil
+			continue
+		}
 		switch {
 		case t.pending != nil:
 			// Its raster predates the damage: raster it again.
@@ -699,7 +727,7 @@ func (s *ScrollView) repaintDamage(window Canvas, m Matrix, off image.Point, dev
 		if pic.FiltersNear(d, filterPad) {
 			area = d.Inset(-filterPad)
 		}
-		scratch := image.NewRGBA(image.Rect(0, 0, area.Dx(), area.Dy()))
+		scratch := GetPooledRGBA(image.Rect(0, 0, area.Dx(), area.Dy()), true)
 		pic.RasterizeInto(scratch, area.Min)
 		if debugTiles {
 			tileDbg.inPlace += len(ks)
@@ -724,6 +752,7 @@ func (s *ScrollView) repaintDamage(window Canvas, m Matrix, off image.Point, dev
 				copy(dst[:r.Dx()*4], src[:r.Dx()*4])
 			}
 		}
+		PutPooledRGBA(scratch)
 	}
 	return false
 }
@@ -834,3 +863,42 @@ func (s *ScrollView) ContentTilesForTest() (tiles, ready, pending int) {
 	}
 	return
 }
+
+// The probe canvases wrap the recording canvas; an embedded interface
+// hides the optional interfaces the recording canvas implements, so they
+// forward them: without BackdropFilter a page window's content tiles lost
+// every backdrop-filter (tailwindcss.com's blur cards), without ClipAware
+// the recording could not cull children outside the clip.
+
+func probeBackdrop(c Canvas, bounds Rect, shape *Path, filter ImageFilter) {
+	if bf, ok := c.(BackdropFilterCanvas); ok {
+		bf.BackdropFilter(bounds, shape, filter)
+	}
+}
+
+func probeClip(c Canvas, logical bool) Rect {
+	if ca, ok := c.(ClipAware); ok {
+		if logical {
+			return ca.ClipBoundsLogical()
+		}
+		return ca.ClipBounds()
+	}
+	return Rect{X: -1e9, Y: -1e9, W: 2e9, H: 2e9}
+}
+
+func (p gpuProbeCanvas) BackdropFilter(b Rect, s *Path, f ImageFilter) {
+	probeBackdrop(p.Canvas, b, s, f)
+}
+func (p gpuProbeCanvas) ClipBoundsLogical() Rect { return probeClip(p.Canvas, true) }
+
+func (p retainedProbeCanvas) BackdropFilter(b Rect, s *Path, f ImageFilter) {
+	probeBackdrop(p.Canvas, b, s, f)
+}
+func (p retainedProbeCanvas) ClipBounds() Rect        { return probeClip(p.Canvas, false) }
+func (p retainedProbeCanvas) ClipBoundsLogical() Rect { return probeClip(p.Canvas, true) }
+
+func (p crossThreadProbeCanvas) BackdropFilter(b Rect, s *Path, f ImageFilter) {
+	probeBackdrop(p.Canvas, b, s, f)
+}
+func (p crossThreadProbeCanvas) ClipBounds() Rect        { return probeClip(p.Canvas, false) }
+func (p crossThreadProbeCanvas) ClipBoundsLogical() Rect { return probeClip(p.Canvas, true) }

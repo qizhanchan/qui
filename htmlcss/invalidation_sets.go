@@ -1,6 +1,8 @@
 package htmlcss
 
 import (
+	"fmt"
+	"os"
 	"reflect"
 	"strings"
 )
@@ -24,24 +26,105 @@ import (
 type invSet struct {
 	classes, ids, tags map[string]bool
 	universal          bool // some selector's subject names none of these
+	// parent keys the children of the elements it hits: a subject with no
+	// key of its own under a keyed parent (`.x > *`, Tailwind's `*:`
+	// variants).
+	parent *invSet
 }
 
-func (s *invSet) add(sub simpleSelector) {
-	any := false
+func newInvSet() *invSet {
+	return &invSet{classes: map[string]bool{}, ids: map[string]bool{}, tags: map[string]bool{}}
+}
+
+// ownKeyed reports a compound with a class, id or tag.
+func ownKeyed(sel simpleSelector) bool {
+	return len(sel.classes) > 0 || sel.id != "" || sel.tag != "" && sel.tag != "*"
+}
+
+// compoundKeyed reports a compound keyed itself or through the tails of
+// all its :is() / :where() arguments.
+func compoundKeyed(sel simpleSelector) bool {
+	if ownKeyed(sel) {
+		return true
+	}
+	for _, ps := range sel.pseudos {
+		if (ps.kind == pseudoIs || ps.kind == pseudoWhere) && len(ps.args) > 0 && argsKeyed(ps.args) {
+			return true
+		}
+	}
+	return false
+}
+
+// tailKeyed reports a compound list whose subject is keyed, or is a child
+// of a keyed compound.
+func tailKeyed(parts []compound) bool {
+	if len(parts) == 0 {
+		return false
+	}
+	last := len(parts) - 1
+	return compoundKeyed(parts[last].sel) || last > 0 && parts[last].comb == combChild && compoundKeyed(parts[last-1].sel)
+}
+
+// argsKeyed reports whether every selector of an :is() list has a keyed
+// tail.
+func argsKeyed(args []Selector) bool {
+	for _, a := range args {
+		if !tailKeyed(a.parts) {
+			return false
+		}
+	}
+	return true
+}
+
+// addTail adds the subject of a compound list: by its keys, else by its
+// keyed parent's, else universally.
+func (s *invSet) addTail(parts []compound, parentKeys bool) {
+	if len(parts) == 0 {
+		s.universal = true
+		return
+	}
+	last := len(parts) - 1
+	if compoundKeyed(parts[last].sel) {
+		s.add(parts[last].sel, parentKeys)
+		return
+	}
+	if parentKeys && last > 0 && parts[last].comb == combChild && compoundKeyed(parts[last-1].sel) {
+		if s.parent == nil {
+			s.parent = newInvSet()
+		}
+		s.parent.add(parts[last-1].sel, false)
+		return
+	}
+	s.universal = true
+}
+
+// add adds a subject compound. parentKeys allows keying an unkeyed
+// subject by its parent's compound — only for a feature that cannot
+// change that parent's own match ("p:struct": a child list change).
+func (s *invSet) add(sub simpleSelector, parentKeys bool) {
+	if !ownKeyed(sub) {
+		// A compound keyed only through :is() / :where() — nested CSS and
+		// Tailwind variants (`:first-child > :is(… .in-data-stack)`) — is
+		// keyed by the tail of each argument.
+		for _, ps := range sub.pseudos {
+			if (ps.kind == pseudoIs || ps.kind == pseudoWhere) && len(ps.args) > 0 && argsKeyed(ps.args) {
+				for _, a := range ps.args {
+					s.addTail(a.parts, parentKeys)
+				}
+				return
+			}
+		}
+		s.universal = true
+		return
+	}
 	for _, c := range sub.classes {
 		s.classes[strings.ToLower(c)] = true
-		any = true
 	}
 	if sub.id != "" {
 		s.ids[strings.ToLower(sub.id)] = true
-		any = true
 	}
 	if sub.tag != "" && sub.tag != "*" {
 		s.tags[strings.ToLower(sub.tag)] = true
-		any = true
-	}
-	if !any {
-		s.universal = true
 	}
 }
 
@@ -52,6 +135,9 @@ func (s *invSet) hits(n *Node) bool {
 	}
 	if n == nil || n.Type != ElementNode {
 		return false
+	}
+	if s.parent != nil && n.Parent != nil && s.parent.hits(n.Parent) {
+		return true
 	}
 	if s.tags[strings.ToLower(n.Tag)] {
 		return true
@@ -67,7 +153,10 @@ func (s *invSet) hits(n *Node) bool {
 	return false
 }
 
-// invIndex maps a feature ("c:name", "i:name", "a:name") to the set of
+// invIndex maps a feature ("c:name", "i:name", "a:name", "p:has" — an
+// element's :has() state, "p:struct" — the child list below an element,
+// which positional pseudo-classes and sibling combinators read) to the set
+// of
 // subjects a change of it can restyle below the changed element.
 type invIndex struct {
 	sets map[string]*invSet
@@ -86,7 +175,7 @@ func newInvIndex() *invIndex {
 
 // addFeatures collects the class / id / attribute features of a compound
 // and, recursively, of every selector in its pseudo-class arguments.
-func addFeatures(sel simpleSelector, out map[string]bool) {
+func addFeatures(sel simpleSelector, out map[string]bool, structKey string) {
 	for _, c := range sel.classes {
 		out["c:"+strings.ToLower(c)] = true
 	}
@@ -97,15 +186,36 @@ func addFeatures(sel simpleSelector, out map[string]bool) {
 		out["a:"+strings.ToLower(a.name)] = true
 	}
 	for _, ps := range sel.pseudos {
+		if isStructuralPseudo(ps.kind) {
+			// The element's position among its siblings: what a child
+			// list change of its parent can change (childrenChanged notes
+			// "p:struct" and "p:kids").
+			out[structKey] = true
+		}
+		if ps.kind == pseudoHas {
+			// The :has() state of the compound's element: what an anchor
+			// mutation below it changes (markHasAnchors notes "p:has").
+			out["p:has"] = true
+		}
 		for _, arg := range ps.args {
-			for _, part := range arg.parts {
-				addFeatures(part.sel, out)
+			for j, part := range arg.parts {
+				// The argument's own last compound is this element; the ones
+				// before it are its ancestors and preceding siblings, which a
+				// child list higher up reaches ("p:struct").
+				key := structKey
+				if j < len(arg.parts)-1 || ps.kind == pseudoHas {
+					key = "p:struct"
+				}
+				if isSiblingComb(part.comb) && ps.kind != pseudoHas {
+					out[structKey] = true // :is(.a ~ .b): this element's siblings
+				}
+				addFeatures(part.sel, out, key)
 			}
 		}
 	}
 	for _, arg := range sel.slotArgs {
 		for _, part := range arg.parts {
-			addFeatures(part.sel, out)
+			addFeatures(part.sel, out, structKey)
 		}
 	}
 }
@@ -141,20 +251,43 @@ func (ix *invIndex) addSelector(sel Selector) {
 	last := len(sel.parts) - 1
 	for i, part := range sel.parts {
 		if i < last {
-			addFeatures(part.sel, feats)
+			// A sibling combinator or positional pseudo-class left of the
+			// subject's own compound reaches the subject from an ancestor's
+			// child list: "p:struct", a set over the subjects.
+			if isSiblingComb(part.comb) {
+				feats["p:struct"] = true
+			}
+			addFeatures(part.sel, feats, "p:struct")
 			continue
 		}
+		// On the subject's own compound they concern only the children of
+		// the parent whose list changed: "p:kids" (childPolicy), no set.
 		subject := part.sel
 		subject.classes, subject.id, subject.attrs = nil, "", nil
-		addFeatures(subject, feats) // the subject's pseudo arguments only
+		kid := map[string]bool{}
+		addFeatures(subject, kid, "p:kids") // the subject's pseudo arguments only
+		if isSiblingComb(part.comb) {
+			kid["p:kids"] = true
+		}
+		for f := range kid {
+			if f != "p:kids" {
+				feats[f] = true
+			}
+		}
+	}
+	if debugStyle && feats["p:struct"] && os.Getenv("QUI_DEBUG_STYLE_SETS") != "" {
+		probe := newInvSet()
+		if probe.addTail(sel.parts, true); probe.universal {
+			fmt.Fprintf(os.Stderr, "style: universal p:struct subject in %s\n", debugSelector(sel))
+		}
 	}
 	for f := range feats {
 		s := ix.sets[f]
 		if s == nil {
-			s = &invSet{classes: map[string]bool{}, ids: map[string]bool{}, tags: map[string]bool{}}
+			s = newInvSet()
 			ix.sets[f] = s
 		}
-		s.add(sel.parts[last].sel)
+		s.addTail(sel.parts, f == "p:struct")
 	}
 }
 
@@ -176,9 +309,6 @@ func (eng *StyleEngine) invIndex() *invIndex {
 	frameworkCSS.mu.RLock()
 	ix.addRules(frameworkCSS.rules)
 	frameworkCSS.mu.RUnlock()
-	if sheetUsesCounters(eng.sheet) {
-		ix.off = true
-	}
 	eng.invIdx, eng.invIdxSheet, eng.invIdxKey = ix, eng.sheet, key
 	return ix
 }
@@ -219,8 +349,28 @@ func changeFeatures(name, prev, now string) (feats []string, ok bool) {
 		return []string{"i:" + strings.ToLower(prev), "i:" + strings.ToLower(now), "a:id"}, true
 	case strings.HasPrefix(name, "data-"), strings.HasPrefix(name, "aria-"), name == "role", name == "title":
 		return []string{"a:" + name}, true
+	case attrReachesDescendants[name] || formStateAttr(name):
+		return nil, false
 	}
-	return nil, false
+	// Any other attribute reaches descendants only through selectors
+	// naming it ([inert] *, [open] > x): Blink's attribute invalidation
+	// sets. `inert` toggled on a page's main column by a menu or dialog
+	// must not re-match the whole page.
+	return []string{"a:" + name}, true
+}
+
+// attrReachesDescendants are attributes whose change can restyle
+// descendants beyond selectors naming them: through inheritance or
+// :dir() / :lang() (dir, lang), through pseudo-classes of the element
+// (:checked ~ x, :disabled *, :open …), or through presentational hints
+// a table hands to its cells.
+var attrReachesDescendants = map[string]bool{
+	"style": true, "dir": true, "lang": true, "xml:lang": true,
+	"type": true, "checked": true, "selected": true, "disabled": true, "required": true, "readonly": true,
+	"contenteditable": true, "placeholder": true, "value": true, "open": true, "href": true,
+	"min": true, "max": true, "step": true, "multiple": true, "size": true, "form": true,
+	"border": true, "cellpadding": true, "cellspacing": true, "rules": true, "frame": true,
+	"hidden": true, "popover": true, "slot": true, "part": true, "exportparts": true,
 }
 
 // noteChange records a known mutation of e for this burst (see
@@ -253,9 +403,17 @@ func (eng *StyleEngine) noteUnknownChange(e *El) {
 // of sets hits are re-matched. A nil *invPolicy re-matches everything.
 type invPolicy struct {
 	sets []*invSet
+	// kidsOf: every child of these restyles (their child list changed and
+	// positional rules select its children).
+	kidsOf []*Node
 }
 
 func (p *invPolicy) hits(n *Node) bool {
+	for _, k := range p.kidsOf {
+		if n != nil && n.Parent == k {
+			return true
+		}
+	}
 	for _, s := range p.sets {
 		if s.hits(n) {
 			return true
@@ -271,7 +429,7 @@ func (eng *StyleEngine) childPolicy(e *El, pol *invPolicy, root bool) *invPolicy
 	ch, dirty := eng.flushChanges[e]
 	if !dirty {
 		if root {
-			return nil
+			return eng.rootPolicy(e)
 		}
 		return pol
 	}
@@ -284,10 +442,51 @@ func (eng *StyleEngine) childPolicy(e *El, pol *invPolicy, root bool) *invPolicy
 	next := &invPolicy{}
 	if pol != nil {
 		next.sets = append(next.sets, pol.sets...)
+		next.kidsOf = append(next.kidsOf, pol.kidsOf...)
 	}
 	for _, f := range ch.feats {
+		if f == "p:struct" && e.node != nil {
+			next.kidsOf = append(next.kidsOf, e.node)
+		}
 		if s := eng.flushIdx.sets[f]; s != nil {
 			next.sets = append(next.sets, s)
+			if debugStyle && os.Getenv("QUI_DEBUG_STYLE_SETS") != "" {
+				fmt.Fprintf(os.Stderr, "style: set %s at <%s> universal=%v classes=%d tags=%d ids=%d\n", f, e.tag, s.universal, len(s.classes), len(s.tags), len(s.ids))
+			}
+		}
+	}
+	return next
+}
+
+// rootPolicy is the policy below a scope root that is not itself dirty —
+// the parent a dirty child's scope widened to, for sibling combinators
+// (dirtyLocalParent): the sets of its dirty children's changes, which name
+// the siblings those changes reach; the dirty children are restyled
+// anyway. Any child changed in an unknown way re-matches everything.
+func (eng *StyleEngine) rootPolicy(e *El) *invPolicy {
+	if eng.flushIdx == nil {
+		return nil
+	}
+	next := &invPolicy{}
+	for _, k := range e.elementKids {
+		ke, ok := k.(*El)
+		if !ok {
+			continue
+		}
+		ch, dirty := eng.flushChanges[ke]
+		if !dirty {
+			continue
+		}
+		if ch == nil || ch.unknown {
+			return nil
+		}
+		for _, f := range ch.feats {
+			if s := eng.flushIdx.sets[f]; s != nil {
+				next.sets = append(next.sets, s)
+			}
+			if f == "p:struct" && ke.node != nil {
+				next.kidsOf = append(next.kidsOf, ke.node)
+			}
 		}
 	}
 	return next
@@ -360,10 +559,40 @@ func (eng *StyleEngine) parentEquivalent(a, b *ComputedStyle) bool {
 	if eq, ok := eng.parentEq[k]; ok {
 		return eq
 	}
-	eq := reflect.DeepEqual(eng.flushIdx.parentView(a), eng.flushIdx.parentView(b))
 	if eng.parentEq == nil {
 		eng.parentEq = map[[2]*ComputedStyle]bool{}
 	}
+	// Reentry (styles are shared between elements through the cascade
+	// memo, so the input chain below can loop back) answers "no".
+	eng.parentEq[k] = false
+	eq := reflect.DeepEqual(eng.flushIdx.parentView(a), eng.flushIdx.parentView(b))
+	if !eq {
+		if in, ok := eng.styleInputs[b]; ok && in[0] != nil && (in[0] == in[1] || eng.parentEquivalent(in[0], in[1])) {
+			eq = eng.childrenUnaffected(a, b)
+		}
+	}
 	eng.parentEq[k] = eq
 	return eq
+}
+
+// debugSelector is a rough rendering of sel for debug logs.
+func debugSelector(sel Selector) string {
+	var b strings.Builder
+	for _, p := range sel.parts {
+		fmt.Fprintf(&b, " c%d %s", p.comb, p.sel.tag)
+		for _, c := range p.sel.classes {
+			b.WriteString("." + c)
+		}
+		for _, ps := range p.sel.pseudos {
+			fmt.Fprintf(&b, ":k%d", ps.kind)
+			if len(ps.args) > 0 {
+				b.WriteString("(")
+				for _, a := range ps.args {
+					b.WriteString(debugSelector(a) + ",")
+				}
+				b.WriteString(")")
+			}
+		}
+	}
+	return b.String()
 }

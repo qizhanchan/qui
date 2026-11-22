@@ -157,6 +157,14 @@ func (s *ScrollView) drawGPULayers(canvas Canvas, effClip, vp Rect, layers []cac
 		s.dropGPULayers()
 		return false
 	}
+	// The overlay draw would sit over what paints above a layer.
+	for _, l := range layers {
+		if len(l.covers) > 0 {
+			gpuLayerFallback("covered by later-painted content")
+			s.dropGPULayers()
+			return false
+		}
+	}
 	// A page window's canvas takes only draws its host may run on another
 	// thread (RFC 0005 P3): every layer must move by a curve of time.
 	if co, ok := canvas.(interface{ CompositorOnly() bool }); ok && co.CompositorOnly() {

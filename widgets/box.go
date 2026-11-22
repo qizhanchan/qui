@@ -31,6 +31,15 @@ type Box struct {
 	// scaling, so per-side borders can follow the same curve.
 	BorderRadii func(bounds Rect) (x, y [4]float32)
 
+	// Perspective (CSS `perspective`, 0 = none) projects the children's
+	// 3D transforms (BoxTransform.Resolve3D) from the perspective-origin:
+	// a fraction of the box plus a length, the center unless
+	// HasPerspectiveOrigin.
+	Perspective                      float32
+	PerspectiveOX, PerspectiveOY     float32
+	PerspectiveOXPx, PerspectiveOYPx float32
+	HasPerspectiveOrigin             bool
+
 	// paintBounds memoizes untransformedPaintBounds for one paint pass
 	// (qui.PaintPass); pbGen 0 = none.
 	pbGen       uint64
@@ -160,6 +169,8 @@ type Box struct {
 	layerSeq     uint64 // window paint it was last drawn as a layer
 	animLayer    bool   // SetAnimatedLayer(true): registered with its window
 	layerDrawing bool   // being drawn as a layer right now
+	// layerCoverSet: what was found painting over the layer (anim_layer.go).
+	layerCoverSet map[Widget]bool
 	childRasters map[Widget]*childRaster
 	gpuLayer     *gpuLayer                             // composited on the GPU (anim_layer_gpu.go)
 	compCurve    func(time.Time) (*BoxTransform, bool) // SetCompositorCurve
@@ -217,6 +228,11 @@ type BoxTransform struct {
 	// it builds the transform (about the origin) for a w×h box, so
 	// percentage translations follow the box's size (CSS translate(50%)).
 	Resolve func(w, h float32) Matrix
+	// Resolve3D, when non-nil, is the full 3D transform (about the origin)
+	// for a w×h box. Under a parent's Perspective the box paints through
+	// its projection (box_projection.go); Resolve stays its flat, affine
+	// part for hit testing and the no-perspective case.
+	Resolve3D func(w, h float32) Mat4
 }
 
 // FlowLevel reports the box's flow participation to a parent FlowLayout.
@@ -534,6 +550,11 @@ func (b *Box) PaintTransform() Matrix { return b.paintTransformMatrix() }
 // descendants. It is conservative for filters and shadows, which is the
 // correct direction for dirty-region culling.
 func (b *Box) PaintBounds() Rect {
+	if h, ok := b.projection(); ok {
+		if r, ok := projectedBounds(h, b.untransformedPaintBounds()); ok {
+			return r
+		}
+	}
 	return b.paintTransformMatrix().TransformRect(b.untransformedPaintBounds())
 }
 
@@ -586,6 +607,9 @@ func (b *Box) computePaintBounds() Rect {
 
 func (b *Box) Draw(canvas Canvas) {
 	if DrawSuppressed(b.Self()) {
+		return
+	}
+	if h, ok := b.projection(); ok && b.drawProjected(canvas, h) {
 		return
 	}
 	bounds := b.Bounds()
@@ -723,7 +747,11 @@ func (b *Box) drawContent(canvas Canvas, bounds Rect) {
 	// neighbor dirties only our shadow halo, Container still calls Draw
 	// (PaintBounds intersects), and culling on Bounds would clear the halo
 	// without repainting it.
-	if !b.SkipOwnPaint && (clip.IsEmpty() || b.PaintBounds().Intersects(clip)) {
+	// The canvas already carries the box's own transform (Draw concatenated
+	// it), so the clip is in the box's untransformed space: compare it with
+	// the untransformed extent. PaintBounds is in the parent's space — a
+	// box translated by more than its size would cull itself.
+	if !b.SkipOwnPaint && (clip.IsEmpty() || b.untransformedPaintBounds().Intersects(clip)) {
 		b.paintDecorations(canvas, bounds)
 	}
 	// overflow: hidden — clip descendants to the box's bounds. A per-corner

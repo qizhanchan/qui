@@ -3,7 +3,6 @@ package render
 import (
 	"image"
 	"math"
-	"os"
 
 	"github.com/qizhanchan/qui/internal/gfx"
 )
@@ -43,9 +42,6 @@ func (b *CPUBackend) backdropFilter(region image.Rectangle, filter gfx.ImageFilt
 	img := b.target(region)
 	if img == nil {
 		return
-	}
-	if os.Getenv("QUI_TMP_CLIPS") != "" {
-		println("BACKDROP", region.Min.X, region.Min.Y, region.Dx(), region.Dy(), img.Bounds().Dx(), img.Bounds().Dy())
 	}
 	region = region.Intersect(img.Bounds())
 	if region.Empty() {

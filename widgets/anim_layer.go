@@ -53,6 +53,7 @@ func (b *Box) SetAnimatedLayer(on bool) {
 	}
 	delete(animLayersOf(b.Window(), false), b)
 	b.layerSeq = 0
+	b.layerCoverSet = nil
 	b.releaseLayerRasters(b.Window())
 }
 
@@ -103,18 +104,21 @@ type cacheLayer struct {
 	clip      Rect   // content coordinates; empty = none
 	toContent Matrix // the box's parent space → content space (a translation)
 	path      []int
-	levels    []layerLevel
+	// covers paint after the box over the area it can paint in (an icon
+	// stacked above an animated badge): they are kept out of the cache
+	// too and drawn over the layer, in paint order.
+	covers []layerCover
 }
 
-// layerLevel is one step of a layer's path: child's later siblings under
-// parent must not overlap area (child's coordinate space).
-type layerLevel struct {
-	parent, child Widget
-	area          Rect
+// layerCover is a widget drawn over a layer, placed like one.
+type layerCover struct {
+	w         Widget
+	clip      Rect
+	toContent Matrix
 }
 
 // cacheLayers lists the animated layers that can be drawn over the
-// content cache, in tree order.
+// content cache, in tree order, with what paints over each.
 func (s *ScrollView) cacheLayers() []cacheLayer {
 	win := s.Window()
 	animLayers := animLayersOf(win, false)
@@ -134,85 +138,100 @@ func (s *ScrollView) cacheLayers() []cacheLayer {
 		return nil
 	}
 	slices.SortFunc(out, func(a, b cacheLayer) int { return slices.Compare(a.path, b.path) })
-	// Later siblings may overlap a layer only when they are layers too
-	// (drawn on top, in tree order).
-	isLayer := map[Widget]bool{}
-	for _, l := range out {
-		isLayer[l.box.Self()] = true
-	}
-	kept := out[:0]
-	for _, l := range out {
-		if layerUncovered(l, isLayer) {
-			kept = append(kept, l)
-		}
-	}
-	return kept
+	return s.layerCovers(out)
 }
 
 // layerFor checks b's path to the content: nothing on it may transform
-// (beyond a nested scroller's translation), apply an effect or clip other
-// than to a rectangle. It collects the clip and the translation.
+// (beyond translations), apply an effect or clip other than to a
+// rectangle. It collects the clip and the translation.
 func (s *ScrollView) layerFor(b *Box) (cacheLayer, bool) {
 	self := b.Self()
 	if slices.Contains(s.vpBoxes, self) {
 		return cacheLayer{}, false
 	}
-	l := cacheLayer{box: b, toContent: IdentityMatrix()}
-	var clip Rect           // in the current level's child space
-	area := b.PaintBounds() // what the box covers, same space
-	child := self
-	for cur := self.Parent(); cur != nil; child, cur = cur, cur.Parent() {
+	p, ok := s.contentPath(self)
+	if !ok {
+		return cacheLayer{}, false
+	}
+	return cacheLayer{box: b, toContent: p.toContent, clip: p.clip, path: p.path}, true
+}
+
+// contentPathInfo is how a widget's parent space maps into the content.
+type contentPathInfo struct {
+	toContent Matrix
+	clip      Rect // content space; empty = none
+	path      []int
+}
+
+// contentPath walks w's ancestors to the content: w can be drawn on its
+// own over the cache when nothing between transforms it (other than by a
+// translation), applies an effect or clips it to other than a rectangle.
+func (s *ScrollView) contentPath(w Widget) (contentPathInfo, bool) {
+	p := contentPathInfo{toContent: IdentityMatrix()}
+	var clip Rect // in the current level's child space
+	child := w
+	for cur := w.Parent(); cur != nil; child, cur = cur, cur.Parent() {
 		if slices.Contains(s.vpBoxes, cur) {
-			return cacheLayer{}, false // drawn with its fixed / sticky ancestor
+			return p, false // drawn with its fixed / sticky ancestor
 		}
 		idx := -1
 		if cl, ok := cur.(ChildLister); ok {
 			idx = slices.Index(cl.ChildList(), child)
 		}
-		l.path = append(l.path, idx)
-		l.levels = append(l.levels, layerLevel{parent: cur, child: child, area: area})
+		p.path = append(p.path, idx)
 		if cur != s.Content {
 			if t, ok := cur.(ChildPaintTransformer); ok {
 				m := t.ChildPaintTransform()
 				if m.A != 1 || m.B != 0 || m.C != 0 || m.D != 1 {
-					return cacheLayer{}, false
+					return p, false
 				}
 				if !clip.IsEmpty() {
 					clip = m.TransformRect(clip)
 				}
-				area = m.TransformRect(area)
-				l.toContent = m.Concat(l.toContent)
+				p.toContent = m.Concat(p.toContent)
 			}
-		}
-		if t, ok := cur.(PaintTransformer); ok && t.PaintTransform() != IdentityMatrix() {
-			return cacheLayer{}, false
 		}
 		if c, ok := cur.(PaintClipper); ok && !c.PaintClip().IsEmpty() {
 			clip = intersectClip(clip, c.PaintClip())
 		}
 		if pb := asStackBox(cur); pb != nil {
 			op := pb.Style().Opacity
-			if (op > 0 && op < 1) || pb.Filter != nil || pb.ClipPath != nil || pb.Mask != nil || pb.BackdropFilter != nil {
-				return cacheLayer{}, false
+			if (op > 0 && op < 1) || pb.Filter != nil || pb.ClipPath != nil || pb.Mask != nil || pb.BackdropFilter != nil ||
+				pb.BlendMode != BlendSrcOver {
+				return p, false
 			}
 			if pb.ClipChildren {
 				st := pb.Style()
 				if pb.BorderPath != nil || st.Radius > 0 || !st.Corners.IsZero() {
-					return cacheLayer{}, false
+					return p, false
 				}
 				clip = intersectClip(clip, pb.Bounds())
 			}
+			if pb.Perspective > 0 {
+				return p, false
+			}
 		}
-		if !clip.IsEmpty() {
-			area = clip // the box moves; it can paint anywhere in its clip
+		// A transform of cur moves all it paints, its children included:
+		// a translation (a centered badge's translate(-50%, -50%)) only
+		// moves the layer's place in the content.
+		if t, ok := cur.(PaintTransformer); ok {
+			if m := t.PaintTransform(); m != IdentityMatrix() {
+				if m.A != 1 || m.B != 0 || m.C != 0 || m.D != 1 {
+					return p, false
+				}
+				if !clip.IsEmpty() {
+					clip = m.TransformRect(clip)
+				}
+				p.toContent = m.Concat(p.toContent)
+			}
 		}
 		if cur == s.Content {
-			slices.Reverse(l.path)
-			l.clip = clip
-			return l, true
+			slices.Reverse(p.path)
+			p.clip = clip
+			return p, true
 		}
 	}
-	return cacheLayer{}, false
+	return p, false
 }
 
 func intersectClip(clip, r Rect) Rect {
@@ -222,29 +241,136 @@ func intersectClip(clip, r Rect) Rect {
 	return clip.Intersect(r)
 }
 
-// layerUncovered reports that nothing painted after l (other layers
-// aside) overlaps the area l can paint in.
-func layerUncovered(l cacheLayer, isLayer map[Widget]bool) bool {
-	for _, lv := range l.levels {
-		cl, ok := lv.parent.(ChildLister)
+// layerArea is where l can paint, content space: its clip, or around its
+// bounds — grown by its size on every side, for an animation that scales
+// it up (a ping badge doubles).
+func layerArea(l cacheLayer) Rect {
+	b := l.box
+	r := b.PaintBounds().Union(b.Bounds())
+	r = Rect{X: r.X - r.W, Y: r.Y - r.H, W: 3 * r.W, H: 3 * r.H}
+	r = l.toContent.TransformRect(r)
+	if !l.clip.IsEmpty() {
+		r = r.Intersect(l.clip)
+	}
+	return r
+}
+
+// layerCovers finds, for each layer, what paints after it over its area —
+// in paint order, as the content's own draw reports it (TraceDraws):
+// stacking contexts and z-index decide, not the tree. A layer one of whose
+// covers cannot be drawn on its own over the cache is dropped. Covers are
+// remembered per box while it stays a layer, so a cache rendered without
+// them stays valid as the layer's area changes.
+func (s *ScrollView) layerCovers(layers []cacheLayer) []cacheLayer {
+	win := s.Window()
+	isLayer := make(map[Widget]bool, len(layers))
+	var area Rect
+	for i, l := range layers {
+		isLayer[l.box.Self()] = true
+		if i == 0 {
+			area = layerArea(l)
+		} else {
+			area = area.Union(layerArea(l))
+		}
+	}
+	var order []Widget
+	if !area.IsEmpty() {
+		rc := &RecordingCanvas{}
+		rc.ClipRect(area)
+		restoreSup := win.SuppressDraw(s.coverBoxes())
+		restore := win.TraceDraws(func(w Widget) { order = append(order, w) })
+		if !boxChildHidden(s.Content) {
+			s.Content.Draw(rc)
+		}
+		restore()
+		restoreSup()
+	}
+	first := make(map[Widget]int, len(order))
+	for i, w := range order {
+		if _, ok := first[w]; !ok {
+			first[w] = i
+		}
+	}
+	kept := layers[:0]
+	for _, l := range layers {
+		self := l.box.Self()
+		bb := l.box.PaintBounds().Union(l.box.Bounds())
+		la := RectInWindow(self, Rect{X: bb.X - bb.W, Y: bb.Y - bb.H, W: 3 * bb.W, H: 3 * bb.H})
+		found := l.box.layerCoverSet
+		if at, ok := first[self]; ok {
+			for _, w := range order[at+1:] {
+				if first[w] <= at || isLayer[w] || found[w] || isWidgetAncestor(self, w) || isWidgetAncestor(w, self) {
+					continue
+				}
+				if coveredBy(found, w) {
+					continue // drawn with its ancestor
+				}
+				if !PaintBoundsInWindow(w).Intersects(la) {
+					continue
+				}
+				if found == nil {
+					found = map[Widget]bool{}
+				}
+				found[w] = true
+			}
+		}
+		l.box.layerCoverSet = found
+		ok := true
+		for w := range found {
+			if ww, _ := w.(interface{ Window() *Window }); w.Parent() == nil || ww == nil || ww.Window() != win {
+				delete(found, w)
+				continue
+			}
+			if isWidgetHiddenOrCollapsed(w) {
+				continue
+			}
+			p, pok := s.contentPath(w)
+			if !pok {
+				ok = false
+				break
+			}
+			l.covers = append(l.covers, layerCover{w: w, clip: p.clip, toContent: p.toContent})
+		}
 		if !ok {
 			continue
 		}
-		kids := cl.ChildList()
-		i := slices.Index(kids, lv.child)
-		if i < 0 {
-			return false
-		}
-		for _, sib := range kids[i+1:] {
-			if isLayer[sib] || boxChildHidden(sib) {
-				continue
+		// Draw them in paint order.
+		slices.SortFunc(l.covers, func(a, b layerCover) int {
+			fa, oka := first[a.w]
+			fb, okb := first[b.w]
+			switch {
+			case oka && okb:
+				return fa - fb
+			case oka:
+				return -1
+			case okb:
+				return 1
 			}
-			if PaintBoundsOf(sib).Intersects(lv.area) {
-				return false
-			}
+			return 0
+		})
+		kept = append(kept, l)
+	}
+	return kept
+}
+
+// coveredBy reports whether an ancestor of w is in set.
+func coveredBy(set map[Widget]bool, w Widget) bool {
+	for p := w.Parent(); p != nil; p = p.Parent() {
+		if set[p] {
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+// isWidgetAncestor reports whether a is a strict ancestor of w.
+func isWidgetAncestor(a, w Widget) bool {
+	for p := w.Parent(); p != nil; p = p.Parent() {
+		if p == a {
+			return true
+		}
+	}
+	return false
 }
 
 // drawLayers draws the frame's layers over the composited cache.
@@ -263,14 +389,41 @@ func (s *ScrollView) drawLayers(canvas Canvas, effClip Rect, layers []cacheLayer
 		l.box.layerDrawing = false
 		canvas.RestoreTo(depth)
 		l.box.evictChildRasters()
+		for _, c := range l.covers {
+			depth := canvas.Save()
+			canvas.ClipRect(effClip)
+			s.applyContentTransform(canvas)
+			if !c.clip.IsEmpty() {
+				canvas.ClipRect(c.clip)
+			}
+			canvas.Concat(c.toContent)
+			c.w.Draw(canvas)
+			canvas.RestoreTo(depth)
+		}
 	}
 }
 
-// layerSignature identifies a frame's layer set.
-func layerSignature(layers []cacheLayer) []*Box {
-	out := make([]*Box, len(layers))
-	for i, l := range layers {
-		out[i] = l.box
+// layerSignature identifies a frame's layer set: the boxes and what
+// covers them, all kept out of the cache.
+func layerSignature(layers []cacheLayer) []Widget {
+	out := make([]Widget, 0, len(layers))
+	for _, l := range layers {
+		out = append(out, l.box)
+		for _, c := range l.covers {
+			out = append(out, c.w)
+		}
+	}
+	return out
+}
+
+// layerSuppressed is what the cache leaves out for layers.
+func layerSuppressed(layers []cacheLayer) []Widget {
+	var out []Widget
+	for _, l := range layers {
+		out = append(out, l.box.Self())
+		for _, c := range l.covers {
+			out = append(out, c.w)
+		}
 	}
 	return out
 }

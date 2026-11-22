@@ -1,7 +1,6 @@
 package htmlcss
 
 import (
-	"maps"
 	"strconv"
 	"strings"
 
@@ -112,7 +111,41 @@ func propTablesEqual(a, b *propTable) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	return maps.Equal(a.flat(), b.flat())
+	// Tables share their ancestry (a child's table is a layer over its
+	// parent's): only keys some layer above the closest common ancestor
+	// sets or removes can differ. Flattening both — hundreds of Tailwind
+	// variables per element, for every element a restyle compares — made
+	// this the hottest part of restyling.
+	inA := map[*propTable]bool{}
+	for t := a; t != nil; t = t.parent {
+		inA[t] = true
+	}
+	var common *propTable
+	for t := b; t != nil; t = t.parent {
+		if inA[t] {
+			common = t
+			break
+		}
+	}
+	keys := map[string]bool{}
+	for _, t := range [2]*propTable{a, b} {
+		for ; t != nil && t != common; t = t.parent {
+			for k := range t.own {
+				keys[k] = true
+			}
+			for k := range t.gone {
+				keys[k] = true
+			}
+		}
+	}
+	for k := range keys {
+		va, oka := a.get(k)
+		vb, okb := b.get(k)
+		if oka != okb || va != vb {
+			return false
+		}
+	}
+	return true
 }
 
 func buildCustomPropTable(parent *ComputedStyle, m map[string]string, reverts ...map[string]string) (*propTable, *byte) {
@@ -255,11 +288,14 @@ func (r *varResolver) resolveProp(name string) (string, bool) {
 		// A registered property whose substituted value misses its syntax
 		// is invalid at computed-value time: unset — the parent's value
 		// when it inherits, else its initial value.
-		if def := decodeRegistration(enc); !ok || !def.registeredSyntax().matches(v) {
+		def := decodeRegistration(enc)
+		if ps := def.registeredSyntax(); !ok || !ps.matches(v) {
 			v, ok = def.Initial, def.Initial != ""
 			if pv, has := r.parent.get(name); def.Inherited && has {
 				v, ok = pv, true
 			}
+		} else {
+			v = ps.zeroLengths(v)
 		}
 	}
 	r.stack = r.stack[:len(r.stack)-1]

@@ -37,9 +37,28 @@ func DrawSuppressed(widget Widget) bool {
 		return false
 	}
 	w := widgetWindow(widget)
-	if w == nil || len(w.drawSuppressed) == 0 {
+	if w == nil {
 		return false
 	}
-	_, ok := w.drawSuppressed[widget]
-	return ok
+	if _, ok := w.drawSuppressed[widget]; ok {
+		return true
+	}
+	if w.drawTrace != nil {
+		w.drawTrace(widget)
+	}
+	return false
+}
+
+// TraceDraws calls fn with every widget that starts drawing (every Draw
+// that checks DrawSuppressed), in paint order, until restore runs: what
+// paints after what, stacking contexts and z-index included. A widget the
+// painter walks through in several phases is reported once per phase.
+// UI thread of w.
+func (w *Window) TraceDraws(fn func(Widget)) (restore func()) {
+	if w == nil {
+		return func() {}
+	}
+	prev := w.drawTrace
+	w.drawTrace = fn
+	return func() { w.drawTrace = prev }
 }

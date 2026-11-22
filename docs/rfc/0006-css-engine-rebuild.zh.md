@@ -642,7 +642,7 @@ P7 余下：text-decoration-skip-ink（M45，需要把字形墨迹区间传到�
 
 | 步骤 | 提交 | 做法 |
 |---|---|---|
-| writing-mode | qui 3f4524a，q-browser 67efb73 | 布局在各书写模式的逻辑空间里进行（行内轴水平、块轴向下），流式 / flex / grid / 行内引擎不需要知道竖排。子元素书写模式与自身不同的盒子是**书写模式边界**：子元素在它们的空间里布局，再由 `widgets.Box.ChildMatrix`（四分之一旋转或转置）映射回自己的空间，相当于 LayoutNG 的 WritingModeConverter。每个元素的物理属性（width、margin-left、top…）在计算样式时就表达成它所在布局空间（父元素的书写模式）的值（`ComputedStyle.intoSpace`），逻辑属性随之自动正确。正交流的行内尺寸在可用（或 ICB）尺寸内取 fit-content，自身宽度收缩到内容的块尺寸（css-writing-modes-4 §7.3）。边界盒是层叠上下文和绝对定位包含块（Chrome 不是，偏差记在这里）。片段树和 check-layout 读物理几何（`physicalBounds`）。qui 根新增 `AbsoluteSpaceMapper`；`Box` 实现子变换接口，`layout_viewport` 只把真正的滚动视图当作嵌套视口 |
+| writing-mode | qui 3f4524a，q-browser 67efb73 | 布局在各书写模式的逻辑空间里进行（行内轴水平、块轴向下），流式 / flex / grid / 行内引擎不需要知道竖排。子元素书写模式与自身不同的盒子是**书写模式边界**：子元素在它们的空间里布局，再由 `widgets.Box.ChildMatrix`（四分之一旋转或转置）映射回自己的空间，相当于 LayoutNG 的 WritingModeConverter。每个元素的物理属性（width、margin-left、top…）在计算样式时就表达成它所在布局空间（父元素的书写模式）的值（`ComputedStyle.intoSpace`），逻辑属性在层叠时按元素自身的书写模式映射到物理属性（第十四轮更正：最初这里写的是“随之自动正确”，实际按水平映射，见第十四轮 5e281ae）。正交流的行内尺寸在可用（或 ICB）尺寸内取 fit-content，自身宽度收缩到内容的块尺寸（css-writing-modes-4 §7.3）。边界盒是层叠上下文和绝对定位包含块（Chrome 不是，偏差记在这里）。片段树和 check-layout 读物理几何（`physicalBounds`）。qui 根新增 `AbsoluteSpaceMapper`；`Box` 实现子变换接口，`layout_viewport` 只把真正的滚动视图当作嵌套视口 |
 | abspos 网格区域对齐、self-start、跨书写模式的基线 | e3726c2 | 网格里 inset 为 auto 的 abspos 子项在网格区域（静态位置矩形）内按 justify-self / align-self 对齐（css-align-3 §6.1）；self-start / self-end 按子项自己的书写模式和方向。基线查询可沿布局空间的任一轴（`boxBaseline`），经书写模式边界映射；竖排行导出 central 基线。flex（两个方向）和 grid（两个轴）按 Blink baseline_utils 的规则（BSD）分基线共享组并合成缺失的基线（`alignmentBaseline`） |
 | 空网格、网格项百分比盒 | 765c6dd | 没有子项的 grid 也按显式轨道测量（`qui.EmptyMeasurer`）；网格项的百分比 margin / padding 以其网格区域宽度为基准，列尺寸阶段不贡献，行尺寸阶段按已定的列宽解析 |
 | subgrid | f108175 | subgrid 轴的显式网格正好是它在父网格里跨越的轨道数，继承父网格的线名并加上自己的 line-name-list；布局时取父网格的实际轨道尺寸与间距（两端轨道扣除自身 margin / border / padding），忽略自身的内容分布，父网格在该轴上总是拉伸它；它的子项（嵌套 subgrid 递归展开、贴边的子项带上各层的 margin / border / padding）代替它参与父网格的轨道尺寸计算 |
@@ -658,3 +658,31 @@ P4 余下：
 - 对齐：grid/alignment 余下多为垂直模式下 abspos 的 static position、margin 的 auto 与 safe 溢出；css-align/blocks、css-sizing/stretch；
 - 竖排文字的字形：`text-orientation: upright`（CJK 直立）未做，vertical-lr 的逐行翻转未做（几何正确，字形朝向错）；
 - P4.0b–e（DocumentView 按片段树绘制、命中与 AX 迁到片段、布局树、去掉逐元素 widget）未开始。
+
+### 2026-11-22 第十四轮：P4 冲刺续（绘制阶段、基线、grid / 表格 / 尺寸长尾，主 session）
+
+起点：WPT check-layout 530/900（第十三轮之后的表格补丁）。
+
+| 步骤 | 提交 | 做法 |
+|---|---|---|
+| 按阶段绘制、逆序命中（P4.0b / c） | 22cb376 | `paint.go`：作为整体绘制的元素（层叠上下文、裁剪、定位、浮动、书写模式边界）按 CSS 2.1 Appendix E 分阶段绘制其流内后代：块级背景边框 → 浮动 → 行内内容 → z-index:auto/0 的非定位层叠上下文 → outline；命中按相反顺序（`widgets.Box` 的 `PaintChildren` / `HitChildren`）。`QUI_OLD_PAINT=1` 回到逐元素绘制以便二分；37 个语料站点新旧绘制逐像素一致 |
+| 逻辑属性按自身书写模式映射 | 5e281ae | 更正第十三轮：`margin-inline-start` 等在层叠时按元素自己的 writing-mode / direction 映射（css-logical-1 §2，`logicalFlow`），不再一律按水平 |
+| 基线 | 47b0bf9、ac49a26、69a0707、6b1d8d5、861be6d、4f37441、dfcfbba、1b1bd69 | flex 容器的首末基线按 Blink BaselineAccumulator 从行的基线共享组取；表格基线取首末行；`text-orientation: sideways` 的竖排保持 alphabetic 基线（vertical-lr 翻转）；inline-grid 的基线取 grid 选中的项；grid 行的基线 shim 计入行尺寸（同行两个以上基线项）；百分比尺寸依赖内在轨道的项不参与基线对齐（Blink 的循环依赖判断）；跨行项归入起始行（first）或结束行（last）的组；flex wrap-reverse 的基线按交叉起点分组 |
+| grid 长尾 | 666b419、c9d2264、256edfb、2434c18、73b082f、e9ac8e9、78175ee、c479ee0、3ccb3e4、1f6cb2b | 具名 span 越界、定长 span 不再追加隐式轨道、未知线名的 abspos 按 Blink；self-start / self-end 按项自己的书写模式（flex 同步，fedf796）；safe 溢出对齐；按 aspect-ratio 传递尺寸（行贡献也用）；auto margin 不取指定值；正交项的行贡献取行内 min / max-content，行定后做第二轮列尺寸（§12.1 第 3 步），布局时按区域高度排版；rtl 的 abspos 区域在内容盒内镜像；网格项的百分比 margin / padding 只按区域解析 |
+| 正交流与替换元素 | bca93cf、2e32910、6204898 | 正交流的块尺寸取内容（不再被父元素的行内空间撑满），有定高时以它为行内尺寸；shrink-to-fit 的块可以宽于可用宽度（min-content 下限）；`<canvas>` 按替换元素定尺寸（宽高属性为自然尺寸，min / max 保持比例，显式 aspect-ratio）；竖排空间里自然尺寸转置；网格项保留百分比 min / max / height（区域是确定的） |
+| 表格 | ec8520a、a22a4fd、2b3e545、6c2e941、84733e6 | 多个 caption（上下各按文档顺序）；无基线的行取单元格内容盒的最低底边；单元格忽略 min / max-height；fixed 布局按 Blink 的分配（固定列 → 百分比 → auto，只对有宽度的表格生效，内在宽度为固定列之和，不合并列）；calc 混百分比的列宽视为 auto；单元格 / flex / grid 内的表格在内在尺寸阶段不用百分比列抬高 GRIDMAX（Blink AllowColumnPercentages）；auto 表格合并没有单元格起始的列 |
+| `stretch` 尺寸关键字 | 39db70d | width / height / min / max 的 `stretch`（及 `-webkit-fill-available`）解析为“包含块百分比减 margin”（abspos 再减 inset，content-box 再减 padding + border），不确定时同百分比一样当 auto；qui `Style` 新增 `Min/MaxHeightPctOffset`，min / max 的 calc 偏移不再重复计入 width / height 自己的偏移 |
+| fieldset 的 legend | da9fb59 | 第一个流内 `<legend>` 放在 fieldset 块起点边框带上（HTML §15.3.13），带高取 legend 与边框较大者，内容从带下开始；边框居中于 legend 并在其后留缺口（`widgets.Box` 的 `DecorationInset` / `BorderGap`）；legend 不参与 fieldset 的基线 |
+| 内存（P4.0e） | 4e0ed45 | 自定义属性表分层（`propTable`，同 Blink StyleInheritedVariables）：tailwindcss.com Go 堆 686MB → 302MB，RSS 1.19GB → 636MB |
+| 决策 D5 | e1fa6cf | 见 §8 |
+| 测试工具 | 2d1b0d9 | WPT 布局测试把以 `/` 开头的 img src 解析到 WPT 根 |
+
+结果：WPT check-layout 530 → 598/900（第十三轮起点 283）。其中 22 个失败文件 Chrome 自己也不过（有带 [FAIL] 的 -expected.txt），grid-lanes 24 个是 Chrome 实验特性。验收各项：grid placement 17/17、implicit-grids 6/6（其余为需 JS 的文件）；flexbox/alignment 19/30，flexbox/abspos 30/31；grid layout-algorithm 24/38，grid-definition 20/24，grid-items 24/44，subgrid 10/17；grid/alignment 195/211，css-tables 19/41。
+
+P4 未达验收、留给后续：
+- grid-items：内在尺寸阶段的百分比 padding（列尺寸时暂置 0 再按区域解析，measure 缓存不失效，宽度读到旧值；需要 Chrome 式的约束空间而不是改写 Style）、automatic minimum 的若干边界、相对定位偏移；
+- layout-algorithm / grid-definition / subgrid 余下的轨道尺寸边界；
+- flex：多列（multicol）与 line-clamp 的基线（属于 multicol / line-clamp 特性本身）、column + wrap-reverse 时按项自身块轴翻转基线（Blink `BaselineAscent`）；
+- 表格：rowspan 高度分配、竖排表格、TableBorders 冲突解析、colspan 列合并的其余情况；
+- css-sizing/stretch：与父元素穿透折叠的 margin 视为 0；
+- 竖排文字字形（upright、vertical-lr 逐行翻转）、P4 第 1 项的哨兵值清理（按 D5 推后）。

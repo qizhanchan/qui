@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/qizhanchan/qui"
+	"github.com/qizhanchan/qui/htmlcss/internal/csscolor"
 )
 
 // This file parses the "visual" CSS effects (Wave 1): box-shadow,
@@ -30,8 +31,14 @@ type transformSpec struct {
 
 // transformOp is one transform function.
 type transformOp struct {
-	kind       byte // 't' translate, 's' scale, 'r' rotate, 'k' skew, 'm' matrix
+	// 't' translate, 's' scale, 'r' rotate, 'k' skew, 'm' matrix; the 3D
+	// functions: 'X' / 'Y' rotateX / rotateY (a), 'R' rotate3d (axis a b
+	// c, angle d), 'Z' translateZ (a px), 'z' scaleZ (a), 'P' perspective()
+	// (a px, 0 = none), 'M' matrix3d (m4).
+	kind       byte
 	a, b       float32
+	c, d       float32
+	m4         *mat4
 	aPct, bPct float32 // translate percentages (fractions of the box)
 	m          qui.Matrix
 	// 'L': an interpolation between two op lists at lerpT (animations),
@@ -41,7 +48,14 @@ type transformOp struct {
 }
 
 // resolve composes ops for a w×h box into one matrix about the origin.
+// A list with 3D functions is composed in 3D and flattened to its affine
+// part (the orthographic projection; perspective is applied by the box's
+// projection, see widgets.Box).
 func resolveTransformOps(ops []transformOp, w, h float32) qui.Matrix {
+	if has3DOps(ops) {
+		m := resolveTransformOps4(ops, w, h)
+		return qui.Matrix{A: float32(m[0]), C: float32(m[1]), B: float32(m[4]), D: float32(m[5]), TX: float32(m[12]), TY: float32(m[13])}
+	}
 	m := qui.IdentityMatrix()
 	for _, op := range ops {
 		var n qui.Matrix
@@ -63,6 +77,69 @@ func resolveTransformOps(ops []transformOp, w, h float32) qui.Matrix {
 			continue
 		}
 		m = m.Concat(n)
+	}
+	return m
+}
+
+// has3DOps reports a transform list with a 3D function.
+func has3DOps(ops []transformOp) bool {
+	for _, op := range ops {
+		switch op.kind {
+		case 'X', 'Y', 'R', 'Z', 'z', 'P', 'M':
+			return true
+		case 'L':
+			if has3DOps(op.lerpA) || has3DOps(op.lerpB) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// resolveTransformOps4 composes ops for a w×h box into one 3D matrix
+// about the origin.
+func resolveTransformOps4(ops []transformOp, w, h float32) mat4 {
+	m := identity4()
+	for _, op := range ops {
+		n := identity4()
+		switch op.kind {
+		case 't':
+			n[12], n[13] = float64(op.a+op.aPct*w), float64(op.b+op.bPct*h)
+		case 's':
+			n[0], n[5] = float64(op.a), float64(op.b)
+		case 'r':
+			n = rotation4(0, 0, 1, float64(op.a))
+		case 'k':
+			n[4], n[1] = math.Tan(float64(op.a)), math.Tan(float64(op.b))
+		case 'm':
+			n[0], n[1], n[4], n[5], n[12], n[13] = float64(op.m.A), float64(op.m.C), float64(op.m.B), float64(op.m.D), float64(op.m.TX), float64(op.m.TY)
+		case 'X':
+			n = rotation4(1, 0, 0, float64(op.a))
+		case 'Y':
+			n = rotation4(0, 1, 0, float64(op.a))
+		case 'R':
+			n = rotation4(float64(op.a), float64(op.b), float64(op.c), float64(op.d))
+		case 'Z':
+			n[14] = float64(op.a)
+		case 'z':
+			n[10] = float64(op.a)
+		case 'P':
+			if op.a > 0 {
+				n[11] = -1 / math.Max(float64(op.a), 1)
+			}
+		case 'M':
+			if op.m4 != nil {
+				n = *op.m4
+			}
+		case 'L':
+			a, b := resolveTransformOps4(op.lerpA, w, h), resolveTransformOps4(op.lerpB, w, h)
+			for i := range n {
+				n[i] = a[i] + (b[i]-a[i])*float64(op.lerpT)
+			}
+		default:
+			continue
+		}
+		m = m.mul(n)
 	}
 	return m
 }
@@ -106,6 +183,90 @@ type gradientSpec struct {
 	circle           bool
 	sizeKeyword      string
 	radiusX, radiusY *lenPct
+	// The <color-interpolation-method> (css-images-4 §3): `in oklab`, or
+	// oklab by default when a stop is not a legacy sRGB color. Stops are
+	// interpolated in sRGB by the rasterizer, so another space is drawn
+	// as extra stops computed in it (interpolateStops).
+	interpSet bool
+	space     csscolor.Space
+	hue       csscolor.HueMethod
+}
+
+// splitColorInterp takes the <color-interpolation-method> out of a
+// gradient's leading argument ("to right in oklab", "in oklch longer hue",
+// "circle at center in srgb-linear").
+func splitColorInterp(part string) (rest string, space csscolor.Space, hue csscolor.HueMethod, ok bool) {
+	f := strings.Fields(part)
+	for i := range f {
+		if !strings.EqualFold(f[i], "in") || i+1 >= len(f) {
+			continue
+		}
+		n := 2
+		if i+3 < len(f) && strings.EqualFold(f[i+3], "hue") {
+			n = 4
+		}
+		if sp, h, good := csscolor.ParseInterpolationMethod(strings.Join(f[i:i+n], " ")); good {
+			restF := append(append([]string{}, f[:i]...), f[i+n:]...)
+			return strings.Join(restF, " "), sp, h, true
+		}
+	}
+	return part, 0, 0, false
+}
+
+// nonLegacyStops reports a stop list with a color outside the legacy sRGB
+// syntaxes (lab(), oklch(), color(), …): such a gradient interpolates in
+// oklab unless it says otherwise (css-color-4 §12.1).
+func nonLegacyStops(toks []string) bool {
+	for _, t := range toks {
+		low := strings.ToLower(strings.TrimSpace(t))
+		for _, fn := range []string{"lab(", "lch(", "oklab(", "oklch(", "color("} {
+			if strings.HasPrefix(low, fn) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// setInterp records the interpolation of a gradient whose stops are toks.
+func (g *gradientSpec) setInterp(explicit bool, space csscolor.Space, hue csscolor.HueMethod, toks []string) {
+	switch {
+	case explicit:
+		g.interpSet, g.space, g.hue = space != csscolor.SRGB, space, hue
+	case nonLegacyStops(toks):
+		g.interpSet, g.space, g.hue = true, csscolor.OKLab, csscolor.HueShorter
+	}
+}
+
+// gradientInterpSteps is how many pieces a stop pair is cut into when the
+// gradient interpolates outside sRGB.
+const gradientInterpSteps = 8
+
+// interpolateStops draws a non-sRGB interpolation with sRGB stops: each
+// pair of stops gets intermediate stops whose colors are interpolated in
+// the gradient's space.
+func (g *gradientSpec) interpolateStops(stops []qui.GradientStop) []qui.GradientStop {
+	if !g.interpSet || len(stops) < 2 {
+		return stops
+	}
+	out := make([]qui.GradientStop, 0, (len(stops)-1)*gradientInterpSteps+1)
+	for i := 0; i+1 < len(stops); i++ {
+		a, b := stops[i], stops[i+1]
+		out = append(out, a)
+		if b.Offset <= a.Offset || a.Color == b.Color {
+			continue // a hard stop, or nothing to interpolate
+		}
+		ca, cb := csscolorOf(a.Color), csscolorOf(b.Color)
+		for k := 1; k < gradientInterpSteps; k++ {
+			t := float64(k) / gradientInterpSteps
+			r, gg, bb, al := csscolor.Interpolate(g.space, g.hue, ca, cb, t).SRGBA()
+			out = append(out, qui.GradientStop{
+				Offset: a.Offset + (b.Offset-a.Offset)*float32(t),
+				Color:  qui.Color{R: float32(r), G: float32(gg), B: float32(bb), A: float32(al)},
+			})
+		}
+	}
+	return append(out, stops[len(stops)-1])
 }
 
 // shaderFor builds a qui.LinearGradient whose endpoints span the box
@@ -126,7 +287,7 @@ func (g *gradientSpec) shaderFor(bounds qui.Rect) qui.Shader {
 		rx, ry := g.radialSize(bounds, cx, cy)
 		stops := g.stops
 		if len(g.stopTokens) > 0 {
-			stops = gradientStopsAt(g.stopTokens, rx)
+			stops = g.interpolateStops(gradientStopsAt(g.stopTokens, rx))
 		}
 		return ellipseRadialShader{gradient: qui.RadialGradient{Center: qui.Point{X: cx, Y: cy}, Radius: rx, Stops: stops},
 			yScale: rx / max(ry, 1e-6), repeating: g.repeating && len(stops) >= 2}
@@ -158,7 +319,7 @@ func (g *gradientSpec) shaderFor(bounds qui.Rect) qui.Shader {
 	half := (absf(dx)*bounds.W + absf(dy)*bounds.H) / 2
 	stops := g.stops
 	if len(g.stopTokens) > 0 {
-		stops = gradientStopsAt(g.stopTokens, 2*half)
+		stops = g.interpolateStops(gradientStopsAt(g.stopTokens, 2*half))
 	}
 	gradient := qui.LinearGradient{
 		Start: qui.Point{X: cx - dx*half, Y: cy - dy*half},
@@ -300,6 +461,11 @@ func parseTransform(v string, fs float32) (*transformSpec, bool) {
 				op.b, op.bPct, _ = lengthOrPct(args[1], fs)
 			}
 			add(op)
+			if name == "translate3d" && len(args) >= 3 {
+				if z, _, _ := lengthOrPct(args[2], fs); z != 0 {
+					add(transformOp{kind: 'Z', a: z})
+				}
+			}
 		case "translatex":
 			if len(args) >= 1 {
 				op := transformOp{kind: 't'}
@@ -312,8 +478,18 @@ func parseTransform(v string, fs float32) (*transformSpec, bool) {
 				op.b, op.bPct, _ = lengthOrPct(args[0], fs)
 				add(op)
 			}
-		case "translatez", "perspective":
-			add(transformOp{kind: 't'}) // no 2D effect, still a transform
+		case "translatez":
+			op := transformOp{kind: 'Z'}
+			if len(args) >= 1 {
+				op.a, _, _ = lengthOrPct(args[0], fs)
+			}
+			add(op)
+		case "perspective":
+			op := transformOp{kind: 'P'}
+			if len(args) >= 1 && !strings.EqualFold(strings.TrimSpace(args[0]), "none") {
+				op.a, _, _ = lengthOrPct(args[0], fs)
+			}
+			add(op)
 		case "rotate", "rotatez":
 			if len(args) >= 1 {
 				add(transformOp{kind: 'r', a: parseAngle(args[0])})
@@ -325,26 +501,31 @@ func parseTransform(v string, fs float32) (*transformSpec, bool) {
 					a = -a
 				}
 				add(transformOp{kind: 'r', a: a})
+			} else if len(args) == 4 {
+				add(transformOp{kind: 'R', a: num(args, 0, 0), b: num(args, 1, 0), c: num(args, 2, 0), d: parseAngle(args[3])})
 			}
 		case "rotatex":
 			if len(args) >= 1 {
-				add(transformOp{kind: 's', a: 1, b: float32(math.Cos(float64(parseAngle(args[0]))))})
+				add(transformOp{kind: 'X', a: parseAngle(args[0])})
 			}
 		case "rotatey":
 			if len(args) >= 1 {
-				add(transformOp{kind: 's', a: float32(math.Cos(float64(parseAngle(args[0])))), b: 1})
+				add(transformOp{kind: 'Y', a: parseAngle(args[0])})
 			}
 		case "scale", "scale3d":
 			if len(args) >= 1 {
 				sx := num(args, 0, 1)
 				add(transformOp{kind: 's', a: sx, b: num(args, 1, sx)})
+				if name == "scale3d" && len(args) >= 3 && num(args, 2, 1) != 1 {
+					add(transformOp{kind: 'z', a: num(args, 2, 1)})
+				}
 			}
 		case "scalex":
 			add(transformOp{kind: 's', a: num(args, 0, 1), b: 1})
 		case "scaley":
 			add(transformOp{kind: 's', a: 1, b: num(args, 0, 1)})
 		case "scalez":
-			add(transformOp{kind: 's', a: 1, b: 1})
+			add(transformOp{kind: 'z', a: num(args, 0, 1)})
 		case "skew":
 			op := transformOp{kind: 'k'}
 			if len(args) >= 1 {
@@ -380,9 +561,16 @@ func parseTransform(v string, fs float32) (*transformSpec, bool) {
 			}
 		case "matrix3d":
 			if len(args) == 16 {
-				f := func(i int) float32 { return num(args, i, 0) }
-				// Column-major 4×4: the 2D part is m11 m12 m21 m22 m41 m42.
-				add(transformOp{kind: 'm', m: qui.Matrix{A: f(0), C: f(1), B: f(4), D: f(5), TX: f(12), TY: f(13)}})
+				var m4 mat4
+				for i := range m4 {
+					m4[i] = float64(num(args, i, 0))
+				}
+				if m4.is2D() {
+					// Column-major 4×4: the 2D part is m11 m12 m21 m22 m41 m42.
+					add(transformOp{kind: 'm', m: qui.Matrix{A: float32(m4[0]), C: float32(m4[1]), B: float32(m4[4]), D: float32(m4[5]), TX: float32(m4[12]), TY: float32(m4[13])}})
+				} else {
+					add(transformOp{kind: 'M', m4: &m4})
+				}
 			}
 		}
 	}
@@ -562,10 +750,16 @@ func parseLinearGradient(v string) (*gradientSpec, bool) {
 	}
 	g := &gradientSpec{angleDeg: 180} // CSS default direction: to bottom
 	idx := 0
-	if dir, ok := parseGradientDirection(strings.TrimSpace(parts[0])); ok {
+	lead, space, hue, hasInterp := splitColorInterp(strings.TrimSpace(parts[0]))
+	if hasInterp {
+		idx = 1
+	}
+	if lead == "" {
+		// Only the interpolation method.
+	} else if dir, ok := parseGradientDirection(lead); ok {
 		g.angleDeg = dir
 		idx = 1
-		if f := strings.Fields(strings.ToLower(parts[0])); len(f) == 3 && f[0] == "to" {
+		if f := strings.Fields(strings.ToLower(lead)); len(f) == 3 && f[0] == "to" {
 			for _, w := range f[1:] {
 				switch w {
 				case "left":
@@ -579,10 +773,12 @@ func parseLinearGradient(v string) (*gradientSpec, bool) {
 				}
 			}
 		}
+	} else if hasInterp {
+		return nil, false // `in <space>` with something that is not a direction
 	}
 	g.stopTokens = parts[idx:]
-	g.stops = parseGradientStops(parts[idx:])
-	g.stopTokens = parts[idx:]
+	g.setInterp(hasInterp, space, hue, parts[idx:])
+	g.stops = g.interpolateStops(parseGradientStops(parts[idx:]))
 	if len(g.stops) < 2 {
 		return nil, false
 	}
@@ -636,8 +832,14 @@ func parseConicGradient(v string) (*gradientSpec, bool) {
 	}
 	g := &gradientSpec{conic: true}
 	idx := 0
-	first := strings.ToLower(strings.TrimSpace(parts[0]))
-	if strings.HasPrefix(first, "from") || strings.HasPrefix(first, "at") {
+	lead, space, hue, hasInterp := splitColorInterp(strings.TrimSpace(parts[0]))
+	first := strings.ToLower(lead)
+	if hasInterp {
+		idx = 1
+	}
+	if first == "" {
+		// Only the interpolation method.
+	} else if strings.HasPrefix(first, "from") || strings.HasPrefix(first, "at") {
 		fields := strings.Fields(first)
 		for i, f := range fields {
 			if f == "from" && i+1 < len(fields) {
@@ -656,7 +858,8 @@ func parseConicGradient(v string) (*gradientSpec, bool) {
 	} else if _, ok := parseColor(fieldsTopLevel(parts[0])[0]); !ok {
 		idx = 1 // unrecognized non-color prefix
 	}
-	g.stops = parseGradientStopsMode(parts[idx:], true)
+	g.setInterp(hasInterp, space, hue, parts[idx:])
+	g.stops = g.interpolateStops(parseGradientStopsMode(parts[idx:], true))
 	if len(g.stops) < 2 {
 		return nil, false
 	}
@@ -678,9 +881,13 @@ func parseRadialGradient(v string) (*gradientSpec, bool) {
 	}
 	idx := 0
 	g := &gradientSpec{radial: true}
+	lead, space, hue, hasInterp := splitColorInterp(strings.TrimSpace(parts[0]))
+	if hasInterp {
+		idx = 1
+	}
 	// If the first part isn't a color stop, it is the shape/size/position.
-	if fields := fieldsTopLevel(strings.TrimSpace(parts[0])); len(fields) > 0 {
-		if _, ok := parseColor(fields[0]); !ok {
+	if fields := fieldsTopLevel(lead); len(fields) > 0 {
+		if _, ok := parseColor(fields[0]); !ok || hasInterp {
 			idx = 1
 			if !g.parseRadialPrefix(fields) {
 				return nil, false
@@ -688,7 +895,8 @@ func parseRadialGradient(v string) (*gradientSpec, bool) {
 		}
 	}
 	g.stopTokens = parts[idx:]
-	g.stops = parseGradientStops(parts[idx:])
+	g.setInterp(hasInterp, space, hue, parts[idx:])
+	g.stops = g.interpolateStops(parseGradientStops(parts[idx:]))
 	if len(g.stops) < 2 {
 		return nil, false
 	}

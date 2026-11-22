@@ -147,6 +147,9 @@ func (s *ScrollView) ScrollLayer() (ScrollLayerFrame, bool) {
 	}
 	for _, l := range s.cacheLayers() {
 		cover(PaintBoundsInWindow(l.box))
+		for _, c := range l.covers {
+			cover(PaintBoundsInWindow(c.w))
+		}
 	}
 	if s.hasBar() {
 		cover(RectInWindow(s, s.barTrack()))

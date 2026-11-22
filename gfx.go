@@ -450,3 +450,12 @@ func BlendModeByName(name string) (BlendMode, bool) { return gfx.BlendModeByName
 // BlendColors applies the CSS blend function of mode to an unpremultiplied
 // source color over a backdrop (compositing-1 §5.3).
 func BlendColors(mode BlendMode, s, b [3]float32) [3]float32 { return gfx.BlendColors(mode, s, b) }
+
+// GetPooledRGBA returns an RGBA image over r on a pooled pixel buffer —
+// transparent when zero is set, undefined otherwise. Hand it back with
+// PutPooledRGBA once nothing reads it: per-frame scratch images otherwise
+// churn the heap (and the OS, through the runtime's madvise).
+func GetPooledRGBA(r image.Rectangle, zero bool) *image.RGBA { return gfx.GetRGBA(r, zero) }
+
+// PutPooledRGBA returns img's buffer to the pool.
+func PutPooledRGBA(img *image.RGBA) { gfx.PutRGBA(img) }

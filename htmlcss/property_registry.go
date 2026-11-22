@@ -21,6 +21,7 @@ type propertySyntax struct {
 	universal bool
 	grammar   *cssprops.Node
 	lengthy   bool // a component can hold a length (its lengths compute to px)
+	numeric   bool // a <number> / <integer> component (a bare 0 stays a number)
 }
 
 // supportedSyntaxTypes are the §5.1 supported syntax component names.
@@ -54,7 +55,7 @@ func parseSyntaxUncached(s string) *propertySyntax {
 		return &propertySyntax{universal: true}
 	}
 	var parts []string
-	lengthy := false
+	lengthy, numeric := false, false
 	for _, comp := range strings.Split(s, "|") {
 		comp = strings.Trim(comp, " \t\n\r\f")
 		if comp == "" {
@@ -80,6 +81,8 @@ func parseSyntaxUncached(s string) *propertySyntax {
 				continue
 			case "length", "length-percentage", "transform-function":
 				lengthy = true
+			case "number", "integer":
+				numeric = true
 			}
 			parts = append(parts, "<"+name+">"+mult)
 			continue
@@ -95,7 +98,33 @@ func parseSyntaxUncached(s string) *propertySyntax {
 	if err != nil {
 		return nil
 	}
-	return &propertySyntax{grammar: g, lengthy: lengthy}
+	return &propertySyntax{grammar: g, lengthy: lengthy, numeric: numeric}
+}
+
+// zeroLengths computes the unitless zeros of a registered length value to
+// 0px (a <length>'s computed value is an absolute length, so `0` as
+// `--w: 0` or `initial-value: 0` substitutes as 0px — calc(1px +
+// var(--w)) stays valid). Values of a syntax with a <number> component
+// keep their zeros.
+func (ps *propertySyntax) zeroLengths(v string) string {
+	if ps == nil || !ps.lengthy || ps.numeric || !strings.Contains(v, "0") {
+		return v
+	}
+	fs := fieldsTopLevel(v)
+	changed := false
+	for i, f := range fs {
+		for _, z := range []string{"0", "+0", "-0", "0.0", "0,"} {
+			if f == z {
+				fs[i] = strings.Replace(f, strings.TrimSuffix(z, ","), "0px", 1)
+				changed = true
+				break
+			}
+		}
+	}
+	if !changed {
+		return v
+	}
+	return strings.Join(fs, " ")
 }
 
 // isPlainIdent reports whether s is a single <ident-token>.
@@ -161,7 +190,7 @@ func registerPropertyRule(syntax, inherits, initial string, hasInitial bool) (Pr
 	} else if hasInitial && !computationallyIndependent(initial) {
 		return PropertyDef{}, false
 	}
-	def.Initial = initial
+	def.Initial = ps.zeroLengths(initial)
 	return def, true
 }
 
@@ -322,7 +351,7 @@ func absolutizeRegistered(props *propTable, hidden map[string]string, c *unitCon
 		}
 		cc := *c
 		cc.em, cc.vp, cc.cqW, cc.cqH = em, vp, vp[0], vp[1]
-		nv := absolutizeLengths(v, unitsViewport|unitsContainer|unitsRem|unitsEm|unitsFont|unitsRootFont|unitsLh|unitsRlh, &cc)
+		nv := ps.zeroLengths(absolutizeLengths(v, unitsViewport|unitsContainer|unitsRem|unitsEm|unitsFont|unitsRootFont|unitsLh|unitsRlh, &cc))
 		if nv == v {
 			continue
 		}

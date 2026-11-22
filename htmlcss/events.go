@@ -150,6 +150,23 @@ type LinkHandler func(href string, from *El) bool
 // `file:` or custom-scheme URLs to the OS by default.
 func (s *StyleEngine) SetLinkHandler(fn LinkHandler) { s.linkHandler = fn }
 
+// ActivateLink runs an <a href>'s activation behavior — what a click on
+// it that no listener canceled does — whether or not the element is still
+// in the document (HTML's "cannot navigate" exempts <a> elements: a menu
+// that removes its items on click still navigates). False when e is not
+// a link.
+func (e *El) ActivateLink() bool {
+	if e == nil || e.tag != "a" {
+		return false
+	}
+	href := e.attrs["href"]
+	if href == "" {
+		return false
+	}
+	e.followLink(href, e)
+	return true
+}
+
 // followLink resolves a link click on e; from is the element the link
 // handler is told about (e itself, or the <a> folded into e's text).
 func (e *El) followLink(href string, from *El) {

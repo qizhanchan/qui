@@ -82,12 +82,12 @@ type ScrollView struct {
 	// the wheel (the page under a modal: overflow hidden on the document
 	// root); ScrollTo still moves it.
 	UserScrollLocked func() bool
-	vpBoxes          []Widget        // fixed / sticky boxes of the content
+	vpBoxes          []Widget // fixed / sticky boxes of the content
 	// scrollPainted are content widgets whose painting depends on the
 	// scroll offset (CSS background-attachment: fixed / local): a scroll
 	// repaints them instead of moving their pixels.
 	scrollPainted map[Widget]struct{}
-	tileBoxes        []Widget        // vpBoxes painted into the content tiles (scroll_cache.go)
+	tileBoxes     []Widget // vpBoxes painted into the content tiles (scroll_cache.go)
 
 	// NestedLayer asks for a content cache in a page window (RFC 0005) for
 	// a scroller that is not the document's — a code block, a sidebar — so
@@ -98,10 +98,10 @@ type ScrollView struct {
 	// scrolled by the page.
 	NestedLayer     bool
 	LayerBackground func() (Color, bool)
-	cache            *scrollCache    // content cache, see scroll_cache.go
-	gpuSet           *gpuLayerSet    // layers composited on the GPU (anim_layer_gpu.go)
-	stickyBase       map[Widget]Rect // sticky boxes' in-flow rects
-	stickyPlaced     map[Widget]Rect // where placeViewportBoxes last put them
+	cache           *scrollCache    // content cache, see scroll_cache.go
+	gpuSet          *gpuLayerSet    // layers composited on the GPU (anim_layer_gpu.go)
+	stickyBase      map[Widget]Rect // sticky boxes' in-flow rects
+	stickyPlaced    map[Widget]Rect // where placeViewportBoxes last put them
 	// Orientation selects the scroll axis. Zero value = ScrollVertical.
 	Orientation ScrollOrientation
 	// ScrollStep is the pixel delta per wheel notch. 0 means the default.
@@ -170,7 +170,10 @@ type ScrollView struct {
 	// scrollable width at the last layout.
 	scrollX   float32
 	overflowW float32
-	barDragX  ScrollBarDrag
+	// overflowMain is a horizontal view's laid-out content extent (see
+	// Layout), which can exceed ContentSize.W.
+	overflowMain float32
+	barDragX     ScrollBarDrag
 
 	contentZoom float32 // SetContentZoom (scroll_zoom.go); 0 = none
 
@@ -346,7 +349,11 @@ func (s *ScrollView) Layout(rect Rect) {
 	s.BaseWidget.Layout(rect)
 	s.registerScrollLayer()
 	s.ensureContentSize(s.unzoom(s.innerBounds()))
-	s.ClampScroll()
+	horizontal := s.Orientation == ScrollHorizontal
+	if s.Content == nil || !horizontal {
+		s.overflowMain = 0
+		s.ClampScroll()
+	}
 	if s.Content == nil {
 		return
 	}
@@ -391,6 +398,14 @@ func (s *ScrollView) Layout(rect Rect) {
 		s.overflowW = scrollableWidth(s.Content, r.X)
 	} else {
 		s.overflowW = 0
+	}
+	if horizontal {
+		// A horizontal view scrolls over what its laid-out content reaches
+		// past the content width it measured (CSS scrollable overflow: a
+		// flex row of fixed-size items wider than the scrollport), so the
+		// range is known only now; clamp against it.
+		s.overflowMain = scrollableWidth(s.Content, r.X)
+		s.ClampScroll()
 	}
 	s.clampX(s.scrollX)
 	s.placeViewportBoxes()
@@ -1075,7 +1090,7 @@ func (s *ScrollView) maxScroll() float32 {
 	var over float32
 	inner := s.unzoom(s.innerBounds())
 	if s.Orientation == ScrollHorizontal {
-		over = s.ContentSize.W - inner.W
+		over = max(s.ContentSize.W, s.overflowMain) - inner.W
 	} else {
 		over = s.ContentSize.H - inner.H
 	}
@@ -1164,7 +1179,7 @@ func (s *ScrollView) mainExtent(r Rect) float32 {
 
 func (s *ScrollView) contentMainSize() float32 {
 	if s.Orientation == ScrollHorizontal {
-		return s.ContentSize.W
+		return max(s.ContentSize.W, s.overflowMain)
 	}
 	return s.ContentSize.H
 }

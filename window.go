@@ -299,8 +299,16 @@ type Window struct {
 	locals map[any]any
 	// isPageWindow: a PageHost's window (set before it is registered).
 	isPageWindow bool
+	// pacePaints: a page window on a free-running page thread paints at
+	// most once per frame interval; lastPagePaint is when it last did.
+	pacePaints    bool
+	lastPagePaint time.Time
+	// paintDeferred: this Step left its damage for the next paced frame.
+	paintDeferred bool
 	// drawSuppressed: boxes a layer composites separately (draw_suppress.go).
 	drawSuppressed map[Widget]struct{}
+	// drawTrace: TraceDraws' observer of draw calls, in paint order.
+	drawTrace func(Widget)
 
 	// inStep guards against synchronous redraws requested from platform
 	// event callbacks while a frame is already being produced. Resizing on

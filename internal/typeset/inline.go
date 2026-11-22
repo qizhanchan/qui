@@ -1542,7 +1542,12 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 		// word (matching the common "plain space before styled word" and
 		// "styled word after plain space" both resolve correctly because
 		// the space's source is the plain run).
-		if gap > 0 {
+		// Next to right-to-left text the space is a fragment of its own: a
+		// space appended to (or prefixed to) an RTL word is shaped into
+		// its run and lands on the far side of the word, gluing the words
+		// together.
+		bidiSpace := gap > 0 && (hasRTLRune(t.text) || len(frags) > 0 && hasRTLRune(frags[len(frags)-1].Text))
+		if gap > 0 && !bidiSpace {
 			if n := len(frags); n > 0 && !frags[n-1].Box && !frags[n-1].Tab &&
 				gfx.FontStyleEqual(frags[n-1].Font, t.spaceFont) &&
 				frags[n-1].Color == t.spaceColor &&
@@ -1578,7 +1583,8 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 			frags[n-1].LinkSource == t.linkSrc &&
 			frags[n-1].Background == t.background &&
 			frags[n-1].Span == t.span && !padAfter && t.padL == 0 && gap == 0 &&
-			frags[n-1].BaselineShift == t.shift {
+			frags[n-1].BaselineShift == t.shift &&
+			!(frags[n-1].Text == " " && hasRTLRune(t.text)) {
 			contig := frags[n-1].SrcItem == t.srcItem && frags[n-1].SrcEnd == t.srcStart
 			if (!preserve && !reordered) || contig {
 				prev := &frags[n-1]
@@ -1597,7 +1603,7 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 			x += gap
 			gap = 0
 		}
-		if gap > 0 && !t.spaceStyledLike() {
+		if gap > 0 && (bidiSpace || !t.spaceStyledLike()) {
 			// A space from a differently styled run (the plain space
 			// before a <code> or a link after an inline-block): its own
 			// fragment in its own style — prefixed to the word it would
@@ -1694,7 +1700,13 @@ func visualInlineTokenOrder(toks []inlineTok, idxs []int, opts *InlineLayoutOpti
 	if len(text) == 0 {
 		return idxs
 	}
-	stops := TextCaretStops(string(text), opts.BaseFont, opts.Direction)
+	// Each token sits where its own characters are drawn: the leftmost
+	// shaped cluster inside its rune range. (A caret stop at the token's
+	// start offset is ambiguous where a right-to-left run meets a
+	// left-to-right one — the offset has a stop at the end of one run and
+	// at the start of the other.)
+	stops, _ := textCaretGeometry(text, opts.BaseFont, opts.Direction)
+	cells, _ := textShapedCells(text, opts.BaseFont, opts.Direction)
 	caretX := func(offset int) float32 {
 		bestX := float32(0)
 		bestDistance := int(^uint(0) >> 1)
@@ -1714,11 +1726,22 @@ func visualInlineTokenOrder(toks []inlineTok, idxs []int, opts *InlineLayoutOpti
 		return bestX
 	}
 	for i := range ranges {
-		x0, x1 := caretX(ranges[i].start), caretX(ranges[i].end)
-		if x1 < x0 {
-			x0 = x1
+		found := false
+		var x float32
+		for _, c := range cells {
+			if c.end <= ranges[i].start || c.start >= ranges[i].end {
+				continue
+			}
+			cx := min(c.x0, c.x1)
+			if !found || cx < x {
+				x, found = cx, true
+			}
 		}
-		ranges[i].x = x0
+		if !found {
+			x0, x1 := caretX(ranges[i].start), caretX(ranges[i].end)
+			x = min(x0, x1)
+		}
+		ranges[i].x = x
 	}
 	sort.SliceStable(ranges, func(i, j int) bool { return ranges[i].x < ranges[j].x })
 	visual := make([]int, len(ranges))
@@ -2294,6 +2317,17 @@ func tokensNeedBidi(toks []inlineTok, idxs []int) bool {
 			if runeNeedsBidi(r) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// hasRTLRune reports a right-to-left letter (or another rune that needs
+// the bidi algorithm) in s.
+func hasRTLRune(s string) bool {
+	for _, r := range s {
+		if r >= 0x0590 && runeNeedsBidi(r) {
+			return true
 		}
 	}
 	return false

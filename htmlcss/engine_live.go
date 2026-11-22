@@ -2,8 +2,10 @@ package htmlcss
 
 import (
 	"fmt"
+	"github.com/qizhanchan/qui/htmlcss/internal/cssprops"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,7 +107,12 @@ type StyleEngine struct {
 	// width restyle: anything that can change a cascade result. Container
 	// style caches are valid only within one generation.
 	styleGen uint64
-	fullGen  uint64 // styleGen of the last full Restyle
+	// stateMemo caches ComputedStyleForState per element for one key
+	// (extend.go); stateEpoch is bumped by the host per task.
+	stateMemo    map[*El]*ComputedStyle
+	stateMemoKey stateMemoKey
+	stateEpoch   uint64
+	fullGen      uint64 // styleGen of the last full Restyle
 	// QUI_DEBUG_STYLE bookkeeping (logFlush).
 	lastFlushScoped bool
 	lastFlushWhy    string
@@ -146,7 +153,14 @@ type StyleEngine struct {
 	walkPol        *invPolicy
 	walkRoot       *El
 	dirtyBelow     map[*El]bool
-	unhookFocus    func() // removes the focus-change listener (Close)
+	// countersChanged: a scoped walk changed an element's counter
+	// operations or list-item-ness, so counter() content anywhere after it
+	// may change (the walk is redone without invalidation sets).
+	countersChanged bool
+	// styleInputs maps a style computed this flush to the parent styles
+	// its element inherited before and now (parentEquivalent).
+	styleInputs map[*ComputedStyle][2]*ComputedStyle
+	unhookFocus func() // removes the focus-change listener (Close)
 
 	// unsubscribeLocale drops the engine's language-change hook when the
 	// tree unmounts. A locale switch changes what every data-i18n
@@ -517,8 +531,42 @@ func (eng *StyleEngine) markStyleAttr(e *El) {
 	if p := e.elParent; p != nil && p.flowKids != nil {
 		eng.addReflow(p)
 	}
+	// No selector reads the style attribute: no descendant's matching
+	// changes (a known change with no invalidation set), only what they
+	// inherit — when e is also dirty for another reason (a :has() anchor),
+	// the walk below it still cuts off where inheritance stands.
+	if eng.recording == nil {
+		eng.recording, eng.recordingFeats = e, styleAttrFeats
+		defer func() { eng.recording, eng.recordingFeats = nil, nil }()
+	}
 	eng.markDirtyKind(e, dirtyStyleAttr)
 }
+
+// siblingHasAnchorsBelow reports whether a :has() over siblings
+// (`h2:has(+ h3)`) may anchor at one of e's children: its child list then
+// reaches those anchors' :has() state, which the "p:struct" sets do not
+// describe.
+func (eng *StyleEngine) siblingHasAnchorsBelow(e *El) bool {
+	has, _, _ := eng.sheetFlags()
+	if !has {
+		return false
+	}
+	keys, _, _, _, sib, thenSib := eng.hasSets()
+	if !sib && !thenSib {
+		return false
+	}
+	for _, k := range e.elementKids {
+		if ke, ok := k.(*El); ok && matchKeys(keys, ke) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	structFeats    = []string{"p:struct"}
+	styleAttrFeats = []string{"a:style"}
+)
 
 // markAttributeDirty avoids widening an unrelated diagnostic/ARIA attribute
 // to the whole document merely because some other selector uses :has().
@@ -688,7 +736,18 @@ func (eng *StyleEngine) childrenChanged(e *El, changed []*El) {
 	}
 	switch {
 	case structural:
-		eng.markDirtyKind(e, dirtySelf)
+		// A known change: below e only what positional pseudo-classes or
+		// sibling combinators select can restyle (Blink's sibling
+		// invalidation), not every descendant of e.
+		if eng.recording == nil && !eng.siblingHasAnchorsBelow(e) {
+			// (A :has() over siblings — `.a:has(+ .b)` — reads the child
+			// list from the anchors' side; that stays a full scope.)
+			eng.recording, eng.recordingFeats = e, structFeats
+			eng.markDirtyKind(e, dirtySelf)
+			eng.recording, eng.recordingFeats = nil, nil
+		} else {
+			eng.markDirtyKind(e, dirtySelf)
+		}
 	default:
 		// e's own style stands; its arrangement of the new list doesn't
 		// (recorded first: without a window each mark flushes at once).
@@ -869,6 +928,24 @@ func (eng *StyleEngine) flush() {
 	// element is restyled, its subtree only as far as it changed what the
 	// subtree inherits (restyleAttrScope).
 	attrOnly := map[*El]bool{}
+	if debugStyle {
+		var b strings.Builder
+		for e, k := range dirty {
+			if b.Len() > 300 {
+				break
+			}
+			ch := "?"
+			if c := changes[e]; c != nil {
+				if c.unknown {
+					ch = "unknown"
+				} else {
+					ch = strings.Join(c.feats, "|")
+				}
+			}
+			fmt.Fprintf(&b, "%s.%.30s[k%d %s → %s] ", e.tag, e.attrs["class"], k, ch, e.restyleScope().tag)
+		}
+		fmt.Fprintf(os.Stderr, "style: dirty %s\n", b.String())
+	}
 	for e, k := range dirty {
 		s := e.restyleScope()
 		switch k {
@@ -912,20 +989,11 @@ func (eng *StyleEngine) flush() {
 			}
 		}
 	}
-	// Record which subtrees this flush restyles, for the container
-	// query caches (updateContainerWidth): a scope root is stamped, and
-	// each of its ancestors as holding a restyled descendant.
-	for s := range scopes {
-		if s.node != nil {
-			s.node.scopeGen = eng.styleGen
-		}
-		for p := s; p != nil; p = p.elParent {
-			if p.node == nil || p.node.descGen == eng.styleGen {
-				break
-			}
-			p.node.descGen = eng.styleGen
-		}
-	}
+	// The container query caches (updateContainerWidth) learn what this
+	// flush restyled from the walk itself (stampRestyled): only elements
+	// that were dirty or whose style changed — a scope rooted at <html>
+	// that re-matches three elements leaves every other container's cache
+	// valid.
 	for s := range scopes {
 		if p := s.inheritParent(); p != nil && p.lastCS == nil {
 			// The scope's inheritance source hasn't been computed yet —
@@ -972,8 +1040,10 @@ func (eng *StyleEngine) flush() {
 	defer func() {
 		eng.scoped, eng.mustApply = false, nil
 		eng.flushChanges, eng.flushIdx, eng.dirtyBelow, eng.parentEq = nil, nil, nil, nil
+		eng.styleInputs = nil
 		eng.walkPol, eng.walkRoot = nil, nil
 	}()
+	eng.countersChanged = false
 	for s := range scopes {
 		var parentCS *ComputedStyle
 		if p := s.inheritParent(); p != nil {
@@ -985,6 +1055,23 @@ func (eng *StyleEngine) flush() {
 		}
 		eng.walkPol, eng.walkRoot = nil, s
 		eng.restyleWalk(s, parentCS)
+	}
+	if eng.countersChanged && eng.flushIdx != nil {
+		// Counter values depend on every element before the asker in
+		// document order: re-walk the scopes matching everything, so each
+		// counter() rebuilds against the changed operations.
+		eng.flushIdx = nil
+		for s := range scopes {
+			if attrOnly[s] {
+				continue
+			}
+			var parentCS *ComputedStyle
+			if p := s.inheritParent(); p != nil {
+				parentCS = p.lastCS
+			}
+			eng.walkPol, eng.walkRoot = nil, s
+			eng.restyleWalk(s, parentCS)
+		}
 	}
 	eng.walkPol, eng.walkRoot = nil, nil
 }
@@ -1045,16 +1132,21 @@ func (eng *StyleEngine) restyleAttrScope(e *El, parent *ComputedStyle) {
 	e.styledPass = eng.pass
 	e.styledIn = e.elParent
 	e.structRel = eng.structRelevant(e.node)
+	eng.stampRestyled(e)
 	if eng.pointerEventsOnly(e, prev, cs) {
 		return
 	}
 	eng.applied++
 	eng.stats.Applied++
+	if eng.scoped && prev != nil && prev != cs && (!reflect.DeepEqual(prev.Counters, cs.Counters) ||
+		isListItemDisplay(prev.Display) != isListItemDisplay(cs.Display)) {
+		eng.countersChanged = true
+	}
 	e.applyComputed(cs)
 	if prev != nil && prev != cs && !reflect.DeepEqual(layoutView(prev), layoutView(cs)) {
 		e.invalidateStyledLayout()
 	}
-	if prev != nil && reflect.DeepEqual(inheritView(prev), inheritView(cs)) {
+	if prev != nil && (eng.childrenUnaffected(prev, cs) || reflect.DeepEqual(inheritView(prev), inheritView(cs))) {
 		return
 	}
 	for _, kid := range e.renderKids() {
@@ -1068,6 +1160,76 @@ func (eng *StyleEngine) restyleAttrScope(e *El, parent *ComputedStyle) {
 	if e.inlineSVG != nil {
 		e.RefreshInlineSVG()
 	}
+}
+
+// stampRestyled records, for the container query caches, that e's style
+// (and so possibly its subtree's) changed in this flush, and that each
+// ancestor holds such a descendant. Container restyling during layout
+// manages its own cache and stamps nothing.
+func (eng *StyleEngine) stampRestyled(e *El) {
+	if eng.containerRestyling || e.node == nil {
+		return
+	}
+	e.node.scopeGen = eng.styleGen
+	for p := e; p != nil; p = p.elParent {
+		if p.node == nil || p.node.descGen == eng.styleGen {
+			break
+		}
+		p.node.descGen = eng.styleGen
+	}
+}
+
+// childrenUnaffected reports a style change no child's cascade can see:
+// only properties that do not inherit changed, none of which a child
+// reads from its parent anyway (its display for blockification and
+// flex / grid item-ness, its height for percentage heights, its item
+// alignment defaults, its container) or names with `inherit`, and the
+// custom properties stand. Blink stops a style recalc at such an element
+// the same way (StyleRecalcChange: no inherited difference). A modal's
+// `<html style="overflow:hidden; padding-right:15px">` scroll lock must
+// not restyle the page.
+func (eng *StyleEngine) childrenUnaffected(prev, cs *ComputedStyle) bool {
+	if !propTablesEqual(prev.customProps, cs.customProps) {
+		return false
+	}
+	var inherits map[string]bool
+	if ix := eng.invIndex(); ix != nil {
+		inherits = ix.inherits
+	}
+	changed := func(k string) bool {
+		if inherits["all"] || inherits[k] || childReadsParentProp[k] || cssprops.Inherited(k) || strings.HasPrefix(k, "--") {
+			return true
+		}
+		for _, sh := range []string{"padding", "margin", "border", "inset", "overflow"} {
+			if strings.HasPrefix(k, sh) && inherits[sh] {
+				return true
+			}
+		}
+		return false
+	}
+	for k, v := range cs.raw {
+		if pv, ok := prev.raw[k]; (!ok || pv != v) && changed(k) {
+			return false
+		}
+	}
+	for k := range prev.raw {
+		if _, ok := cs.raw[k]; !ok && changed(k) {
+			return false
+		}
+	}
+	return true
+}
+
+// childReadsParentProp are the non-inherited properties whose parent value
+// a child's computed style depends on (compute.go reads parent.Display,
+// HeightDefinite, AlignItems, FlexDirection, justify-items, the container).
+var childReadsParentProp = map[string]bool{
+	"display": true, "height": true, "min-height": true, "max-height": true,
+	"block-size": true, "min-block-size": true, "max-block-size": true,
+	"align-items": true, "place-items": true, "justify-items": true,
+	"flex-direction": true, "flex-flow": true, "-webkit-box-orient": true, "-webkit-box-align": true,
+	"container": true, "container-type": true, "container-name": true,
+	"writing-mode": true, "direction": true, "all": true,
 }
 
 // inheritView returns cs with the element's own box sizes cleared — the
@@ -1118,12 +1280,16 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 			}
 		} else if !pol.hits(e.node) && eng.parentEquivalent(e.cascadeParent, parent) {
 			eng.stats.Skipped++
-			if len(pol.sets) == 0 && !eng.dirtyBelow[e] {
+			if len(pol.sets) == 0 && !eng.dirtyBelow[e] && !slices.Contains(pol.kidsOf, e.node) {
 				return // nothing below can change
 			}
 			eng.walkKids(e, e.lastCS, pol)
 			return
 		}
+	}
+	oldParent := e.cascadeParent
+	if e == eng.walkRoot {
+		oldParent = parent
 	}
 	e.cascadeParent = parent
 	var cs *ComputedStyle
@@ -1140,6 +1306,22 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 	}
 	eng.styled++
 	eng.stats.Restyled++
+	if eng.mustApply[e] || e.lastCS == nil {
+		eng.stampRestyled(e)
+	}
+	if cs != nil && oldParent != nil {
+		// What e inherited before and now: parentEquivalent judges e's
+		// children by which of e's own declarations changed only when
+		// these are equivalent (childrenUnaffected).
+		if eng.styleInputs == nil {
+			eng.styleInputs = map[*ComputedStyle][2]*ComputedStyle{}
+		}
+		in := [2]*ComputedStyle{oldParent, parent}
+		if prev, ok := eng.styleInputs[cs]; ok && prev != in {
+			in[0] = nil // shared by elements with different inputs: unknown
+		}
+		eng.styleInputs[cs] = in
+	}
 	e.styledPass = eng.pass
 	e.styledIn = e.elParent
 	e.structRel = !e.isTextSeg() && eng.structRelevant(e.node)
@@ -1160,7 +1342,14 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 		eng.walkKids(e, cs, eng.childPolicy(e, pol, e == eng.walkRoot))
 		return
 	}
+	if prev != cs {
+		eng.stampRestyled(e) // its style changed (the equal case kept it above)
+	}
 	if eng.pointerEventsOnly(e, prev, cs) {
+		return
+	}
+	if eng.interactionOnly(e, prev, cs) {
+		eng.walkKids(e, cs, eng.childPolicy(e, pol, e == eng.walkRoot))
 		return
 	}
 	eng.applied++
@@ -1294,6 +1483,63 @@ func (eng *StyleEngine) inheritPointerEvents(e *El, parent *ComputedStyle) {
 // onlyPointerEventsDiffer reports whether a and b differ in nothing but
 // pointer-events (computed flag and declaration), ignoring custom-property
 // tables like widgetStyleView.
+// interactionOnly applies a style that differs from the element's only in
+// cursor and user-select — what drag libraries toggle on <html> for the
+// whole page (`select-none`, `**:cursor-ew-resize`) at every drag start
+// and end — without rebuilding the element's widgets. Both inherit, so
+// the walk goes on below.
+func (eng *StyleEngine) interactionOnly(e *El, prev, cs *ComputedStyle) bool {
+	if !eng.scoped || prev == nil || prev == cs || e.onStyle != nil || e.canvasUser != nil ||
+		prev.Cursor == cs.Cursor && prev.HasCursor == cs.HasCursor && prev.NoSelect == cs.NoSelect {
+		return false
+	}
+	va, vb := widgetStyleView(prev), widgetStyleView(cs)
+	stripInteraction(va)
+	stripInteraction(vb)
+	if !reflect.DeepEqual(va, vb) {
+		return false
+	}
+	e.lastCS = cs
+	for _, w := range []qui.Widget{e, e.backing, e.imgWidget} {
+		if w != nil && !reflect.ValueOf(w).IsNil() {
+			applyCursor(w, cs)
+		}
+	}
+	if prev.NoSelect != cs.NoSelect {
+		selectable := !cs.NoSelect && !e.isControlSurface() && e.editableState() == 0
+		if e.textLabel != nil {
+			e.textLabel.Selectable = selectable
+		}
+		for _, ib := range e.inlinePool {
+			ib.Selectable = selectable
+		}
+	}
+	return true
+}
+
+func stripInteraction(v *ComputedStyle) {
+	if v == nil {
+		return
+	}
+	v.Cursor, v.HasCursor, v.NoSelect = 0, false, false
+	if len(v.raw) > 0 {
+		raw := make(map[string]string, len(v.raw))
+		for k, val := range v.raw {
+			if k != "cursor" && k != "user-select" && k != "-webkit-user-select" {
+				raw[k] = val
+			}
+		}
+		v.raw = raw
+	}
+	for _, st := range []**ComputedStyle{&v.Hover, &v.Focus, &v.Active, &v.FocusVisible, &v.AncestorHover, &v.AncestorFocus, &v.AncestorActive} {
+		if *st != nil {
+			c := **st
+			*st = &c
+			stripInteraction(*st)
+		}
+	}
+}
+
 func onlyPointerEventsDiffer(a, b *ComputedStyle) bool {
 	va, vb := widgetStyleView(a), widgetStyleView(b)
 	stripPointerEvents(va)

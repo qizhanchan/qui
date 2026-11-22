@@ -283,6 +283,14 @@ type El struct {
 	// ScrollView whose inner box carries the real layout + children, while
 	// the element itself keeps its box decorations + fixed/max height.
 	scrollView *widgets.ScrollView
+	// onScroll / smoothScroll: scroll_position.go.
+	onScroll     func()
+	smoothScroll *smoothScroll
+	// applyingScroll marks a script / smooth scroll in progress (no snap
+	// settle); lastUserScroll and snapPending drive the settle.
+	applyingScroll bool
+	snapPending    bool
+	lastUserScroll time.Time
 	// bgScroller is the scroller a fixed / local background repaints with.
 	bgScroller     *widgets.ScrollView
 	scrollInner    *widgets.Box
@@ -3284,6 +3292,22 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	}()
 	e.applySearchCancelButton()
 	prev := e.lastCS
+	// A new transform moves what the element paints without a layout
+	// change to report it: damage where it painted before and where it
+	// paints now (the layout pass only compares layout bounds).
+	if prev != nil && cs != nil && transformChanged(prev, cs) {
+		if b := e.Bounds(); (b.W > 0 || b.H > 0) && e.Window() != nil {
+			w := e.Window()
+			w.InvalidateRect(qui.PaintBoundsInWindow(e))
+			// Where it paints now is known once laid out: container query
+			// units and percentages in the transform resolve there.
+			w.AfterLayout(func() {
+				if w := e.Window(); w != nil {
+					w.InvalidateRect(qui.PaintBoundsInWindow(e))
+				}
+			})
+		}
+	}
 	e.lastCS = cs
 	if cs != nil && (prev == nil || prev.displayNoneFlag()) && cs.Display != "none" {
 		// First style (or back from display: none): transitions start
@@ -5422,6 +5446,7 @@ func (e *El) ensureScroll() {
 	st.Grow = 1
 	st.Basis = 0
 	e.scrollView = sv
+	e.wireScrollHook()
 }
 
 // layerBackground is the solid colour behind this scroll container's
@@ -8166,22 +8191,30 @@ func (e *El) applyOutline(cs *ComputedStyle) {
 	w, off, color, style := cs.OutlineWidth, cs.OutlineOffset, cs.OutlineColor, cs.OutlineStyle
 	e.Box.OutlineExtent = max(0, w+off)
 	e.Box.Outline = func(canvas qui.Canvas, b qui.Rect) {
-		radius := e.Style().Radius
-		paintOutlineRing(canvas, b, w, off, radius, color, style)
+		st := e.Style()
+		paintOutlineRing(canvas, b, w, off, st.Corners.Resolved(st.Radius), color, style)
 	}
 }
 
-// paintOutlineRing paints an outline ring around border box b.
-func paintOutlineRing(canvas qui.Canvas, b qui.Rect, w, off, radius float32, color qui.Color, style string) {
+// paintOutlineRing paints an outline ring around border box b. Each
+// corner with a radius is rounded by that radius grown by the distance
+// from the border edge; a square corner stays square (Chrome).
+func paintOutlineRing(canvas qui.Canvas, b qui.Rect, w, off float32, radii qui.CornerRadii, color qui.Color, style string) {
 	grow := func(r qui.Rect, d float32) qui.Rect {
 		return qui.Rect{X: r.X - d, Y: r.Y - d, W: max(0, r.W+2*d), H: max(0, r.H+2*d)}
+	}
+	cr := func(r, d float32) float32 {
+		if r <= 0 {
+			return 0
+		}
+		return max(0, r+d)
 	}
 	ring := func(in, out float32) {
 		outer, inner := grow(b, out), grow(b, in)
 		p := qui.NewPath()
-		if radius > 0 && off >= 0 {
-			p.AddRRect(outer, radius+out)
-			p.AddRRect(inner, max(0, radius+in))
+		if !radii.IsZero() && off >= 0 {
+			p.AddRRectCorners(outer, cr(radii.TL, out), cr(radii.TR, out), cr(radii.BR, out), cr(radii.BL, out))
+			p.AddRRectCorners(inner, cr(radii.TL, in), cr(radii.TR, in), cr(radii.BR, in), cr(radii.BL, in))
 		} else {
 			p.AddRect(outer)
 			p.AddRect(inner)
@@ -8233,4 +8266,18 @@ func (e *El) startingStyle(cs *ComputedStyle) *ComputedStyle {
 		parent = p.lastCS
 	}
 	return interpret(e.node, mergedDecls(e.node, sheet, selectorState{starting: true}), parent, sheet.FontFamilies)
+}
+
+// transformProps are the properties that move an element's painting
+// without changing its layout box.
+var transformProps = [...]string{"transform", "translate", "rotate", "scale", "transform-origin", "perspective", "perspective-origin", "offset-path", "offset-distance"}
+
+// transformChanged reports a change to what transforms the element.
+func transformChanged(a, b *ComputedStyle) bool {
+	for _, p := range transformProps {
+		if a.raw[p] != b.raw[p] {
+			return true
+		}
+	}
+	return false
 }

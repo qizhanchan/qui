@@ -230,10 +230,15 @@ func (t *FragmentTree) OffsetRect(e *El, docOrigin qui.Point) qui.Rect {
 	return r
 }
 
-// childWidgets lists a widget's children (none for a leaf).
+// childWidgets lists a widget's children (none for a leaf) — including
+// a scroll container's content (widgets.ScrollView lists it through
+// ChildList), so boxes inside overflow:auto elements get fragments.
 func childWidgets(w qui.Widget) []qui.Widget {
 	if c, ok := w.(interface{ Children() []qui.Widget }); ok {
 		return c.Children()
+	}
+	if c, ok := w.(interface{ ChildList() []qui.Widget }); ok {
+		return c.ChildList()
 	}
 	return nil
 }

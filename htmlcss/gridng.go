@@ -768,7 +768,7 @@ func (g cssGrid) definite(bounds qui.Size, measuring bool) (w, h float32, wDef, 
 // build places the items and sizes the tracks for a content box of size
 // (w, h); wDef / hDef say which are definite. minContent / maxContent
 // size the columns under that constraint instead.
-func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, constraint int) *gGrid {
+func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, constraint int, colsOnly ...bool) *gGrid {
 	cs := g.cs
 	fs := g.fs()
 	items := g.items(children)
@@ -1002,6 +1002,13 @@ func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, con
 		gr.colSize, gr.colGap = fitTracks(gr.colSize, sizes), gap
 		gr.colCollapse = make([]bool, len(gr.colSize))
 	}
+	if len(colsOnly) > 0 && colsOnly[0] && !hasOrthogonalItem(gr.items) {
+		// An intrinsic width needs only the columns (§12.1 steps 1–2;
+		// rows feed back into them only through orthogonal items). Sizing
+		// the rows laid every item out at the columns' hypothetical
+		// widths — a query container at 1px restyled its subtree for it.
+		return gr
+	}
 	pctSet := map[*gItem]bool{}
 	for _, it := range pctItems {
 		pctSet[it] = true
@@ -1163,6 +1170,19 @@ func baselineCyclic(gr *gGrid, it *gItem, inline bool) bool {
 // orthogonalBlockWidth is an orthogonal flow root's border-box width (its
 // block size) laid out in an area of border-box height areaH; ok is false
 // for other widgets and for a specified width.
+// hasOrthogonalItem reports an item in a writing mode orthogonal to the
+// grid's (its width depends on its row area's height).
+func hasOrthogonalItem(items []*gItem) bool {
+	for _, it := range items {
+		if e, ok := it.w.(*El); ok {
+			if wl, ok := e.LayoutEngine.(wmLayout); ok && swapsAxes(wl.lin) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func orthogonalBlockWidth(w qui.Widget, areaH float32) (float32, bool) {
 	e, ok := w.(*El)
 	if !ok || e.lastCS == nil || e.lastCS.HasWidth || e.lastCS.WidthPct > 0 {
@@ -2475,12 +2495,12 @@ func (g cssGrid) Measure(children []qui.Widget, avail qui.Size) qui.Size {
 // MinContentWidth / MaxContentWidth size the columns under a min- or
 // max-content constraint (§12.1, the grid container's intrinsic sizes).
 func (g cssGrid) MinContentWidth(children []qui.Widget) float32 {
-	gr := g.build(children, 0, 0, false, false, -1)
+	gr := g.build(children, 0, 0, false, false, -1, true)
 	return sumTracks(gr.colSize, gr.colCollapse, gr.colGap)
 }
 
 func (g cssGrid) MaxContentWidth(children []qui.Widget) float32 {
-	gr := g.build(children, 0, 0, false, false, 1)
+	gr := g.build(children, 0, 0, false, false, 1, true)
 	return sumTracks(gr.colSize, gr.colCollapse, gr.colGap)
 }
 

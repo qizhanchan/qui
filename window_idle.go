@@ -164,6 +164,10 @@ func (w *Window) nextFrameWait(now time.Time) time.Duration {
 		if debugIdle {
 			w.noteBusyReason()
 		}
+		if w.pacePaints && !w.lastPagePaint.IsZero() && w.PendingJobs() == 0 {
+			// A paced page paints one frame interval after its last paint.
+			return max(time.Millisecond, w.lastPagePaint.Add(frameInterval-rafSlack).Sub(now))
+		}
 		return frameInterval
 	}
 	wait := pumpForever

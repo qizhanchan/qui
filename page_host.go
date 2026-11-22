@@ -756,6 +756,9 @@ func (h *PageHost) stepOnThread() {
 		return
 	}
 	w.pollLifecycle()
+	// A test-driven (sync) thread pumps without sleeping: pacing would
+	// starve its paints.
+	w.pacePaints = !h.thread.sync
 	h.syncRetainedSink()
 	h.frameMu.Lock()
 	h.committedThisStep = false
@@ -788,7 +791,9 @@ func (h *PageHost) stepOnThread() {
 	h.frameMu.Lock()
 	painted := h.committedThisStep
 	h.frameMu.Unlock()
-	if !painted {
+	// A paint pacing deferred owes the layers' content: committing their
+	// new offsets now would show tiles not painted yet.
+	if !painted && !w.paintDeferred {
 		h.commitLayersIfChanged()
 	}
 }

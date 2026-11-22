@@ -230,11 +230,61 @@ func (e *El) ComputedStyleForState(hover, focus *El) *ComputedStyle {
 	if e.lastCS == nil || e.engine == nil || e.engine.sheet == nil || e.node == nil {
 		return e.lastCS
 	}
+	// Scripts ask for one ancestor after another (a positioning library
+	// walking up for scroll parents), and each answer resolves the whole
+	// chain above: remember the answers while nothing can change them —
+	// the same style generation, hover / focus and state epoch (the host
+	// starts an epoch per task; the elements' own pressed / hovered flags
+	// change only between tasks).
+	eng := e.engine
+	if eng.stateEpoch == 0 {
+		// The host does not mark its tasks: no memo.
+		var resolve func(*El) *ComputedStyle
+		resolve = func(el *El) *ComputedStyle {
+			if el.engine == nil || el.engine.sheet == nil || el.node == nil {
+				return el.lastCS
+			}
+			return resolveState(el, hover, focus, resolve)
+		}
+		return resolve(e)
+	}
+	key := stateMemoKey{gen: eng.styleGen, epoch: eng.stateEpoch, hover: hover, focus: focus}
+	if eng.stateMemo == nil || eng.stateMemoKey != key {
+		eng.stateMemo, eng.stateMemoKey = map[*El]*ComputedStyle{}, key
+	}
 	var resolve func(*El) *ComputedStyle
 	resolve = func(el *El) *ComputedStyle {
 		if el.engine == nil || el.engine.sheet == nil || el.node == nil {
 			return el.lastCS
 		}
+		if el.engine != eng {
+			return resolveState(el, hover, focus, resolve)
+		}
+		if cs, ok := eng.stateMemo[el]; ok {
+			return cs
+		}
+		cs := resolveState(el, hover, focus, resolve)
+		eng.stateMemo[el] = cs
+		return cs
+	}
+	return resolve(e)
+}
+
+// InvalidateStateStyles starts a new epoch for ComputedStyleForState's
+// memo, and turns the memo on: a host that calls it must call it whenever
+// elements' interaction states may have changed without a restyle — at
+// the start of every task.
+func (eng *StyleEngine) InvalidateStateStyles() { eng.stateEpoch++ }
+
+type stateMemoKey struct {
+	gen, epoch   uint64
+	hover, focus *El
+}
+
+// resolveState is el's style with the interaction state of hover / focus
+// and the elements' own pressed / hovered / focused flags applied.
+func resolveState(el *El, hover, focus *El, resolve func(*El) *ComputedStyle) *ComputedStyle {
+	{
 		var parent *ComputedStyle
 		if p := el.inheritParent(); p != nil {
 			parent = resolve(p)
@@ -276,7 +326,6 @@ func (e *El) ComputedStyleForState(hover, focus *El) *ComputedStyle {
 		st.focusVisible = el.FocusVisibleNow()
 		return interpret(el.node, mergedDeclsRest(el.node, el.engine.sheet, st, nil, false, parent), parent, el.engine.sheet.FontFamilies)
 	}
-	return resolve(e)
 }
 
 // SetOnStyle registers fn to run after every restyle of the element with

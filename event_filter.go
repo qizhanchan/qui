@@ -126,3 +126,13 @@ func DispatchEvent(target Widget, ev CustomEvent) bool {
 	}
 	return false
 }
+
+// PressOrphaned reports whether the widget that took the current mouse
+// press has left the window while the button is down (a click handler
+// closed the popup it sat in): the release will be dropped rather than
+// delivered. An event filter that already ran a release's DOM-level click
+// itself reads it to run what the dropped release would have — the
+// click's default action.
+func (w *Window) PressOrphaned() bool {
+	return w != nil && w.pressOrphaned
+}

@@ -289,10 +289,22 @@ func applyBox(box *widgets.Box, cs *ComputedStyle, forceContainingBlock bool) {
 		}
 		if ops := t.ops; len(ops) > 0 {
 			box.Transform.Resolve = func(w, h float32) qui.Matrix { return resolveTransformOps(ops, w, h) }
+			setResolve3D(box.Transform, ops)
 		}
 	} else {
 		// Reused El: a dropped `transform` must clear, not linger.
 		box.Transform = nil
+	}
+	// perspective / perspective-origin project the children's 3D transforms.
+	box.Perspective, box.HasPerspectiveOrigin = 0, false
+	if v := strings.TrimSpace(cs.raw["perspective"]); v != "" && !strings.EqualFold(v, "none") {
+		if d, ok := parseLength(v, cs.FontSize, 0); ok && d >= 0 {
+			box.Perspective = max(d, 1)
+			if o, ok := parseTransformOrigin(cs.raw["perspective-origin"], cs.FontSize); ok && strings.TrimSpace(cs.raw["perspective-origin"]) != "" {
+				box.PerspectiveOX, box.PerspectiveOY, box.PerspectiveOXPx, box.PerspectiveOYPx = o.fx, o.fy, o.px, o.py
+				box.HasPerspectiveOrigin = true
+			}
+		}
 	}
 	// Reset first (reused El): a dropped `overflow` must stop clipping.
 	box.ClipChildren = cs.OverflowClip
@@ -395,6 +407,17 @@ func applyPositioning(box positionedBox, cs *ComputedStyle, forceContainingBlock
 		flipX, flipY := cs.selfStartFlips()
 		absolutePosition.JustifySelf, absolutePosition.JustifyOverflow = absSelfAlign(cs.JustifySelfValue, true, cbRTL, flipX)
 		absolutePosition.AlignSelf, absolutePosition.AlignOverflow = absSelfAlign(cs.raw["align-self"], false, cbRTL, flipY)
+		if cs.GridStaticAlign != "" && anchor&(qui.AnchorTop|qui.AnchorBottom) == 0 {
+			// At its static position (no block insets): aligned as the
+			// grid's items are, and like a grid item not kept inside the
+			// area when it is larger (Chrome centers a 40px box on an 8px
+			// track).
+			a, ov := absSelfAlign(cs.GridStaticAlign, false, cbRTL, flipY)
+			if ov == qui.OverflowAlignDefault {
+				ov = qui.OverflowAlignUnsafe
+			}
+			absolutePosition.AlignSelf, absolutePosition.AlignOverflow = a, ov
+		}
 	}
 	vpp := qui.ViewportNone
 	switch cs.Position {

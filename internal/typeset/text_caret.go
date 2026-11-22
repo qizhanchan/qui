@@ -128,12 +128,35 @@ func TextSelectionSegments(text string, fontSpec gfx.Font, direction TextDirecti
 }
 
 func textCaretGeometry(text []rune, fontSpec gfx.Font, direction TextDirection) ([]TextCaretStop, []textCaretCell) {
+	stops, _, graphemes, ok := shapedCaretGeometry(text, fontSpec, direction)
+	if !ok {
+		if len(text) == 0 {
+			return []TextCaretStop{{}}, nil
+		}
+		return fallbackCaretGeometry(text, fontSpec)
+	}
+	stops = filterGraphemeCaretStops(dedupeCaretStops(stops), graphemes)
+	return stops, cellsFromCaretStops(stops, graphemes)
+}
+
+// textShapedCells is where each grapheme of text is drawn, straight from
+// the shaped runs: unlike the caret stops (one per offset), a rune offset
+// where a right-to-left run meets a left-to-right one keeps both of its
+// positions, so a cell never spans the two runs.
+func textShapedCells(text []rune, fontSpec gfx.Font, direction TextDirection) ([]textCaretCell, bool) {
+	_, cells, _, ok := shapedCaretGeometry(text, fontSpec, direction)
+	return cells, ok
+}
+
+// shapedCaretGeometry shapes text and walks its clusters in visual order:
+// the raw caret stops and the per-grapheme cells.
+func shapedCaretGeometry(text []rune, fontSpec gfx.Font, direction TextDirection) ([]TextCaretStop, []textCaretCell, []int, bool) {
 	if len(text) == 0 {
-		return []TextCaretStop{{}}, nil
+		return nil, nil, nil, false
 	}
 	line, ok := ShapeSingleLine(text, fontSpec, direction)
 	if !ok {
-		return fallbackCaretGeometry(text, fontSpec)
+		return nil, nil, nil, false
 	}
 	graphemes := GraphemeBoundaries(text)
 	stops := make([]TextCaretStop, 0, len(graphemes)+2)
@@ -170,9 +193,7 @@ func textCaretGeometry(text []rune, fontSpec gfx.Font, direction TextDirection) 
 	}
 	sort.SliceStable(stops, func(i, j int) bool { return stops[i].X < stops[j].X })
 	sort.SliceStable(cells, func(i, j int) bool { return minFloat(cells[i].x0, cells[i].x1) < minFloat(cells[j].x0, cells[j].x1) })
-	stops = filterGraphemeCaretStops(dedupeCaretStops(stops), graphemes)
-	cells = cellsFromCaretStops(stops, graphemes)
-	return stops, cells
+	return stops, cells, graphemes, true
 }
 
 func clusterCaretPositions(run *shaping.Output, glyph shaping.Glyph, boundaries []int, glyphCount int, advance float32) []float32 {

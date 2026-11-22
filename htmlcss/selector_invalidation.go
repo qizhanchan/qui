@@ -147,6 +147,8 @@ func (eng *StyleEngine) hasArgRelevant(n *Node) bool {
 // An anchor restyles alone (its descendants only as far as they inherit a
 // change) unless a :has() sits in a non-subject compound, which styles
 // its subtree.
+var hasStateFeats = []string{"p:has"}
+
 func (eng *StyleEngine) markHasAnchors(parent, x *El) {
 	if parent == nil {
 		return
@@ -163,6 +165,10 @@ func (eng *StyleEngine) markHasAnchors(parent, x *El) {
 	defer func() { eng.inHasAnchors = false }()
 	mark := func(a *El) {
 		if a.lastCS != nil {
+			// A known change: a's :has() state may flip. Below a, only the
+			// subjects of selectors with a non-subject :has() can restyle
+			// (the "p:has" invalidation set), as in Blink.
+			eng.noteChange(a, hasStateFeats)
 			eng.recordDirty(a, kind)
 		}
 	}

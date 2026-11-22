@@ -282,7 +282,18 @@ func parseClipRect(v string, fs float32) *clipPathSpec {
 	if !strings.HasPrefix(low, "rect(") || !strings.HasSuffix(low, ")") {
 		return nil
 	}
-	args := strings.FieldsFunc(low[5:len(low)-1], func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+	// Arguments may be math functions (calc(var(--midpoint) - …) after
+	// substitution), so split at the top level only: on commas when there
+	// are any, else on whitespace.
+	inner := low[5 : len(low)-1]
+	var args []string
+	if parts := splitTopLevel(inner, ','); len(parts) > 1 {
+		for _, p := range parts {
+			args = append(args, strings.TrimSpace(p))
+		}
+	} else {
+		args = fieldsTopLevel(inner)
+	}
 	if len(args) != 4 {
 		return nil
 	}

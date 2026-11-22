@@ -58,10 +58,7 @@ func containerContentHeight(cs *ComputedStyle) float32 {
 
 func matchesContainers(n *Node, conditions []string) bool {
 	for _, condition := range conditions {
-		name := ""
-		if i := strings.IndexByte(condition, '('); i > 0 {
-			name = strings.TrimSpace(condition[:i])
-		}
+		name := containerQueryName(condition)
 		var container *Node
 		for p := n.Parent; p != nil; p = p.Parent {
 			if !p.queryContainer {
@@ -193,7 +190,13 @@ func (e *El) updateContainerWidth(offer float32, placed ...bool) {
 		}
 		cache.bySig[sig] = m
 	}
-	e.invalidateStyledLayout()
+	if eng.applied != applied0 {
+		// Only a width that changed some style changes the layout below;
+		// dropping the measurements otherwise made every layout probe the
+		// container again (and restyle it again) — a loop that kept a page
+		// with nested query containers re-laying itself out every frame.
+		e.invalidateStyledLayout()
+	}
 }
 
 // containerCacheValid reports whether c still describes e's subtree: no
@@ -348,11 +351,26 @@ func containerStyleQuery(c *Node) func(name, value string, hasValue bool) mqResu
 	}
 }
 
+// containerQueryName is an @container prelude's container name: a leading
+// <custom-ident> — not the `not` / `and` / `or` of the query that follows
+// (`@container not (min-width: 64rem)`), nor a style() function.
+func containerQueryName(prelude string) string {
+	vs := trimCalcTokens(csssyntax.ParseComponentValues(prelude))
+	if len(vs) == 0 || vs[0].Type != csssyntax.Ident {
+		return ""
+	}
+	switch strings.ToLower(vs[0].Value) {
+	case "not", "and", "or", "none":
+		return ""
+	}
+	return vs[0].Value
+}
+
 // evalContainerCondition evaluates a container prelude's query: an
 // optional container name, then a <container-query>.
 func evalContainerCondition(prelude string, env mqEnv) bool {
 	vs := trimCalcTokens(csssyntax.ParseComponentValues(prelude))
-	if len(vs) > 0 && vs[0].Type == csssyntax.Ident && !strings.EqualFold(vs[0].Value, "not") {
+	if containerQueryName(prelude) != "" {
 		vs = trimCalcTokens(vs[1:]) // the container name (matched by the caller)
 	}
 	if len(vs) == 0 {

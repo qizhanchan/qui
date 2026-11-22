@@ -3,7 +3,6 @@ package qui
 import (
 	"image"
 	"log"
-	"os"
 	"slices"
 	"time"
 
@@ -176,7 +175,12 @@ func (w *Window) RegisterAnimator(a Animator) {
 	}
 	w.assertUIThread("Window.RegisterAnimator")
 	w.animators = append(w.animators, a)
-	w.Invalidate()
+	// Each Tick reports the damage the animator causes, so registering one
+	// only wakes the loop — invalidating the whole window here made every
+	// smooth scroll or reactive flush re-rasterize all cached content.
+	w.animQuietSince = time.Time{}
+	w.tickWanted = true
+	w.wakeLoop()
 }
 
 // minRAFGap bounds frame callbacks to display rate when the frame clock
@@ -389,6 +393,7 @@ func (w *Window) Step() {
 	}()
 	rasterized := w.frameRasterized
 	w.framePainted, w.frameRasterized = false, false
+	w.paintDeferred = false
 
 	// Drain cross-goroutine jobs (agent actions, deferred callbacks)
 	// before any Tick / layout work so their state mutations show up
@@ -496,6 +501,21 @@ func (w *Window) Step() {
 		}
 		return
 	}
+	// A page window has no display to block its present on: without
+	// pacing, every job that dirties it (a script's DOM write, a timer)
+	// paints a frame of its own — hundreds a second for a page animating
+	// from script. Paint at most once per frame interval, as Chromium's
+	// BeginFrame does; the damage waits (and accumulates) for the next.
+	if w.pacePaints && !w.lastPagePaint.IsZero() {
+		if wait := frameInterval - rafSlack - now.Sub(w.lastPagePaint); wait > 0 {
+			w.RequestTickAt(now.Add(wait))
+			w.paintDeferred = true
+			return
+		}
+	}
+	if w.pacePaints {
+		w.lastPagePaint = now
+	}
 	fbWidth, fbHeight := w.plat.framebufferSize()
 
 	// Bind the surface before anything reads the dirty region: a renderer
@@ -578,9 +598,6 @@ func (w *Window) Step() {
 		func() {
 			w.beginPaintPass()
 			for _, c := range clips {
-				if dbgClips {
-					println("CLIP", int(c.X), int(c.Y), int(c.W), int(c.H))
-				}
 				w.paintClip(drawCanvas, c)
 			}
 		}()
@@ -780,5 +797,3 @@ func (w *Window) LayoutForTest() {
 	}
 	w.layoutPass()
 }
-
-var dbgClips = os.Getenv("QUI_TMP_CLIPS") != ""

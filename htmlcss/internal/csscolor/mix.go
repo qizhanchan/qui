@@ -227,3 +227,35 @@ func mixHue(h1, h2, t float64, m HueMethod) float64 {
 	}
 	return h
 }
+
+// ParseInterpolationMethod parses a <color-interpolation-method> written
+// as text — "in oklab", "in oklch longer hue" — as gradients carry it.
+func ParseInterpolationMethod(s string) (Space, HueMethod, bool) {
+	f := strings.Fields(strings.ToLower(s))
+	if len(f) < 2 || f[0] != "in" {
+		return 0, 0, false
+	}
+	sp, ok := spaceNames[f[1]]
+	if !ok {
+		return 0, 0, false
+	}
+	switch len(f) {
+	case 2:
+		return sp, HueShorter, true
+	case 4:
+		if _, polar := sp.polar(); !polar || f[3] != "hue" {
+			return 0, 0, false
+		}
+		m, ok := map[string]HueMethod{"shorter": HueShorter, "longer": HueLonger, "increasing": HueIncreasing, "decreasing": HueDecreasing}[f[2]]
+		return sp, m, ok
+	}
+	return 0, 0, false
+}
+
+// Interpolate is the color a fraction t of the way from a to b,
+// interpolated in space (premultiplied, css-color-4 §12) — what a
+// gradient shows between two stops.
+func Interpolate(space Space, hue HueMethod, a, b Color, t float64) Color {
+	c, _ := mixColors(mixSpec{space: space, hue: hue, p1: (1 - t) * 100, p2: t * 100}, a, b)
+	return c
+}
