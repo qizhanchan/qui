@@ -85,6 +85,7 @@ var (
 	wptScriptRE   = regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script\s*>`)
 	wptSrcRE      = regexp.MustCompile(`(?is)\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
 	wptLinkRE     = regexp.MustCompile(`(?is)<link\b[^>]*>`)
+	wptRootSrcRE  = regexp.MustCompile(`(?i)(\ssrc=["'])(/[^/"'][^"']*)(["'])`)
 	wptRelSheetRE = regexp.MustCompile(`(?is)\brel\s*=\s*(?:"[^"]*stylesheet[^"]*"|'[^']*stylesheet[^']*'|stylesheet\b)`)
 	wptHrefRE     = regexp.MustCompile(`(?is)\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
 	wptOnAttrRE   = regexp.MustCompile(`(?is)<(?:body|html)\b[^>]*?\bonload\s*=\s*(?:"([^"]*)"|'([^']*)')`)
@@ -346,6 +347,11 @@ func wptPrepare(root, path string) (*wptDoc, error) {
 			return ""
 		}
 		return "<style>" + wptLoadCSS(root, p, 0) + "</style>"
+	})
+	// Root-relative image sources refer to the WPT server root.
+	src = wptRootSrcRE.ReplaceAllStringFunc(src, func(a string) string {
+		m := wptRootSrcRE.FindStringSubmatch(a)
+		return m[1] + filepath.ToSlash(filepath.Join(root, filepath.FromSlash(m[2]))) + m[3]
 	})
 	// Fonts declared inline in the page.
 	for _, m := range regexp.MustCompile(`(?is)<style\b[^>]*>(.*?)</style\s*>`).FindAllStringSubmatch(src, -1) {

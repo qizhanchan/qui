@@ -2,7 +2,7 @@
 # Regenerate: QUI_WPT_UPDATE=1 go test ./htmlcss -run TestWPTLayoutBaseline
 #
 # css/css-flexbox                  files  232  pass  131  fail   60  needs-js   41  (pass 131/191 runnable)
-# css/css-grid                     files  567  pass  309  fail  116  needs-js  142  (pass 309/425 runnable)
+# css/css-grid                     files  567  pass  310  fail  115  needs-js  142  (pass 310/425 runnable)
 # css/css-align                    files  107  pass   68  fail   33  needs-js    6  (pass 68/101 runnable)
 # css/css-position                 files    4  pass    1  fail    2  needs-js    1  (pass 1/3 runnable)
 # css/css-sizing                   files   97  pass   21  fail   52  needs-js   24  (pass 21/73 runnable)
@@ -19,7 +19,7 @@
 # css/css-logical                  files    4  pass    0  fail    4  needs-js    0  (pass 0/4 runnable)
 # css/css-align/blocks             files   34  pass   15  fail   13  needs-js    6  (pass 15/28 runnable)
 # merged/03 §5 set                 files  255  pass   66  fail  145  needs-js   44  (pass 66/211 runnable)
-# total                            files 1127  pass  559  fail  341  needs-js  227  (pass 559/900 runnable)
+# total                            files 1127  pass  560  fail  340  needs-js  227  (pass 560/900 runnable)
 #
 css/CSS2/floats/zero-space-between-floats-001.html	pass
 css/CSS2/floats/zero-space-between-floats-002.html	pass
@@ -487,7 +487,7 @@ css/css-grid/alignment/grid-align-justify-margin-border-padding.html	pass
 css/css-grid/alignment/grid-align-justify-overflow.html	pass
 css/css-grid/alignment/grid-align-justify-stretch-with-orthogonal-flows.html	pass
 css/css-grid/alignment/grid-align-justify-stretch.html	pass
-css/css-grid/alignment/grid-align-stretching-replaced-items.html	fail	img width: got 0 want 100
+css/css-grid/alignment/grid-align-stretching-replaced-items.html	pass
 css/css-grid/alignment/grid-align.html	pass
 css/css-grid/alignment/grid-alignment-implies-size-change-001.html	needs-js	external script support/style-change.js
 css/css-grid/alignment/grid-alignment-implies-size-change-002.html	needs-js	external script support/style-change.js
@@ -755,7 +755,7 @@ css/css-grid/grid-definition/grid-percentage-max-size-flex-rows-002.html	fail	di
 css/css-grid/grid-definition/grid-percentage-rows-indefinite-height-001.html	pass
 css/css-grid/grid-definition/grid-percentage-rows-indefinite-height-002.html	pass
 css/css-grid/grid-definition/grid-template-columns-rows-changes-001.html	needs-js	checkLayout called with a computed selector
-css/css-grid/grid-items/grid-automatic-minimum-intrinsic-aspect-ratio-001.html	fail	div.container.min-content width: got 10 want 60
+css/css-grid/grid-items/grid-automatic-minimum-intrinsic-aspect-ratio-001.html	fail	div.container.min-content width: got 110 want 150
 css/css-grid/grid-items/grid-item-children-percentage-resolution-001.html	fail	div.percentSize100 height: got 0 want 100
 css/css-grid/grid-items/grid-item-fixed-margin-001.html	pass
 css/css-grid/grid-items/grid-item-fixed-max-height-001.html	pass
