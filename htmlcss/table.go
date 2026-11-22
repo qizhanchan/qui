@@ -562,6 +562,11 @@ type tableCellPos struct {
 // max-content widths, plus the gaps.
 func (t *tableLayout) MaxContentWidth(children []qui.Widget) float32 {
 	children = t.gridItems(children)
+	if !t.fixed && t.owner.web() {
+		cols := t.autoColumns(children, t.grid.ColGap)
+		_, mx := gridMinMax(cols)
+		return mx + t.grid.ColGap*float32(max(len(cols)-1, 0))
+	}
 	g := t.resolved(children, tableMaxContent)
 	var sum float32
 	for _, c := range g.Columns {
@@ -591,6 +596,11 @@ func (t *tableLayout) resolvedNoFill(children []qui.Widget) qui.GridLayout {
 // min-content widths, plus the gaps.
 func (t *tableLayout) MinContentWidth(children []qui.Widget) float32 {
 	children = t.gridItems(children)
+	if !t.fixed && t.owner.web() {
+		cols := t.autoColumns(children, t.grid.ColGap)
+		mn, _ := gridMinMax(cols)
+		return mn + t.grid.ColGap*float32(max(len(cols)-1, 0))
+	}
 	g := t.resolved(children, 0)
 	var sum float32
 	for _, c := range g.Columns {
@@ -601,7 +611,18 @@ func (t *tableLayout) MinContentWidth(children []qui.Widget) float32 {
 
 func (t *tableLayout) Measure(children []qui.Widget, avail qui.Size) qui.Size {
 	children = t.gridItems(children)
-	return t.resolved(children, avail.W).Measure(children, avail)
+	w := avail.W
+	if !t.fixed && t.owner.web() && !t.fill {
+		// An auto-width table is as wide as its grid wants within the
+		// available width: min(max(GRIDMIN, avail), GRIDMAX).
+		gaps := t.grid.ColGap * float32(max(len(t.cols)-1, 0))
+		mn, mx := gridMinMax(t.autoColumns(children, t.grid.ColGap))
+		if w <= 0 || w > mx+gaps {
+			w = mx + gaps
+		}
+		w = max(w, mn+gaps)
+	}
+	return t.resolved(children, w).Measure(children, qui.Size{W: w, H: avail.H})
 }
 
 func (t *tableLayout) Apply(children []qui.Widget, bounds qui.Rect) {
@@ -616,7 +637,10 @@ func (t *tableLayout) Apply(children []qui.Widget, bounds qui.Rect) {
 			t.partRects[row] = r
 			for p := row.elParent; p != nil && p != t.owner; p = p.elParent {
 				if prev, ok := t.partRects[p]; ok {
-					t.partRects[p] = prev.Union(r)
+					// Empty rows count too: a group spans all its rows.
+					x0, y0 := min(prev.X, r.X), min(prev.Y, r.Y)
+					x1, y1 := max(prev.X+prev.W, r.X+r.W), max(prev.Y+prev.H, r.Y+r.H)
+					t.partRects[p] = qui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
 				} else {
 					t.partRects[p] = r
 				}
@@ -773,6 +797,20 @@ func (t *tableLayout) resolved(children []qui.Widget, availW float32) qui.GridLa
 			if explicit[i] {
 				w = maxc[i]
 			}
+			g.Columns[i] = qui.GridFixedTrack(w)
+		}
+		return g
+	}
+
+	if t.owner.web() {
+		// css-tables-3 §3.9 width distribution over the assignable width.
+		cols := t.autoColumns(children, g.ColGap)
+		target := space
+		if availW >= tableMaxContent {
+			_, mx := gridMinMax(cols)
+			target = mx
+		}
+		for i, w := range distributeAuto(target, cols, true) {
 			g.Columns[i] = qui.GridFixedTrack(w)
 		}
 		return g
