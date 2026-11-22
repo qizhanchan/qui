@@ -1151,6 +1151,11 @@ func colWidthOfNode(n *Node, tableCS *ComputedStyle) (float32, bool) {
 // resolveColLen parses a column length (px/em/%/bare number). Percentages use
 // the table's declared content width as the reference.
 func resolveColLen(s string, tableCS *ComputedStyle) (float32, bool) {
+	if l := strings.ToLower(s); strings.Contains(l, "(") && strings.Contains(l, "%") {
+		// A math function mixing in a percentage is auto for a column
+		// (css-tables-3 §3.8.1, as Blink treats it).
+		return 0, false
+	}
 	fs, ref := float32(16), float32(0)
 	if tableCS != nil {
 		if tableCS.FontSize > 0 {
