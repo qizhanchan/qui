@@ -519,35 +519,58 @@ func capitalizeWords(s string) string {
 	return string(out)
 }
 
-// mergeLogicalBox maps horizontal writing-mode box edges while folding the
-// cascade, so logical and physical properties compete in cascade order.
-func mergeLogicalBox(m map[string]string, d Declaration, rtl bool) {
-	// Logical sizes (horizontal writing mode): inline = width, block = height.
+// logicalFlow is what maps flow-relative properties to physical ones: the
+// element's own writing mode and direction (css-logical-1 §2).
+type logicalFlow struct {
+	rtl bool
+	wm  wmMode
+}
+
+// sides names the physical sides of the block-start / -end and inline-start
+// / -end edges, and whether the inline axis is horizontal.
+func (f logicalFlow) sides() (bs, be, is, ie string, inlineX bool) {
+	bs, be, is, ie, inlineX = "top", "bottom", "left", "right", true
+	switch f.wm {
+	case wmVerticalRL, wmSidewaysRL:
+		bs, be, is, ie, inlineX = "right", "left", "top", "bottom", false
+	case wmVerticalLR:
+		bs, be, is, ie, inlineX = "left", "right", "top", "bottom", false
+	case wmSidewaysLR:
+		bs, be, is, ie, inlineX = "left", "right", "bottom", "top", false
+	}
+	if f.rtl {
+		is, ie = ie, is
+	}
+	return
+}
+
+// mergeLogicalBox maps flow-relative box edges and sizes to physical ones
+// while folding the cascade, so logical and physical properties compete in
+// cascade order.
+func mergeLogicalBox(m map[string]string, d Declaration, flow logicalFlow) {
+	bs, be, is, ie, inlineX := flow.sides()
+	inlineDim, blockDim := "width", "height"
+	if !inlineX {
+		inlineDim, blockDim = blockDim, inlineDim
+	}
 	switch d.Property {
 	case "inline-size", "min-inline-size", "max-inline-size":
-		m[strings.Replace(d.Property, "inline-size", "width", 1)] = d.Value
+		m[strings.Replace(d.Property, "inline-size", inlineDim, 1)] = d.Value
 		return
 	case "block-size", "min-block-size", "max-block-size":
-		m[strings.Replace(d.Property, "block-size", "height", 1)] = d.Value
+		m[strings.Replace(d.Property, "block-size", blockDim, 1)] = d.Value
 		return
 	}
+	edges := map[string]string{"inline-start": is, "inline-end": ie, "block-start": bs, "block-end": be}
 	if edge, ok := strings.CutPrefix(d.Property, "inset-"); ok {
-		start, end := "left", "right"
-		if rtl {
-			start, end = end, start
+		if side, ok := edges[edge]; ok {
+			m[side] = d.Value
+			return
 		}
-		switch edge {
-		case "inline-start":
-			m[start] = d.Value
-		case "inline-end":
-			m[end] = d.Value
-		case "block-start":
-			m["top"] = d.Value
-		case "block-end":
-			m["bottom"] = d.Value
-		case "inline", "block":
+		if edge == "inline" || edge == "block" {
+			start, end := is, ie
 			if edge == "block" {
-				start, end = "top", "bottom"
+				start, end = bs, be
 			}
 			if a, b, ok := logicalPair(d.Value); ok {
 				m[start], m[end] = a, b
@@ -556,10 +579,6 @@ func mergeLogicalBox(m map[string]string, d Declaration, rtl bool) {
 		return
 	}
 	if strings.HasPrefix(d.Property, "border-") {
-		start, end := "left", "right"
-		if rtl {
-			start, end = end, start
-		}
 		edge := strings.TrimPrefix(d.Property, "border-")
 		set := func(property, value string) {
 			for _, lh := range shorthandLonghands[property] {
@@ -567,7 +586,7 @@ func mergeLogicalBox(m map[string]string, d Declaration, rtl bool) {
 			}
 			m[property] = value
 		}
-		for logical, physical := range map[string]string{"inline-start": start, "inline-end": end, "block-start": "top", "block-end": "bottom"} {
+		for logical, physical := range edges {
 			if edge == logical {
 				set("border-"+physical, d.Value)
 				return
@@ -580,9 +599,9 @@ func mergeLogicalBox(m map[string]string, d Declaration, rtl bool) {
 			}
 		}
 		for _, axis := range []string{"inline", "block"} {
-			first, last := start, end
+			first, last := is, ie
 			if axis == "block" {
-				first, last = "top", "bottom"
+				first, last = bs, be
 			}
 			if edge == axis {
 				set("border-"+first, d.Value)
@@ -605,26 +624,18 @@ func mergeLogicalBox(m map[string]string, d Declaration, rtl bool) {
 			continue
 		}
 		edge := strings.TrimPrefix(d.Property, box+"-")
-		start, end := "left", "right"
-		if rtl {
-			start, end = end, start
+		if side, ok := edges[edge]; ok {
+			m[box+"-"+side] = d.Value
+			continue
 		}
-		switch edge {
-		case "inline-start":
-			m[box+"-"+start] = d.Value
-		case "inline-end":
-			m[box+"-"+end] = d.Value
-		case "block-start":
-			m[box+"-top"] = d.Value
-		case "block-end":
-			m[box+"-bottom"] = d.Value
-		case "inline", "block":
+		if edge == "inline" || edge == "block" {
 			a, b, ok := logicalPair(d.Value)
 			if !ok {
 				continue
 			}
+			start, end := is, ie
 			if edge == "block" {
-				start, end = "top", "bottom"
+				start, end = bs, be
 			}
 			m[box+"-"+start] = a
 			m[box+"-"+end] = b

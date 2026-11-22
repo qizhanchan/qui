@@ -25,7 +25,7 @@ import (
 // The winners are then folded in cascade order as before: a shorthand
 // evicts the longhands an earlier winner set, and logical box properties
 // map onto physical ones.
-func foldCascade(decls []matchedDecl, rtl bool) map[string]string {
+func foldCascade(decls []matchedDecl, flow logicalFlow) map[string]string {
 	chains := map[string][]int{}
 	var order []string
 	var alls []int
@@ -107,7 +107,7 @@ func foldCascade(decls []matchedDecl, rtl bool) map[string]string {
 			delete(merged, lh)
 		}
 		merged[w.prop] = w.val
-		mergeLogicalBox(merged, Declaration{Property: w.prop, Value: w.val}, rtl)
+		mergeLogicalBox(merged, Declaration{Property: w.prop, Value: w.val}, flow)
 	}
 	return merged
 }

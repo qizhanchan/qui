@@ -1,11 +1,11 @@
 # WPT check-layout baseline for htmlcss (see README.md).
 # Regenerate: QUI_WPT_UPDATE=1 go test ./htmlcss -run TestWPTLayoutBaseline
 #
-# css/css-flexbox                  files  232  pass  120  fail   71  needs-js   41  (pass 120/191 runnable)
-# css/css-grid                     files  567  pass  279  fail  146  needs-js  142  (pass 279/425 runnable)
+# css/css-flexbox                  files  232  pass  126  fail   65  needs-js   41  (pass 126/191 runnable)
+# css/css-grid                     files  567  pass  280  fail  145  needs-js  142  (pass 280/425 runnable)
 # css/css-align                    files  107  pass   68  fail   33  needs-js    6  (pass 68/101 runnable)
 # css/css-position                 files    4  pass    1  fail    2  needs-js    1  (pass 1/3 runnable)
-# css/css-sizing                   files   97  pass   19  fail   54  needs-js   24  (pass 19/73 runnable)
+# css/css-sizing                   files   97  pass   20  fail   53  needs-js   24  (pass 20/73 runnable)
 # css/CSS2/normal-flow             files   12  pass    4  fail    0  needs-js    8  (pass 4/4 runnable)
 # css/CSS2/margin-padding-clear    files    0  pass    0  fail    0  needs-js    0  (pass 0/0 runnable)
 # css/css-tables                   files   45  pass   11  fail   30  needs-js    4  (pass 11/41 runnable)
@@ -18,8 +18,8 @@
 # css/css-text                     files    7  pass    1  fail    5  needs-js    1  (pass 1/6 runnable)
 # css/css-logical                  files    4  pass    0  fail    4  needs-js    0  (pass 0/4 runnable)
 # css/css-align/blocks             files   34  pass   15  fail   13  needs-js    6  (pass 15/28 runnable)
-# merged/03 §5 set                 files  255  pass   64  fail  147  needs-js   44  (pass 64/211 runnable)
-# total                            files 1127  pass  516  fail  384  needs-js  227  (pass 516/900 runnable)
+# merged/03 §5 set                 files  255  pass   65  fail  146  needs-js   44  (pass 65/211 runnable)
+# total                            files 1127  pass  524  fail  376  needs-js  227  (pass 524/900 runnable)
 #
 css/CSS2/floats/zero-space-between-floats-001.html	pass
 css/CSS2/floats/zero-space-between-floats-002.html	pass
@@ -213,7 +213,7 @@ css/css-flexbox/align-items-baseline-column-vert-rl-items.html	pass
 css/css-flexbox/align-items-baseline-column-vert-rl-table-item.html	fail	table.inner offsetLeft: got 139 want 140
 css/css-flexbox/align-items-baseline-column-vert.html	pass
 css/css-flexbox/align-items-baseline-row-horz.html	pass
-css/css-flexbox/align-items-baseline-row-vert.html	fail	div offsetLeft: got 22 want 139
+css/css-flexbox/align-items-baseline-row-vert.html	pass
 css/css-flexbox/align-items-baseline-vert-lr-column-horz-flexbox-item.html	pass
 css/css-flexbox/align-items-baseline-vert-lr-column-horz-grid-item.html	pass
 css/css-flexbox/align-items-baseline-vert-lr-column-horz-items.html	pass
@@ -235,23 +235,23 @@ css/css-flexbox/alignment/flex-align-baseline-fieldset-001.html	fail	div offsetT
 css/css-flexbox/alignment/flex-align-baseline-fieldset-002.html	fail	div offsetLeft: got 57 want 35
 css/css-flexbox/alignment/flex-align-baseline-fieldset-003.html	fail	div offsetLeft: got 17 want 25
 css/css-flexbox/alignment/flex-align-baseline-flex-001.html	pass
-css/css-flexbox/alignment/flex-align-baseline-flex-002.html	fail	div offsetLeft: got 180 want 40
+css/css-flexbox/alignment/flex-align-baseline-flex-002.html	pass
 css/css-flexbox/alignment/flex-align-baseline-flex-003.html	fail	div offsetTop: got 15 want 45
-css/css-flexbox/alignment/flex-align-baseline-flex-004.html	fail	div offsetLeft: got 165 want 110
+css/css-flexbox/alignment/flex-align-baseline-flex-004.html	fail	div offsetLeft: got 130 want 110
 css/css-flexbox/alignment/flex-align-baseline-grid-001.html	pass
-css/css-flexbox/alignment/flex-align-baseline-grid-002.html	fail	div offsetLeft: got 270 want 110
-css/css-flexbox/alignment/flex-align-baseline-grid-003.html	fail	div offsetLeft: got 253 want 93
+css/css-flexbox/alignment/flex-align-baseline-grid-002.html	pass
+css/css-flexbox/alignment/flex-align-baseline-grid-003.html	pass
 css/css-flexbox/alignment/flex-align-baseline-line-clamp-001.tentative.html	fail	div offsetTop: got 190 want 110
-css/css-flexbox/alignment/flex-align-baseline-line-clamp-002.tentative.html	fail	div offsetLeft: got 65 want 105
-css/css-flexbox/alignment/flex-align-baseline-line-clamp-003.tentative.html	fail	div offsetLeft: got 65 want 105
+css/css-flexbox/alignment/flex-align-baseline-line-clamp-002.tentative.html	fail	div offsetLeft: got 185 want 105
+css/css-flexbox/alignment/flex-align-baseline-line-clamp-003.tentative.html	fail	div offsetLeft: got 185 want 105
 css/css-flexbox/alignment/flex-align-baseline-multicol-001.html	fail	div offsetTop: got 70 want 100
-css/css-flexbox/alignment/flex-align-baseline-multicol-002.html	fail	div offsetLeft: got 175 want 105
-css/css-flexbox/alignment/flex-align-baseline-multicol-003.html	fail	div offsetLeft: got 190 want 95
+css/css-flexbox/alignment/flex-align-baseline-multicol-002.html	fail	div offsetLeft: got 45 want 105
+css/css-flexbox/alignment/flex-align-baseline-multicol-003.html	fail	div offsetLeft: got 70 want 95
 css/css-flexbox/alignment/flex-align-baseline-overflow-001.html	pass
-css/css-flexbox/alignment/flex-align-baseline-overflow-002.html	fail	div offsetLeft: got 240 want 70
-css/css-flexbox/alignment/flex-align-baseline-overflow-003.html	fail	div offsetLeft: got 200 want 50
+css/css-flexbox/alignment/flex-align-baseline-overflow-002.html	pass
+css/css-flexbox/alignment/flex-align-baseline-overflow-003.html	pass
 css/css-flexbox/alignment/flex-align-baseline-table-001.html	fail	div offsetTop: got 7 want 45
-css/css-flexbox/alignment/flex-align-baseline-table-002.html	fail	div offsetLeft: got 111 want 115
+css/css-flexbox/alignment/flex-align-baseline-table-002.html	fail	div offsetLeft: got 109 want 115
 css/css-flexbox/alignment/flex-align-baseline-table-003.html	fail	div offsetLeft: got 11 want 45
 css/css-flexbox/alignment/flex-content-alignment-with-abspos-001.html	needs-js	script logic: { let item = document.getElementById("item"); item.style.ali…
 css/css-flexbox/alignment/multiline-align-self.html	fail	div offsetTop: got 35 want 50
@@ -452,25 +452,25 @@ css/css-grid/alignment/grid-align-baseline-fieldset-001.html	fail	div offsetTop:
 css/css-grid/alignment/grid-align-baseline-fieldset-002.html	fail	div offsetLeft: got 57 want 35
 css/css-grid/alignment/grid-align-baseline-fieldset-003.html	fail	div offsetLeft: got 17 want 25
 css/css-grid/alignment/grid-align-baseline-flex-001.html	pass
-css/css-grid/alignment/grid-align-baseline-flex-002.html	fail	div offsetLeft: got 180 want 40
+css/css-grid/alignment/grid-align-baseline-flex-002.html	fail	div offsetLeft: got 738 want 40
 css/css-grid/alignment/grid-align-baseline-flex-003.html	fail	div offsetTop: got 15 want 45
-css/css-grid/alignment/grid-align-baseline-flex-004.html	fail	div offsetLeft: got 165 want 110
+css/css-grid/alignment/grid-align-baseline-flex-004.html	fail	div offsetLeft: got 698 want 110
 css/css-grid/alignment/grid-align-baseline-grid-001.html	pass
-css/css-grid/alignment/grid-align-baseline-grid-002.html	fail	div offsetLeft: got 270 want 110
-css/css-grid/alignment/grid-align-baseline-grid-003.html	fail	div offsetLeft: got 253 want 93
+css/css-grid/alignment/grid-align-baseline-grid-002.html	fail	div offsetLeft: got 708 want 110
+css/css-grid/alignment/grid-align-baseline-grid-003.html	fail	div offsetLeft: got 691 want 93
 css/css-grid/alignment/grid-align-baseline-line-clamp-001.tentative.html	fail	div offsetTop: got 190 want 110
-css/css-grid/alignment/grid-align-baseline-line-clamp-002.tentative.html	fail	div offsetLeft: got 65 want 105
-css/css-grid/alignment/grid-align-baseline-line-clamp-003.tentative.html	fail	div offsetLeft: got 185 want 105
+css/css-grid/alignment/grid-align-baseline-line-clamp-002.tentative.html	fail	div offsetLeft: got 729 want 105
+css/css-grid/alignment/grid-align-baseline-line-clamp-003.tentative.html	fail	div offsetLeft: got 729 want 105
 css/css-grid/alignment/grid-align-baseline-multicol-001.html	fail	div offsetTop: got 60 want 100
-css/css-grid/alignment/grid-align-baseline-multicol-002.html	fail	div offsetLeft: got 175 want 105
-css/css-grid/alignment/grid-align-baseline-multicol-003.html	fail	div offsetLeft: got 190 want 95
+css/css-grid/alignment/grid-align-baseline-multicol-002.html	fail	div offsetLeft: got 659 want 105
+css/css-grid/alignment/grid-align-baseline-multicol-003.html	fail	div offsetLeft: got 674 want 95
 css/css-grid/alignment/grid-align-baseline-nested-intrinsic-sizing-001.html	pass
 css/css-grid/alignment/grid-align-baseline-overflow-001.html	fail	div offsetTop: got -20 want 10
-css/css-grid/alignment/grid-align-baseline-overflow-002.html	fail	div offsetLeft: got 240 want 70
-css/css-grid/alignment/grid-align-baseline-overflow-003.html	fail	div offsetLeft: got 200 want 50
+css/css-grid/alignment/grid-align-baseline-overflow-002.html	fail	div offsetLeft: got 678 want 70
+css/css-grid/alignment/grid-align-baseline-overflow-003.html	fail	div offsetLeft: got 658 want 50
 css/css-grid/alignment/grid-align-baseline-single-item-001.html	fail	div.grid height: got 200 want 75
 css/css-grid/alignment/grid-align-baseline-table-001.html	fail	div offsetTop: got 7 want 45
-css/css-grid/alignment/grid-align-baseline-table-002.html	fail	div offsetLeft: got 111 want 115
+css/css-grid/alignment/grid-align-baseline-table-002.html	fail	div offsetLeft: got 109 want 115
 css/css-grid/alignment/grid-align-baseline-table-003.html	fail	div offsetLeft: got 11 want 45
 css/css-grid/alignment/grid-align-baseline-vertical-mixed.html	needs-js	script logic: ; ; { var baseline1 = document.getElementById("baseline1"); …
 css/css-grid/alignment/grid-align-baseline-vertical.html	needs-js	script logic: ; ; { var baseline1 = document.getElementById("baseline1"); …
@@ -795,7 +795,7 @@ css/css-grid/grid-items/grid-items-percentage-paddings-vertical-lr-001.html	fail
 css/css-grid/grid-items/grid-items-percentage-paddings-vertical-lr-002.html	fail	div.paddingLeft50Percent width: got 417 want 60
 css/css-grid/grid-items/grid-items-percentage-paddings-vertical-rl-001.html	fail	div.paddingLeft50Percent width: got 417 want 60
 css/css-grid/grid-items/grid-items-percentage-paddings-vertical-rl-002.html	fail	div.paddingLeft50Percent width: got 417 want 60
-css/css-grid/grid-items/grid-items-relative-offsets-001.html	fail	div.firstRowFirstColumn offsetTop: got 110 want 410
+css/css-grid/grid-items/grid-items-relative-offsets-001.html	pass
 css/css-grid/grid-items/grid-items-relative-offsets-002.html	fail	div.firstRowFirstColumn offsetLeft: got 0 want 10
 css/css-grid/grid-items/grid-minimum-size-grid-items-022.html	fail	div width: got 100 want 0
 css/css-grid/grid-items/grid-minimum-size-grid-items-023.html	fail	div.verticalLR height: got 100 want 0
@@ -939,10 +939,10 @@ css/css-grid/subgrid/align-self-baseline-with-subgrid-mbp.html	fail	div.first-ba
 css/css-grid/subgrid/alignment-in-subgridded-axes-001.html	pass
 css/css-grid/subgrid/placement-invalidation-001.html	needs-js	script logic: ; let grid = document.getElementById("grid"); let item = doc…
 css/css-grid/subgrid/subgrid-baseline-005.html	fail	div.item.last offsetTop: got 95 want 85
-css/css-grid/subgrid/subgrid-baseline-006.html	fail	div.item.first offsetLeft: got 550 want 514
+css/css-grid/subgrid/subgrid-baseline-006.html	fail	div.item.last offsetLeft: got 455 want 465
 css/css-grid/subgrid/subgrid-baseline-007.html	fail	div.item.last offsetTop: got 53 want 58
-css/css-grid/subgrid/subgrid-baseline-008.html	fail	div.item.first offsetLeft: got 550 want 514
-css/css-grid/subgrid/subgrid-baseline-009.html	fail	div.item.first offsetLeft: got 332 want 292
+css/css-grid/subgrid/subgrid-baseline-008.html	fail	div.item.last offsetLeft: got 405 want 428
+css/css-grid/subgrid/subgrid-baseline-009.html	fail	div.item.last offsetLeft: got 227 want 237
 css/css-grid/subgrid/subgrid-baseline-010.html	pass
 css/css-grid/subgrid/subgrid-baseline-011.html	pass
 css/css-grid/subgrid/subgrid-baseline-013.html	pass
@@ -954,22 +954,22 @@ css/css-grid/subgrid/subgrid-baseline-018.html	pass
 css/css-grid/subgrid/subgrid-item-aspect-ratio-001.html	fail	div.subgrid width: got 0 want 100
 css/css-grid/subgrid/subgridded-axis-content-distribution-001.html	pass
 css/css-inline/baseline-source/baseline-source-first-001.html	fail	span offsetTop: got 46 want 35
-css/css-inline/baseline-source/baseline-source-first-002.html	fail	span offsetLeft: got 154 want 60
+css/css-inline/baseline-source/baseline-source-first-002.html	fail	span offsetLeft: got 44 want 60
 css/css-inline/baseline-source/baseline-source-first-003.html	fail	span offsetLeft: got 46 want 30
 css/css-inline/baseline-source/baseline-source-first-textarea-001.tentative.html	fail	span offsetTop: got 80 want 29
-css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html	fail	span offsetLeft: got 120 want 60
+css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html	fail	span offsetLeft: got 10 want 60
 css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html	fail	span offsetLeft: got 80 want 30
 css/css-inline/baseline-source/baseline-source-last-001.html	fail	span offsetTop: got 46 want 65
-css/css-inline/baseline-source/baseline-source-last-002.html	fail	span offsetLeft: got 154 want 30
+css/css-inline/baseline-source/baseline-source-last-002.html	fail	span offsetLeft: got 44 want 30
 css/css-inline/baseline-source/baseline-source-last-003.html	fail	span offsetLeft: got 46 want 60
 css/css-inline/baseline-source/baseline-source-last-textarea-001.tentative.html	pass
-css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html	fail	span offsetLeft: got 120 want 45
+css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html	fail	span offsetLeft: got 10 want 45
 css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html	fail	span offsetLeft: got 80 want 45
 css/css-inline/text-box-trim/text-box-on-non-root-inline-box.html	fail	span.aqua height: got 0 want 25
 css/css-inline/text-box-trim/text-box-trim-multicol-013.html	fail	div.multicol height: got 10 want 5
-css/css-logical/logicalprops-block-size-vlr.html	fail	div#block1.block clientWidth: got 0 want 50
+css/css-logical/logicalprops-block-size-vlr.html	fail	div#table1_cell.tablecell clientWidth: got 0 want 40
 css/css-logical/logicalprops-block-size.html	fail	div#table1_cell.tablecell clientWidth: got 0 want 100
-css/css-logical/logicalprops-inline-size-vlr.html	fail	div#block1.block clientWidth: got 50 want 0
+css/css-logical/logicalprops-inline-size-vlr.html	fail	div#table1_cell.tablecell clientWidth: got 0 want 100
 css/css-logical/logicalprops-inline-size.html	fail	div#table1_cell.tablecell clientWidth: got 0 want 50
 css/css-overflow/overflow-empty-child-box.html	pass
 css/css-overflow/overflow-replaced-element-001.html	fail	div#wrapper scrollWidth: got 200 want 400
@@ -1049,7 +1049,7 @@ css/css-sizing/stretch/block-height-005.html	fail	div height: got 6 want 100
 css/css-sizing/stretch/block-height-007.html	fail	div.child height: got 14 want 49
 css/css-sizing/stretch/block-height-008.html	needs-js	script logic: ; for (let container of document.querySelectorAll(".containe…
 css/css-sizing/stretch/block-height-011.html	needs-js	script logic: let borderGroup = document.querySelector(".group"); let outl…
-css/css-sizing/stretch/content-contribution-001.html	fail	div.test clientHeight: got 100 want 0
+css/css-sizing/stretch/content-contribution-001.html	pass
 css/css-sizing/stretch/flex-basis-1.html	fail	div.item clientWidth: got 30 want 100
 css/css-sizing/stretch/flex-item-height-001.html	fail	div clientHeight: got 0 want 200
 css/css-sizing/stretch/flex-item-height-002.html	fail	div clientWidth: got 0 want 400

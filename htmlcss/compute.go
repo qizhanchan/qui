@@ -660,7 +660,7 @@ func pseudoDeclsState(n *Node, sheet *Stylesheet, which string, st selectorState
 		return nil
 	}
 	sort.SliceStable(decls, func(i, j int) bool { return cascadeKey(decls[i]) < cascadeKey(decls[j]) })
-	return foldCascade(decls, false)
+	return foldCascade(decls, logicalFlow{})
 }
 
 func pseudoStyle(n *Node, sheet *Stylesheet, which string, parent *ComputedStyle) (*ComputedStyle, string) {
@@ -984,7 +984,18 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 			direction = d.decl.Value
 		}
 	}
-	merged := foldCascade(decls, direction == "rtl")
+	flow := logicalFlow{rtl: direction == "rtl"}
+	if len(parents) > 0 && parents[0] != nil {
+		flow.wm = parents[0].WritingMode
+	}
+	for _, d := range decls {
+		if p := d.decl.Property; p == "writing-mode" || p == "-webkit-writing-mode" {
+			if wm, ok := parseWritingMode(d.decl.Value); ok {
+				flow.wm = wm
+			}
+		}
+	}
+	merged := foldCascade(decls, flow)
 	for name, def := range registeredCustomProps(sheet.Properties) {
 		v, own := merged[name]
 		if own && cssWideKeyword(v) == "" {
