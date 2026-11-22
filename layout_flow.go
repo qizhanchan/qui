@@ -199,7 +199,9 @@ func resolveFlowBlockSize(child Widget, cb Size, availW float32) (layoutW, heigh
 	case shrinkToFitWidth(child):
 		// A shrink-to-fit block (CSS display:table without a width) is only
 		// as wide as its content, not the full available width.
-		if n := MeasureChild(child, Size{W: availW, H: availH}); n.W < layoutW {
+		// Its min-content width is a floor even past the available
+		// width (css-sizing-3 fit-content: min(max, max(min, avail))).
+		if n := MeasureChild(child, Size{W: availW, H: availH}); n.W < layoutW || availW > 0 {
 			layoutW = n.W
 		}
 	}
