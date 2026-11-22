@@ -832,8 +832,13 @@ func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, con
 			minRow = min(minRow, it.row)
 			maxRow = max(maxRow, it.row+rspan)
 		}
-		maxCol = max(maxCol, cspan)
-		maxRow = max(maxRow, rspan)
+		// An auto-placed span needs that many tracks from line 1.
+		if cauto {
+			maxCol = max(maxCol, cspan)
+		}
+		if rauto {
+			maxRow = max(maxRow, rspan)
+		}
 	}
 	// Shift so the implicit grid starts at 0.
 	shiftC, shiftR := -minCol, -minRow
