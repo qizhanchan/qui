@@ -589,3 +589,12 @@ P7 余下：text-decoration-skip-ink（M45，需要把字形墨迹区间传到�
 结果：cssom-view 789 → 848，cssom 2950 → 2952，其余基线和语料库不变。container-queries 的 transition-scrollbars 此前碰巧通过：滚动容器里目标的实际宽度是 85px（扣掉滚动条），而容器查询仍按 100px 求值，滚动条出现后不会重新求值。现在几何读到的是真实宽度，这一项改记为已知失败，留到 P4 后续步骤（布局与容器查询的循环）。
 
 验证脚本：新增并行版 `checkpar.sh`（套件之间并发，耗时长的先跑，记录各套件耗时，可按名字筛选只跑相关套件）。
+
+### 2026-11-22 第十一轮：P7 收尾（主 session）
+
+| 步骤 | 提交 | 结果 |
+|---|---|---|
+| 字体按宽度匹配、font-synthesis | qui f830fb0，q-browser 49557d1 | 注册表的键带上字面的 font-stretch 宽度（可为区间），选主字面时先比宽度、再比样式、再比字重（css-fonts-4 §5.2）：区间包含所需宽度最好；所需宽度不超过 100% 时先找更窄的，超过时先找更宽的。q-browser 按 @font-face 的 font-stretch / font-width 描述符注册。font-synthesis：`gfx.Font.NoSynthesis`；只在字面本身不是斜体（也没有 slnt / ital 轴）时才合成倾斜，此前真斜体字面会被再切斜一次；字重低于 600 且没有 wght 轴的字面在粗体时合成加粗，同 Blink；small-caps 合成跟随 font-synthesis-small-caps |
+| background-attachment fixed / local（M42） | 9a46a87 | fixed 层以最近滚动容器的视口（没有时为窗口）为定位区域，local 层以元素滚动容器的已滚动内容为定位区域；两者都向该 ScrollView 登记，像素平移滚动时重绘该元素而不是平移它的像素 |
+
+至此 P7 的条目全部完成。验收：css-backgrounds/parsing 911/933（74/74 文件），css-fonts/parsing 1596/1773（87/87 文件）；未通过的用例是 Chrome 稳定版未开启的特性（font-width、font-synthesis-position、oblique-only）、cross-fade()、x-start / y-start 关键字、需要字体度量的 font-size-adjust from-font 等。其余基线、语料库（83.5 / 94.2）不变。
