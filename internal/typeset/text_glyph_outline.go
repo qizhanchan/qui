@@ -49,10 +49,11 @@ func AppendGlyphOutline(path *gfx.Path, run *shaping.Output, glyph shaping.Glyph
 	scale := FixedToPx(run.Size) / float32(run.Face.Upem())
 	originX := penX + FixedToPx(glyph.XOffset)
 	originY := baseline - FixedToPx(glyph.YOffset)
+	slant := SyntheticItalic(run.Face, fontSpec)
 	point := func(p gtot.SegmentPoint) (float32, float32) {
 		x := originX + p.X*scale
 		y := originY - p.Y*scale
-		if fontSpec.Italic {
+		if slant {
 			x += p.Y * scale * ItalicFallbackShearFactor
 		}
 		return x, y

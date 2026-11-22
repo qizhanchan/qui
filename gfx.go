@@ -18,6 +18,8 @@ type (
 	// SaveLayer's composite pass — the regular DrawShape rasterizers use a
 	// hard-coded SrcOver internally (via fillRectBlend / blendPixel).
 	BlendMode = gfx.BlendMode
+	// SynthesisFlags are font-synthesis kinds turned off (Font.NoSynthesis).
+	SynthesisFlags = gfx.SynthesisFlags
 
 	// BlurImageFilter blurs a whole layer with a separable box blur run three
 	// times (a close Gaussian approximation). Radius is the box-blur radius in
@@ -249,6 +251,10 @@ const (
 	// BlendSrcOver is the standard alpha-composite: out = src + dst*(1-src.a).
 	// The default (zero-value) mode — matches Skia and CSS canvas.
 	BlendSrcOver = gfx.BlendSrcOver
+	// Font synthesis kinds (Font.NoSynthesis).
+	SynthesisWeight    = gfx.SynthesisWeight
+	SynthesisStyle     = gfx.SynthesisStyle
+	SynthesisSmallCaps = gfx.SynthesisSmallCaps
 	// The other CSS blend modes (compositing-1 §5.3).
 	BlendOverlay    = gfx.BlendOverlay
 	BlendDarken     = gfx.BlendDarken

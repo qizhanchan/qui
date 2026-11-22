@@ -121,6 +121,8 @@ type ComputedStyle struct {
 	// SkipInkNone is text-decoration-skip-ink: none (inherited; auto,
 	// the default, interrupts underlines at glyph ink).
 	SkipInkNone bool
+	// NoSynthesis is font-synthesis's "none" kinds (inherited).
+	NoSynthesis qui.SynthesisFlags
 	// CaptionBottom is caption-side: bottom (inherited; css-tables-3
 	// §caption-side-property). Initial: top.
 	CaptionBottom bool
@@ -1145,6 +1147,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		// preserving spaces unless it declares its own value.
 		cs.HyphensAuto = parent.HyphensAuto
 		cs.SkipInkNone = parent.SkipInkNone
+		cs.NoSynthesis = parent.NoSynthesis
 		cs.Language = parent.Language
 		cs.NoWrap = parent.NoWrap
 		cs.TextBalance = parent.TextBalance
@@ -1179,6 +1182,29 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 
 	if v, ok := n.Attrs["lang"]; ok {
 		cs.Language = v
+	}
+	if v, ok := m["font-synthesis"]; ok {
+		cs.NoSynthesis = qui.SynthesisWeight | qui.SynthesisStyle | qui.SynthesisSmallCaps
+		for _, t := range strings.Fields(strings.ToLower(v)) {
+			switch t {
+			case "weight":
+				cs.NoSynthesis &^= qui.SynthesisWeight
+			case "style":
+				cs.NoSynthesis &^= qui.SynthesisStyle
+			case "small-caps":
+				cs.NoSynthesis &^= qui.SynthesisSmallCaps
+			}
+		}
+	}
+	for prop, flag := range map[string]qui.SynthesisFlags{"font-synthesis-weight": qui.SynthesisWeight,
+		"font-synthesis-style": qui.SynthesisStyle, "font-synthesis-small-caps": qui.SynthesisSmallCaps} {
+		if v, ok := m[prop]; ok {
+			if strings.EqualFold(strings.TrimSpace(v), "none") {
+				cs.NoSynthesis |= flag
+			} else {
+				cs.NoSynthesis &^= flag
+			}
+		}
 	}
 	if v, ok := m["text-decoration-skip-ink"]; ok {
 		cs.SkipInkNone = strings.EqualFold(strings.TrimSpace(v), "none")

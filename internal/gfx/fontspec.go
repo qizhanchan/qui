@@ -51,7 +51,20 @@ type Font struct {
 	// on every face; the text itself is untouched, which keeps caret
 	// offsets, selection and copied text in the source's own case.
 	SmallCaps bool
+	// NoSynthesis turns off what the renderer would otherwise synthesize
+	// when the face lacks it (CSS font-synthesis: none for weight / style
+	// / small-caps). Zero allows all.
+	NoSynthesis SynthesisFlags
 }
+
+// SynthesisFlags are the font-synthesis kinds (css-fonts-4 §8.2).
+type SynthesisFlags uint8
+
+const (
+	SynthesisWeight SynthesisFlags = 1 << iota
+	SynthesisStyle
+	SynthesisSmallCaps
+)
 
 // MergeFont overlays override on base field-wise. Unlike simple types
 // where the whole Style field is replaced atomically, Font is composite

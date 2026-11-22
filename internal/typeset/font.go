@@ -791,3 +791,56 @@ func CJKFontCandidates() []string {
 	}
 	return nil
 }
+
+// LoadFontVariantsWidthFromBytes registers one font under several weights
+// of a family at a font-stretch width range in percent (lo == hi for a
+// single width; 100 is normal), as an @font-face with a font-stretch
+// descriptor does. Matching then prefers the width closest to the
+// requested one (css-fonts-4 §5.2).
+func LoadFontVariantsWidthFromBytes(family string, weights []gfx.FontWeight, italic bool, lo, hi float32, data []byte) error {
+	if lo <= 0 {
+		lo = 100
+	}
+	if hi < lo {
+		hi = lo
+	}
+	display := strings.TrimSpace(family)
+	famKey := strings.ToLower(display)
+	if famKey == "" {
+		return errors.New("qui: variant family must not be empty")
+	}
+	if len(weights) == 0 {
+		weights = []gfx.FontWeight{gfx.FontWeightNormal}
+	}
+	f, err := parseFirstFont(data)
+	if err != nil {
+		return err
+	}
+	w := lo
+	if lo == 100 {
+		w = 0 // normal: the key the width-unaware registrations use
+	}
+	FontCacheMu.Lock()
+	defer FontCacheMu.Unlock()
+	for _, wt := range weights {
+		if wt == 0 {
+			wt = gfx.FontWeightNormal
+		}
+		key := fontVariantKey{family: famKey, weight: wt, italic: italic, width: w}
+		if old := fontVariantSources[key]; old != nil {
+			CloseCloser(old)
+			delete(fontVariantSources, key)
+		}
+		FontVariants[key] = f
+		if hi > lo {
+			fontWidthHigh[key] = hi
+		} else {
+			delete(fontWidthHigh, key)
+		}
+	}
+	if _, ok := fontFamilyNames[famKey]; !ok {
+		fontFamilyNames[famKey] = display
+	}
+	ClearFontFaceCachesUnlocked()
+	return nil
+}

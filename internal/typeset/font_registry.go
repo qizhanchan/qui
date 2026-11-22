@@ -97,6 +97,57 @@ type fontVariantKey struct {
 	family string
 	weight gfx.FontWeight
 	italic bool
+	// width is the face's font-stretch as a percentage, 0 for normal
+	// (100%); a face covering a range has its upper end in
+	// fontWidthHigh.
+	width float32
+}
+
+// fontWidthHigh is the upper end of a face's width range, for faces
+// registered with one (a variable wdth axis).
+var fontWidthHigh = map[fontVariantKey]float32{}
+
+// faceWidthRange is a registered face's width range in percent.
+func faceWidthRange(k fontVariantKey) (lo, hi float32) {
+	lo = k.width
+	if lo == 0 {
+		lo = 100
+	}
+	hi = lo
+	if h, ok := fontWidthHigh[k]; ok && h > lo {
+		hi = h
+	}
+	return lo, hi
+}
+
+// fontWidthRank orders a face's width range for a desired width (lower
+// is better), as css-fonts-4 §5.2 step 4a does: a range holding it
+// first; then, for a desired width at or below 100%, narrower faces
+// (closest first) before wider ones, and the reverse above 100%.
+func fontWidthRank(want, lo, hi float32) int {
+	switch {
+	case want >= lo && want <= hi:
+		return 0
+	case want <= 100:
+		if hi < want {
+			return int((want - hi) * 10)
+		}
+		return 100000 + int((lo-want)*10)
+	default:
+		if lo > want {
+			return int((lo - want) * 10)
+		}
+		return 100000 + int((want-hi)*10)
+	}
+}
+
+// desiredWidth is spec's font-stretch (its wdth variation), 100 when
+// unset.
+func desiredWidth(spec gfx.Font) float32 {
+	if w, ok := spec.Variations["wdth"]; ok && w > 0 {
+		return w
+	}
+	return 100
 }
 
 // markFontOnceDone is called by font.go's installFont after it
@@ -397,10 +448,14 @@ func SelectPrimaryFontUnlocked(spec gfx.Font) *opentype.Font {
 	if family == "" {
 		return defaultFace()
 	}
+	dw := desiredWidth(spec)
 	want := fontVariantKey{
 		family: strings.ToLower(family),
 		weight: spec.EffectiveWeight(),
 		italic: spec.Italic,
+	}
+	if dw != 100 {
+		want.width = dw
 	}
 	if f, ok := FontVariants[want]; ok && f != nil {
 		return f
@@ -426,6 +481,8 @@ func SelectPrimaryFontUnlocked(spec gfx.Font) *opentype.Font {
 		if k.italic != want.italic {
 			score += 1 << 20
 		}
+		lo, hi := faceWidthRange(k)
+		score += fontWidthRank(dw, lo, hi) << 22
 		if score < bestScore {
 			bestScore = score
 			best = f

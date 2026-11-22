@@ -1058,7 +1058,8 @@ func fontFrom(cs *ComputedStyle) qui.Font {
 		WordSpacing:   cs.WordSpacing,
 		Features:      cs.FontFeatures(),
 		Variations:    cs.FontVariationMap(),
-		SmallCaps:     cs.SmallCaps,
+		SmallCaps:     cs.SmallCaps && cs.NoSynthesis&qui.SynthesisSmallCaps == 0,
+		NoSynthesis:   cs.NoSynthesis,
 	}
 }
 

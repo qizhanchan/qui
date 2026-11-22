@@ -21,8 +21,15 @@ var fallbackFaceMemo sync.Map // *gtfont.Face -> bool
 // run styled spec, should be emboldened: spec asks for semibold or more
 // and face is one of the fallback chain's faces.
 func RunNeedsSyntheticBold(face *gtfont.Face, spec gfx.Font) bool {
-	if face == nil || spec.Bold || effectiveWeight(spec) < gfx.FontWeightSemiBold {
+	if face == nil || spec.Bold || effectiveWeight(spec) < gfx.FontWeightSemiBold || spec.NoSynthesis&gfx.SynthesisWeight != 0 {
 		return false
+	}
+	// A face lighter than semi-bold that cannot reach the weight on its
+	// own (no wght axis) is emboldened, as Blink does.
+	if face.Font != nil && !face.Font.HasAxis("wght") && face.Font.WeightClass() < 600 {
+		if _, varied := spec.Variations["wght"]; !varied {
+			return true
+		}
 	}
 	if v, ok := fallbackFaceMemo.Load(face); ok {
 		return v.(bool)
@@ -57,4 +64,17 @@ func isFallbackSource(src *opentype.Font) bool {
 		}
 	}
 	return false
+}
+
+// SyntheticItalic reports whether a run's glyphs are slanted by the
+// renderer: italic requested, the face not italic itself (nor variable
+// along slnt / ital), and font-synthesis-style not none.
+func SyntheticItalic(face *gtfont.Face, spec gfx.Font) bool {
+	if !spec.Italic || spec.NoSynthesis&gfx.SynthesisStyle != 0 {
+		return false
+	}
+	if face != nil && face.Font != nil && (face.Font.IsItalic() || face.Font.HasAxis("slnt") || face.Font.HasAxis("ital")) {
+		return false
+	}
+	return true
 }

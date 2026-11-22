@@ -67,3 +67,35 @@ func newOs2(os tables.Os2) (os2, error) {
 
 	return out, nil
 }
+
+// IsItalic reports whether the face is an italic or oblique design
+// (OS/2 fsSelection ITALIC or OBLIQUE, else head.macStyle italic): a
+// renderer then does not slant it again.
+func (f *Font) IsItalic() bool {
+	if f.os2.os2Desc != nil {
+		return f.os2.fsSelection&1 != 0 || f.os2.fsSelection&(1<<9) != 0
+	}
+	return f.head.MacStyle&2 != 0
+}
+
+// WeightClass is the face's OS/2 usWeightClass (400 when absent).
+func (f *Font) WeightClass() int {
+	if f.os2.os2Desc != nil && f.os2.usWeightClass != 0 {
+		return int(f.os2.usWeightClass)
+	}
+	if f.head.MacStyle&1 != 0 {
+		return 700
+	}
+	return 400
+}
+
+// HasAxis reports whether the face is variable along the axis tag (as
+// "wght", "wdth", "slnt", "ital").
+func (f *Font) HasAxis(tag string) bool {
+	for _, a := range f.fvar {
+		if a.Tag.String() == tag {
+			return true
+		}
+	}
+	return false
+}

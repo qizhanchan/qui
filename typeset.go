@@ -369,6 +369,13 @@ func LoadFontVariantsFromBytes(family string, weights []FontWeight, italic bool,
 	return typeset.LoadFontVariantsFromBytes(family, weights, italic, data)
 }
 
+// LoadFontVariantsWidthFromBytes registers one font under several weights
+// of a family at a font-stretch width range in percent (an @font-face
+// with a font-stretch descriptor); matching prefers the closest width.
+func LoadFontVariantsWidthFromBytes(family string, weights []FontWeight, italic bool, lo, hi float32, data []byte) error {
+	return typeset.LoadFontVariantsWidthFromBytes(family, weights, italic, lo, hi, data)
+}
+
 // LoadFontVariantFromFile registers a family variant straight from a font
 // file on disk (TTF/OTF/TTC — the first font of a collection is used).
 // Use it to expose system-installed families to Font{Family: ...} without

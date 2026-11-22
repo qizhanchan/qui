@@ -408,7 +408,7 @@ func (c imageCanvas) drawShapedLineMasks(bl glyphMaskBlender, mode int32, line *
 				ix, fx, kx := splitSubpixel(dev.X, exactX)
 				iy, _, ky := splitSubpixel(dev.Y, true)
 				key := glyphMaskKey{face: run.Face, Gid: glyph.GlyphID, size: run.Size, scale: scaleBits,
-					italic: fontSpec.Italic, Fx: kx, fy: ky}
+					italic: typeset.SyntheticItalic(run.Face, fontSpec), Fx: kx, fy: ky}
 				g := glyphCache.Get(key)
 				if g == nil {
 					// Rasterise outside the cache lock; masks are immutable.
