@@ -193,6 +193,7 @@ var shorthandLonghands = func() map[string][]string {
 		"place-self":          {"align-self", "justify-self"},
 		"text-decoration":     {"text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness"},
 		"text-emphasis":       {"text-emphasis-style", "text-emphasis-color"},
+		"animation-range":     {"animation-range-start", "animation-range-end"},
 		"list-style":          {"list-style-type", "list-style-position", "list-style-image"},
 		"border-radius": {"border-top-left-radius", "border-top-right-radius",
 			"border-bottom-right-radius", "border-bottom-left-radius"},

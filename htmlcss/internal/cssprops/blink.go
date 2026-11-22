@@ -119,6 +119,9 @@ const (
 // properties Blink parses with its own code (no keyword fast path), and
 // spec properties whose Chrome grammar differs from the draft.
 var blinkGrammars = map[string]string{
+	// Chrome has no discard-* white-space collapsing.
+	"white-space-collapse": `collapse | preserve | preserve-breaks | break-spaces`,
+	"white-space":          `normal | pre | pre-wrap | pre-line | [ <'white-space-collapse'> || <'text-wrap-mode'> ]`,
 	// The prefixed alias keeps the legacy unitless perspective() length
 	// (Blink's kUseLegacyPerspective for -webkit-transform).
 	"-webkit-transform": `none | [ <transform-function> | perspective( <number [0,∞]> ) ]+`,

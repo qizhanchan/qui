@@ -73,6 +73,15 @@ var whiteSpaceKeywords = map[string][2]string{
 
 // initialFor is a longhand's initial value as a declaration block reports
 // it when a shorthand leaves the longhand unset.
+// layerInitial is one layer's initial value of a layered longhand; an
+// omitted animation duration is auto (css-animations-2).
+func layerInitial(lh string) string {
+	if lh == "animation-duration" {
+		return "auto"
+	}
+	return strings.TrimSpace(splitTopLevel(initialFor(lh), ',')[0])
+}
+
 func initialFor(lh string) string {
 	if v, ok := cssprops.InitialValue(lh); ok {
 		return v
@@ -150,6 +159,13 @@ func ExpandShorthand(prop, value string) (names []string, vals map[string]string
 		return lhs, vals, true
 	}
 	switch {
+	case prop == "animation-range":
+		st, en, ok := expandAnimationRange(v)
+		if !ok {
+			return nil, nil, false
+		}
+		vals["animation-range-start"], vals["animation-range-end"] = st, en
+		return lhs, vals, true
 	case prop == "border-image":
 		got, ok := expandBorderImage(v)
 		if !ok {
@@ -270,16 +286,20 @@ func ExpandShorthand(prop, value string) (names []string, vals map[string]string
 			if !ok {
 				return nil, nil, false
 			}
-			for _, lh := range lhs {
+			for _, lh := range try {
 				s, ok := got[lh]
 				if !ok {
-					s = splitTopLevel(initialFor(lh), ',')[0]
+					s = layerInitial(lh)
 				}
 				per[lh] = append(per[lh], strings.TrimSpace(s))
 			}
 		}
 		for _, lh := range lhs {
-			vals[lh] = strings.Join(per[lh], ", ")
+			if p, ok := per[lh]; ok {
+				vals[lh] = strings.Join(p, ", ")
+			} else {
+				vals[lh] = initialFor(lh) // reset-only: one value, not per layer
+			}
 		}
 		return lhs, vals, true
 	}
@@ -335,6 +355,9 @@ func SerializeShorthand(prop string, vals map[string]string) (string, bool) {
 		if cssWideKeyword(vals[lh]) != "" || vals[lh] == "" {
 			return "", false
 		}
+	}
+	if prop == "animation-range" {
+		return serializeAnimationRange(vals["animation-range-start"], vals["animation-range-end"])
 	}
 	isInitial := func(lh string) bool {
 		return strings.EqualFold(SerializeSpecified(lh, vals[lh]), SerializeSpecified(lh, initialFor(lh)))
@@ -464,7 +487,7 @@ func SerializeShorthand(prop string, vals map[string]string) (string, bool) {
 			var parts []string
 			for _, lh := range try {
 				v := strings.TrimSpace(split[lh][i])
-				init := strings.TrimSpace(splitTopLevel(initialFor(lh), ',')[0])
+				init := layerInitial(lh)
 				if !strings.EqualFold(SerializeSpecified(lh, v), SerializeSpecified(lh, init)) {
 					parts = append(parts, SerializeSpecified(lh, v))
 				}

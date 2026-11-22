@@ -199,6 +199,15 @@ var extraChecks = map[string]func(vals []ComponentValue) bool{
 	// duration", and a negative duration is invalid.
 	"transition": firstTimeNonNegative,
 	"animation":  firstTimeNonNegative,
+	// Chrome rejects an empty <string> as a keyframes name.
+	"animation-name": func(vals []ComponentValue) bool {
+		for _, v := range vals {
+			if v.Kind() == KindString && strings.Trim(v.Text(), `"'`) == "" {
+				return false
+			}
+		}
+		return true
+	},
 	// css-fonts-4 §6.12: the <string> is an OpenType language system tag;
 	// Chrome takes one to four printable ASCII characters (shorter tags
 	// are padded with spaces).

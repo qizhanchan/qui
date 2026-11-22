@@ -2,11 +2,13 @@ package htmlcss
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/qizhanchan/qui/htmlcss/internal/cssmath"
 	"github.com/qizhanchan/qui/htmlcss/internal/csssyntax"
+	"github.com/qizhanchan/qui/htmlcss/internal/selector"
 )
 
 // Per-property canonical forms (Chrome's CSS value serializers) applied
@@ -60,6 +62,94 @@ func canonicalForProp(prop, v string, specified bool) string {
 		}
 	case "transform", "-webkit-transform":
 		return canonicalTransform(v)
+	case "transition-timing-function", "animation-timing-function":
+		return canonicalEasingList(v, specified)
+	case "letter-spacing", "word-spacing":
+		if strings.TrimSpace(v) == "0" {
+			v = "0px"
+		}
+		if prop == "letter-spacing" && !specified && v == "0px" {
+			return "normal" // Chrome reports a zero letter-spacing as normal
+		}
+		return v
+	case "text-indent":
+		// <length-percentage> first, then hanging, then each-line.
+		var lp, kws []string
+		for _, t := range topLevelFields(v) {
+			switch strings.ToLower(t) {
+			case "hanging", "each-line":
+				kws = append(kws, strings.ToLower(t))
+			default:
+				lp = append(lp, t)
+			}
+		}
+		slices.SortFunc(kws, func(a, b string) int { return strings.Compare(b, a) }) // hanging before each-line
+		return strings.Join(append(lp, kws...), " ")
+	case "hyphenate-limit-chars":
+		// Trailing autos are implied; counts are integers.
+		f := topLevelFields(v)
+		for i, t := range f {
+			if specified {
+				continue
+			}
+			if strings.HasSuffix(t, ")") {
+				if mv, ok := cssmath.EvalString(t, cssmath.Env{Em: -1, PctBase: -1}); ok && mv.IsNumber() {
+					f[i] = fmtNum(math.Round(mv.A))
+				}
+			} else if n, err := strconv.ParseFloat(t, 64); err == nil {
+				f[i] = fmtNum(math.Round(n))
+			}
+		}
+		if !specified {
+			for len(f) > 1 && strings.EqualFold(f[len(f)-1], "auto") {
+				f = f[:len(f)-1]
+			}
+		}
+		return strings.Join(f, " ")
+	case "animation-name":
+		// A string name serializes as an identifier, none in lowercase.
+		f := splitTopLevel(v, ',')
+		for i, t := range f {
+			t = strings.TrimSpace(t)
+			if vs := nonWS(csssyntax.ParseComponentValues(t)); len(vs) == 1 {
+				switch {
+				case vs[0].Type == csssyntax.String && vs[0].Value != "" && !reservedKeyframesName(vs[0].Value):
+					t = selector.SerializeIdent(vs[0].Value)
+				case vs[0].IsIdent("none"):
+					t = "none"
+				}
+			}
+			f[i] = t
+		}
+		return strings.Join(f, ", ")
+	case "transition-property":
+		f := splitTopLevel(v, ',')
+		for i, t := range f {
+			t = strings.TrimSpace(t)
+			if l := strings.ToLower(t); l == "all" || l == "none" {
+				t = l
+			}
+			f[i] = t
+		}
+		return strings.Join(f, ", ")
+	case "animation-range-start", "animation-range-end":
+		return canonicalRangeLonghand(v, prop == "animation-range-end")
+	case "animation-duration", "animation-delay", "transition-duration", "transition-delay":
+		if !specified {
+			// Computed times are seconds.
+			f := splitTopLevel(v, ',')
+			for i, t := range f {
+				t = strings.TrimSpace(t)
+				switch {
+				case strings.HasSuffix(strings.ToLower(t), "ms") && !strings.Contains(t, "("):
+					if n, err := strconv.ParseFloat(t[:len(t)-2], 64); err == nil {
+						t = fmtNum(n/1000) + "s"
+					}
+				}
+				f[i] = t
+			}
+			return strings.Join(f, ", ")
+		}
 	case "object-position":
 		if specified {
 			return specifiedPosition(v)
@@ -481,4 +571,69 @@ func lowerCurrentColor(v string) string {
 		i++
 	}
 	return b.String()
+}
+
+// canonicalEasingList writes steps() as Chrome does: the default end
+// position (end, jump-end) left out; computed, the step keywords become
+// steps() and a math step count is evaluated and clamped (at least 2 for
+// jump-none, 1 otherwise).
+func canonicalEasingList(v string, specified bool) string {
+	var out []string
+	for _, item := range splitTopLevel(v, ',') {
+		t := strings.TrimSpace(item)
+		low := strings.ToLower(t)
+		if !specified {
+			switch low {
+			case "step-start":
+				t, low = "steps(1, start)", "steps(1, start)"
+			case "step-end":
+				t, low = "steps(1)", "steps(1)"
+			}
+		}
+		if strings.HasPrefix(low, "steps(") && strings.HasSuffix(t, ")") {
+			args := splitTopLevel(t[len("steps("):len(t)-1], ',')
+			n := strings.TrimSpace(args[0])
+			pos := ""
+			if len(args) > 1 {
+				pos = strings.ToLower(strings.TrimSpace(args[1]))
+			}
+			if pos == "end" || pos == "jump-end" {
+				pos = ""
+			}
+			if !specified {
+				k, ok := 0.0, false
+				if strings.HasSuffix(n, ")") {
+					if mv, mok := cssmath.EvalString(n, cssmath.Env{Em: -1, PctBase: -1}); mok && mv.IsNumber() {
+						k, ok = math.Round(mv.A), true
+					}
+				} else if f, err := strconv.ParseFloat(n, 64); err == nil {
+					k, ok = f, true
+				}
+				if ok {
+					lo := 1.0
+					if pos == "jump-none" {
+						lo = 2
+					}
+					n = fmtNum(max(k, lo))
+				}
+			}
+			t = "steps(" + n
+			if pos != "" {
+				t += ", " + pos
+			}
+			t += ")"
+		}
+		out = append(out, t)
+	}
+	return strings.Join(out, ", ")
+}
+
+// reservedKeyframesName reports a name a <custom-ident> cannot spell,
+// which a string keeps quoted.
+func reservedKeyframesName(s string) bool {
+	switch strings.ToLower(s) {
+	case "none", "default", "initial", "inherit", "unset", "revert", "revert-layer":
+		return true
+	}
+	return false
 }

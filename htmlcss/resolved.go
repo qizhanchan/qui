@@ -2,6 +2,7 @@ package htmlcss
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,6 +53,25 @@ func (e *El) ComputedValue(cs *ComputedStyle, prop string) string {
 			return strings.Join(out, ", ")
 		}
 	}
+	switch prop {
+	case "animation":
+		if s, ok := e.computedAnimation(cs); ok {
+			return s
+		}
+	case "transition":
+		if s, ok := e.computedTransition(cs); ok {
+			return s
+		}
+	case "white-space", "text-wrap":
+		// From the computed longhands, in the shorthand's own form.
+		vals := map[string]string{}
+		for _, lh := range cssprops.Longhands(prop) {
+			vals[lh] = e.ComputedValue(cs, lh)
+		}
+		if s, ok := SerializeShorthand(prop, vals); ok {
+			return s
+		}
+	}
 	if lhs := shorthandLonghands[prop]; len(lhs) > 0 {
 		return e.computedShorthand(cs, prop, lhs)
 	}
@@ -83,7 +103,14 @@ func (e *El) ComputedValue(cs *ComputedStyle, prop string) string {
 	if strings.Contains(v, "sibling-") {
 		v = e.substituteTreeCounting(v)
 	}
-	return computeValue(prop, v, cs, parent)
+	out := computeValue(prop, v, cs, parent)
+	if prop == "animation-duration" && strings.Contains(out, "auto") && e.ComputedValue(cs, "animation-timeline") == "auto" {
+		// With the document timeline an auto duration resolves to 0s
+		// (css-animations-2 §animation-duration); a scroll or view
+		// timeline keeps it.
+		out = strings.ReplaceAll(out, "auto", "0s")
+	}
+	return out
 }
 
 // substituteTreeCounting replaces sibling-index() and sibling-count()
@@ -116,6 +143,19 @@ func specifiedValue(cs *ComputedStyle, prop string) (string, bool) {
 		if pv, ok := cs.raw[sh]; ok && cssWideKeyword(pv) == "" {
 			if v, ok := longhandFromShorthand(sh, pv, prop); ok {
 				return v, true
+			}
+		}
+	}
+	// The shorthands the cascade keeps whole.
+	for _, sh := range []string{"animation", "transition", "text-wrap", "white-space"} {
+		if !slices.Contains(cssprops.Longhands(sh), prop) {
+			continue
+		}
+		if pv, ok := cs.raw[sh]; ok && cssWideKeyword(pv) == "" {
+			if _, vals, ok := ExpandShorthand(sh, pv); ok {
+				if v, ok := vals[prop]; ok {
+					return v, true
+				}
 			}
 		}
 	}
@@ -208,6 +248,13 @@ func computeValue(prop, v string, cs, parent *ComputedStyle) string {
 	case "word-spacing":
 		if low == "normal" {
 			return "0px" // css-text-4: normal computes to zero
+		}
+		if low == "0" {
+			return "0px"
+		}
+	case "letter-spacing":
+		if low == "0" {
+			return "0px"
 		}
 	}
 	n := &valueNormalizer{em: em, rem: cs.RootFontSize, color: cs.Color, colorish: colorish(prop), nonNeg: nonNegativeProp(prop)}
@@ -657,6 +704,10 @@ func (e *El) computedShorthand(cs *ComputedStyle, prop string, lhs []string) str
 		return fontVariantFromLonghands(vals)
 	}
 	switch prop {
+	case "animation-range":
+		if s, ok := serializeAnimationRange(e.ComputedValue(cs, "animation-range-start"), e.ComputedValue(cs, "animation-range-end")); ok {
+			return s
+		}
 	case "text-decoration":
 		// Chrome's computed form: line, thickness, style, color, each
 		// left out at its initial value (a currentcolor color included).
@@ -957,4 +1008,90 @@ func emphasisStyleWord(t string) bool {
 		return true
 	}
 	return strings.HasPrefix(t, "\"") || strings.HasPrefix(t, "'")
+}
+
+// computedAnimation is the computed animation shorthand as Chrome writes
+// it: per layer duration, timing function, delay, iteration count,
+// direction, fill mode, play state and name, each left out at its
+// initial value (the duration kept when a delay follows), a layer with
+// nothing left written as none.
+func (e *El) computedAnimation(cs *ComputedStyle) (string, bool) {
+	order := []string{"animation-duration", "animation-timing-function", "animation-delay",
+		"animation-iteration-count", "animation-direction", "animation-fill-mode",
+		"animation-play-state", "animation-name"}
+	initial := []string{"0s", "ease", "0s", "1", "normal", "none", "running", "none"}
+	lists := make([][]string, len(order))
+	n := 0
+	for i, lh := range order {
+		lists[i] = splitTopLevel(e.ComputedValue(cs, lh), ',')
+		if lh == "animation-name" {
+			n = len(lists[i])
+		}
+	}
+	for _, lh := range []string{"animation-timeline", "animation-range-start", "animation-range-end"} {
+		v := e.ComputedValue(cs, lh)
+		if v != "" && v != "auto" && v != "normal" {
+			return "", false // not expressible by the shorthand's reset
+		}
+	}
+	layers := make([]string, n)
+	for l := 0; l < n; l++ {
+		var parts []string
+		for i := range order {
+			v := strings.TrimSpace(lists[i][l%len(lists[i])])
+			keep := v != initial[i]
+			if i == 0 {
+				delay := strings.TrimSpace(lists[2][l%len(lists[2])])
+				keep = keep || delay != "0s"
+			}
+			if keep {
+				parts = append(parts, v)
+			}
+		}
+		if len(parts) == 0 {
+			parts = []string{"none"}
+		}
+		layers[l] = strings.Join(parts, " ")
+	}
+	return strings.Join(layers, ", "), true
+}
+
+// computedTransition is the computed transition shorthand as Chrome
+// writes it: per layer property, duration, timing function, delay and
+// behavior, each left out at its initial value (the duration kept when a
+// delay follows), a layer with nothing left written as all.
+func (e *El) computedTransition(cs *ComputedStyle) (string, bool) {
+	order := []string{"transition-property", "transition-duration", "transition-timing-function",
+		"transition-delay", "transition-behavior"}
+	initial := []string{"all", "0s", "ease", "0s", "normal"}
+	lists := make([][]string, len(order))
+	n := 0
+	for i, lh := range order {
+		lists[i] = splitTopLevel(e.ComputedValue(cs, lh), ',')
+		if len(lists[i]) == 0 {
+			return "", false
+		}
+		if lh == "transition-property" {
+			n = len(lists[i])
+		}
+	}
+	layers := make([]string, n)
+	for l := 0; l < n; l++ {
+		var parts []string
+		for i := range order {
+			v := strings.TrimSpace(lists[i][l%len(lists[i])])
+			keep := v != initial[i]
+			if i == 1 {
+				keep = keep || strings.TrimSpace(lists[3][l%len(lists[3])]) != "0s"
+			}
+			if keep {
+				parts = append(parts, v)
+			}
+		}
+		if len(parts) == 0 {
+			parts = []string{"all"}
+		}
+		layers[l] = strings.Join(parts, " ")
+	}
+	return strings.Join(layers, ", "), true
 }
