@@ -32,3 +32,7 @@ func isWidgetEffectivelyHidden(w Widget) bool {
 	}
 	return false
 }
+
+// IsWidgetHidden reports a widget that neither paints nor takes pointer
+// input: collapsed, or hidden by its VisibilityHider.
+func IsWidgetHidden(w Widget) bool { return isWidgetHidden(w) }

@@ -136,6 +136,19 @@ type Box struct {
 	// paint / interaction transform so geometry and damage map through it.
 	ChildMatrix *Matrix
 
+	// PaintChildren, when set, paints the box's in-flow children in place
+	// of the default tree-order loop (layers — positioned descendants —
+	// still paint around it): a document painter that orders a whole
+	// stacking context's descendants by paint phase (CSS 2.1 Appendix E).
+	// clip is the dirty region in the children's space (empty: all);
+	// filter, when non-nil, admits only the children it accepts.
+	PaintChildren func(canvas Canvas, clip Rect, filter func(Widget) bool)
+	// HitChildren, when set, hit-tests the in-flow children in place of
+	// the default reverse tree-order loop: the reverse of PaintChildren's
+	// order, so what paints on top takes the pointer. p is in the
+	// children's space.
+	HitChildren func(p Point) Widget
+
 	// Animated layer state (anim_layer.go).
 	layerSeq     uint64 // window paint it was last drawn as a layer
 	animLayer    bool   // SetAnimatedLayer(true): registered with its window
@@ -396,6 +409,19 @@ func (b *Box) hitContent(p Point) Widget {
 	if b.ChildMatrix != nil {
 		return b.hitMapped(p)
 	}
+	if b.HitChildren != nil {
+		inside := b.Bounds().Contains(p)
+		if (b.ClipChildren && !inside) || isWidgetHiddenOrCollapsed(b.Self()) {
+			return nil
+		}
+		if hit := b.HitChildren(p); hit != nil {
+			return hit
+		}
+		if inside {
+			return b.Self()
+		}
+		return nil
+	}
 	if b.Bounds().Contains(p) || b.ClipChildren {
 		return b.Container.HitTest(p)
 	}
@@ -423,6 +449,15 @@ func (b *Box) hitMapped(p Point) Widget {
 	}
 	if inv, ok := b.ChildMatrix.Invert(); ok {
 		cp := inv.TransformPoint(p)
+		if b.HitChildren != nil {
+			if hit := b.HitChildren(cp); hit != nil {
+				return hit
+			}
+			if inside {
+				return b.Self()
+			}
+			return nil
+		}
 		children := ChildrenInPaintOrder(b.ChildList())
 		for i := len(children) - 1; i >= 0; i-- {
 			if isWidgetHiddenOrCollapsed(children[i]) {
@@ -739,6 +774,11 @@ func (b *Box) drawContent(canvas Canvas, bounds Rect) {
 		}
 	}
 	drawLayers(layers[:split])
+	if b.PaintChildren != nil && !b.layerDrawing {
+		b.PaintChildren(canvas, clip, b.ChildFilter)
+		drawLayers(layers[split:])
+		return
+	}
 	for _, child := range ChildrenInPaintOrder(b.ChildList()) {
 		if boxChildHidden(child) || isPositionedBox(child) {
 			continue // positioned children paint with their stacking context
@@ -1392,3 +1432,34 @@ func uniformSides(st *Style) (float32, Color, bool) {
 	}
 	return w.Top, c(bc.Top), true
 }
+
+// PaintOwnDecorations paints the box's own background, borders and
+// shadows at bounds (nothing when SkipOwnPaint): a document painter's
+// background phase for a box it walks through.
+func (b *Box) PaintOwnDecorations(canvas Canvas, bounds Rect) {
+	if !b.SkipOwnPaint {
+		b.paintDecorations(canvas, bounds)
+	}
+}
+
+// PaintOwnOutline paints the box's outline hook (the outline phase).
+func (b *Box) PaintOwnOutline(canvas Canvas, bounds Rect) { b.drawOutline(canvas, bounds) }
+
+// PaintsAsUnit reports a box whose painting cannot be split into phases
+// by a document painter: effects (opacity, transform, filter, clip-path,
+// mask, blending), a clip, a child space, a stacking context, or an
+// animated layer. Draw paints it whole.
+func (b *Box) PaintsAsUnit() bool {
+	if b.StackingContext || b.ClipChildren || b.ChildMatrix != nil || b.Positioned ||
+		b.Transform != nil || b.VisualTransform != nil || b.Filter != nil || b.ClipPath != nil ||
+		b.Mask != nil || b.BackdropFilter != nil || b.BlendMode != BlendSrcOver || b.animLayer {
+		return true
+	}
+	op := b.Style().Opacity
+	return op > 0 && op < 1
+}
+
+// SkippedInFlow reports a child a parent's in-flow paint loop skips: a
+// hidden or collapsed one, or a positioned box (its stacking root paints
+// it as a layer).
+func SkippedInFlow(w Widget) bool { return boxChildHidden(w) || isPositionedBox(w) }

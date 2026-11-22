@@ -46,6 +46,9 @@ type El struct {
 	// inPrefKW guards PreferredSize against re-entry while it measures the
 	// content for a width sizing keyword.
 	inPrefKW bool
+	// paintHidden carries visibility: hidden from the first paint phase of
+	// a walked-through element to its later ones (paint.go).
+	paintHidden bool
 	// pctPadding is the padding its parent last resolved from percentages.
 	pctPadding qui.Insets
 	// cbWidth is its containing block's width as its parent last laid it
@@ -3926,6 +3929,9 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	}
 
 	e.applyWritingModeBoundary(cs)
+	if e.web() && !oldPaint {
+		e.Box.PaintChildren, e.Box.HitChildren = e.paintPhases, e.hitPhases
+	}
 	e.syncChildren()
 
 	// A focusable element (:focus styling) is an interactive control —
@@ -6350,7 +6356,12 @@ func (e *El) Draw(canvas qui.Canvas) {
 	}
 	// Resolve the ancestor-state variant for the current trigger set once
 	// per frame; it drives visibility, the box overlay and the text swap.
-	v := e.ancestorStateVariant()
+	v := e.preparePaint()
+	if e.web() && !oldPaint {
+		e.Box.PaintChildren, e.Box.HitChildren = e.paintPhases, e.hitPhases
+	} else {
+		e.Box.PaintChildren, e.Box.HitChildren = nil, nil
+	}
 	if e.effectiveHidden(v) {
 		// visibility: hidden hides the box's own paint and text, not its
 		// descendants: one with visibility: visible still shows
@@ -6360,15 +6371,6 @@ func (e *El) Draw(canvas qui.Canvas) {
 		e.Box.Draw(canvas)
 		e.Box.SkipOwnPaint, e.Box.ChildFilter = false, nil
 		return
-	}
-	// Push the trigger-scoped box override onto the Box so paintDecorations
-	// picks it up this frame (and drops it when no trigger is active).
-	if v != nil {
-		e.Box.AncestorHover = v.box
-	}
-	e.Box.SetAncestorHovered(v != nil && v.box != nil)
-	if e.textStateActive {
-		e.applyStateText(v)
 	}
 	if cs := e.lastCS; cs != nil && cs.Gradient != nil && textBackgroundClip(cs) {
 		// Paint the gradient into a layer, then retain only glyph coverage.
