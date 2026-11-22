@@ -662,6 +662,18 @@ func (t *tableLayout) Apply(children []qui.Widget, bounds qui.Rect) {
 		}
 	})
 	t.alignCellBaselines()
+	if cs := t.owner.lastCS; t.owner.web() && cs != nil && cs.Direction == "rtl" {
+		// Columns run from the right in an rtl table (css-tables-3 §3.1:
+		// the table's direction orders them).
+		for _, ch := range children {
+			if ch == t.caption {
+				continue
+			}
+			r := ch.Bounds()
+			r.X = bounds.X + bounds.W - (r.X - bounds.X) - r.W
+			ch.Layout(r)
+		}
+	}
 	if t.partKids != nil {
 		t.placed = make(map[qui.Widget]qui.Rect, len(children)+len(t.partRects))
 		for _, ch := range children {
@@ -1278,4 +1290,17 @@ func (t *tableLayout) distributeExtraHeight(g qui.GridLayout, heights []float32,
 		g.Rows[k].Min = max(g.Rows[k].Min, heights[k]+add)
 	}
 	return g
+}
+
+// HitTest: a table row or row group is never the hit target itself — only
+// its cells are (Blink hit-tests table cells and the table, not the
+// structural boxes between them).
+func (e *El) HitTest(p qui.Point) qui.Widget {
+	hit := e.Box.HitTest(p)
+	if hit != nil && hit == qui.Widget(e) {
+		if _, part := e.LayoutEngine.(tablePartLayout); part {
+			return nil
+		}
+	}
+	return hit
 }
