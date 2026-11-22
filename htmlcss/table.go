@@ -470,6 +470,9 @@ func elBaseline(v *El, depth int, q baseReq) (float32, bool) {
 			ke.lastCS.Position == "fixed" || ke.Style().Float != qui.FloatNone) {
 			continue
 		}
+		if f, ok := v.LayoutEngine.(fieldsetLayout); ok && k == qui.Widget(f.el.renderedLegend()) {
+			continue // a rendered legend is not part of the content
+		}
 		if b, ok := boxBaseline(k, depth+1, q); ok {
 			return b, true
 		}

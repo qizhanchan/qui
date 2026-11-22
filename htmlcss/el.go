@@ -3938,6 +3938,7 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		}
 	}
 
+	e.applyFieldset()
 	e.applyWritingModeBoundary(cs)
 	if e.web() && !oldPaint {
 		e.Box.PaintChildren, e.Box.HitChildren = e.paintPhases, e.hitPhases

@@ -71,6 +71,13 @@ type Box struct {
 	// the background color fills (CSS background-clip: padding-box /
 	// content-box); its corners keep the radius less the inset.
 	BackgroundColorBox func(Rect) Rect
+	// DecorationInset shrinks the box the background, shadows and border
+	// paint in (a fieldset's border centered on its legend sits below
+	// the top of its border box).
+	DecorationInset Insets
+	// BorderGap, when not empty, is a rectangle (relative to the border
+	// box's origin) the border does not paint in: a fieldset's legend.
+	BorderGap Rect
 
 	// Outline paints the box's outline after its content, inside its
 	// effect group (transform, clip-path, opacity, filter, mask) but
@@ -896,6 +903,10 @@ func tanf(r float32) float32 { return float32(math.Tan(float64(r))) }
 // engine expects; kept a method so future additions (box-shadow,
 // per-side borders) live in one place.
 func (b *Box) paintDecorations(canvas Canvas, bounds Rect) {
+	origin := Point{X: bounds.X, Y: bounds.Y}
+	if b.DecorationInset != (Insets{}) {
+		bounds = bounds.Inset(b.DecorationInset)
+	}
 	st := b.Style()
 	bg, border, borderSize, radius := st.Background, st.Border, st.BorderSize, st.Radius
 	// Layer the active state variants base → hover → focus → active, each
@@ -1020,6 +1031,22 @@ func (b *Box) paintDecorations(canvas Canvas, bounds Rect) {
 	if b.BorderImage != nil && b.BorderImage(canvas, bounds) {
 		return
 	}
+	if !b.BorderGap.IsEmpty() {
+		// Paint the border in a layer and erase the gap from it.
+		gap := Rect{X: origin.X + b.BorderGap.X, Y: origin.Y + b.BorderGap.Y, W: b.BorderGap.W, H: b.BorderGap.H}
+		layer := canvas.SaveLayer(bounds, Paint{})
+		b.paintBorder(canvas, bounds, st, border, borderSize, radius, perCorner, borderPath)
+		cut := canvas.SaveLayer(gap, Paint{BlendMode: BlendDstOut})
+		canvas.FillRect(gap, Color{A: 1})
+		canvas.RestoreTo(cut)
+		canvas.RestoreTo(layer)
+		return
+	}
+	b.paintBorder(canvas, bounds, st, border, borderSize, radius, perCorner, borderPath)
+}
+
+// paintBorder strokes the border of the decoration box bounds.
+func (b *Box) paintBorder(canvas Canvas, bounds Rect, st *Style, border Color, borderSize, radius float32, perCorner bool, borderPath *Path) {
 	switch {
 	case hasPerSideBorders(st):
 		rx, ry := b.outerRadii(bounds, st, radius)
