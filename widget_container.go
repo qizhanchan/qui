@@ -479,7 +479,7 @@ func (c *Container) Measure(available Size) Size {
 	// Out-of-flow (position:absolute/fixed) children don't contribute to the
 	// container's intrinsic size — measure only in-flow children.
 	children := c.inFlowChildren()
-	if len(children) == 0 {
+	if em, ok := c.LayoutEngine.(EmptyMeasurer); len(children) == 0 && !(ok && em.MeasuresEmpty()) {
 		return Size{
 			W: padding.Horizontal(),
 			H: padding.Vertical(),
@@ -584,6 +584,13 @@ func (c *Container) layoutAbsoluteDescendants(cb Rect) {
 // margin-box start corner; content is the container's content box.
 type StaticPositioner interface {
 	StaticPosition(child Widget, content Rect) (Point, bool)
+}
+
+// EmptyMeasurer is implemented by a layout engine whose content has a
+// size without any children (a CSS grid's explicit tracks): Measure is
+// asked even when the container has no in-flow children.
+type EmptyMeasurer interface {
+	MeasuresEmpty() bool
 }
 
 // AbsoluteSpaceMapper is implemented by a layout engine that lays its

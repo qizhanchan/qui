@@ -455,6 +455,11 @@ func (w wmLayout) MaxContentWidth(children []qui.Widget) float32 {
 	return 0
 }
 
+func (w wmLayout) MeasuresEmpty() bool {
+	em, ok := w.inner.(qui.EmptyMeasurer)
+	return ok && em.MeasuresEmpty()
+}
+
 func (w wmLayout) StaticPosition(child qui.Widget, content qui.Rect) (qui.Point, bool) {
 	t := w.innerRect(content)
 	if sp, ok := w.inner.(qui.StaticPositioner); ok {

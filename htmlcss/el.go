@@ -623,11 +623,22 @@ func (e *El) keywordWidth(kw string) float32 {
 // (borderW is its border-box width): CSS percentages of both refer to the
 // containing block's inline size (css-box-4 §3.1, §4.1), which only layout
 // knows.
-func (e *El) resolveChildPctMargins(borderW float32) {
-	if !e.web() || borderW <= 0 {
+func (e *El) resolveChildPctMargins(border qui.Size) {
+	if !e.web() || border.W <= 0 {
 		return
 	}
-	cbW := max(borderW-e.Style().ContentInsets().Horizontal(), 0)
+	ins := e.Style().ContentInsets()
+	cbW := max(border.W-ins.Horizontal(), 0)
+	if e.orthogonalRoot() {
+		// The children's inline axis is this box's vertical one.
+		cbW = max(border.H-ins.Vertical(), 0)
+		if border.H <= 0 {
+			cbW = defaultViewport()[1]
+			if e.engine != nil {
+				cbW = e.engine.viewport()[1]
+			}
+		}
+	}
 	var visit func(kids []qui.Widget)
 	visit = func(kids []qui.Widget) {
 		for _, k := range kids {
@@ -640,40 +651,7 @@ func (e *El) resolveChildPctMargins(borderW float32) {
 				}
 				continue
 			}
-			ke.cbWidth = cbW
-			cs := ke.lastCS
-			if cs == nil || !cs.MarginPct && !cs.PaddingPct || cs.Position == "absolute" || cs.Position == "fixed" {
-				continue
-			}
-			if cs.PaddingPct {
-				// Only where the box's own style carries its padding.
-				if st := ke.Style(); st.Padding == cs.Padding || st.Padding == ke.pctPadding {
-					p := cs.boxRelativeIn("padding", cbW)
-					ke.pctPadding = p
-					if st.Padding != p {
-						st.Padding = p
-					}
-				}
-			}
-			if !cs.MarginPct {
-				continue
-			}
-			m := cs.boxRelativeIn("margin", cbW)
-			if cs.MarginLeftAuto {
-				m.Left = 0
-			}
-			if cs.MarginRightAuto {
-				m.Right = 0
-			}
-			if cs.MarginTopAuto {
-				m.Top = 0
-			}
-			if cs.MarginBottomAuto {
-				m.Bottom = 0
-			}
-			if st := ke.Style(); st.Margin != m {
-				st.Margin = m
-			}
+			ke.resolvePctBoxes(cbW)
 		}
 	}
 	kids := e.ChildList()
@@ -681,6 +659,45 @@ func (e *El) resolveChildPctMargins(borderW float32) {
 		kids = e.scrollInner.ChildList()
 	}
 	visit(kids)
+}
+
+// resolvePctBoxes resolves e's percentage margins and paddings against
+// its containing block's inline size cbW.
+func (e *El) resolvePctBoxes(cbW float32) {
+	e.cbWidth = cbW
+	cs := e.lastCS
+	if cs == nil || !cs.MarginPct && !cs.PaddingPct || cs.Position == "absolute" || cs.Position == "fixed" {
+		return
+	}
+	if cs.PaddingPct {
+		// Only where the box's own style carries its padding.
+		if st := e.Style(); st.Padding == cs.Padding || st.Padding == e.pctPadding {
+			p := cs.boxRelativeIn("padding", cbW)
+			e.pctPadding = p
+			if st.Padding != p {
+				st.Padding = p
+			}
+		}
+	}
+	if !cs.MarginPct {
+		return
+	}
+	m := cs.boxRelativeIn("margin", cbW)
+	if cs.MarginLeftAuto {
+		m.Left = 0
+	}
+	if cs.MarginRightAuto {
+		m.Right = 0
+	}
+	if cs.MarginTopAuto {
+		m.Top = 0
+	}
+	if cs.MarginBottomAuto {
+		m.Bottom = 0
+	}
+	if st := e.Style(); st.Margin != m {
+		st.Margin = m
+	}
 }
 
 // hasGeneratedContent reports an inline-level ::before / ::after box on e
@@ -5612,7 +5629,7 @@ func (e *El) Measure(available qui.Size) qui.Size {
 		return qui.Size{}
 	}
 	e.updateContainerWidth(available.W)
-	e.resolveChildPctMargins(available.W)
+	e.resolveChildPctMargins(available)
 	if h, ok := e.rootPercentHeight(); ok {
 		// The root's percentage height refers to the initial containing
 		// block — the viewport — whatever its host offers.
@@ -6448,7 +6465,7 @@ func (e *El) Layout(rect qui.Rect) {
 		}
 	}
 	e.updateContainerWidth(rect.W, true)
-	e.resolveChildPctMargins(rect.W)
+	e.resolveChildPctMargins(qui.Size{W: rect.W, H: rect.H})
 	if h, ok := e.zeroHeight(); ok {
 		rect.H = h
 	}

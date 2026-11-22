@@ -640,7 +640,15 @@ func (g *wptGeom) checkElement(e *El) (fail string, checked bool) {
 	cs := e.lastCS
 	var pad, mar qui.Insets
 	if cs != nil {
+		// getComputedStyle resolves percentages to the used px.
 		pad, mar = cs.Padding, cs.Margin
+		if cs.PaddingPct {
+			pad = e.pctPadding
+		}
+		if cs.MarginPct {
+			mar = e.Style().Margin
+		}
+		pad, mar = cs.physicalInsets(pad), cs.physicalInsets(mar)
 	}
 	mar = g.usedMargins(e, mar)
 	ox, oy := g.offset(e)

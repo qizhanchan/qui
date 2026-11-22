@@ -963,9 +963,39 @@ func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, con
 	gr.rows, gr.rowCollapse = withImplicit(rows[:rowTemplate], autoRows, shiftR, nRows, rFrom, rTo, rowList.autoFit, items, false)
 
 	// Size the tracks: columns, then rows at the columns' widths (§12.1).
+	// A grid item's percentage margins and paddings refer to its grid
+	// area's inline size (css-grid-2 §6.2): unknown while the columns are
+	// sized (they contribute nothing then), the columns' once they are.
+	pctItems := g.pctBoxItems(items, 0)
 	gr.colSize = g.sizeTracks(gr, true, w, wDef, constraint)
+	for _, it := range pctItems {
+		end := min(it.col+it.colSpan, len(gr.colSize))
+		var aw float32
+		for c := it.col; c < end; c++ {
+			aw += gr.colSize[c]
+			if c > it.col {
+				aw += gr.colGap
+			}
+		}
+		it.w.(*El).resolvePctBoxes(aw)
+		it.haveC[1] = false
+	}
 	gr.rowSize = g.sizeTracks(gr, false, h, hDef, 0)
 	return gr
+}
+
+// pctBoxItems resolves the percentage margins and paddings of the items
+// that have some against cbW and returns those items.
+func (g cssGrid) pctBoxItems(items []*gItem, cbW float32) []*gItem {
+	var out []*gItem
+	for _, it := range items {
+		if e, ok := it.w.(*El); ok && it.cs != nil && (it.cs.MarginPct || it.cs.PaddingPct) {
+			e.resolvePctBoxes(cbW)
+			it.haveC = [2]bool{}
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 func cloneNames(n [][]string) [][]string {
@@ -1728,6 +1758,11 @@ func (g cssGrid) Apply(children []qui.Widget, bounds qui.Rect) {
 		aw := colPos[it.col+it.colSpan] - ax - gapAfter(it.col+it.colSpan, len(gr.colSize), cgap, gr.colCollapse)
 		ah := rowPos[it.row+it.rowSpan] - ay - gapAfter(it.row+it.rowSpan, len(gr.rowSize), rgap, gr.rowCollapse)
 		area := qui.Rect{X: ax, Y: ay, W: max(aw, 0), H: max(ah, 0)}
+		if e, ok := it.w.(*El); ok {
+			// A grid item's percentage margins and paddings refer to its
+			// grid area (css-grid-2 §6.2).
+			e.resolvePctBoxes(area.W)
+		}
 		r := g.itemRect(it, area, rtl)
 		if rtl {
 			// Columns run right to left (css-grid-2 §5.1: the inline axis
@@ -2002,6 +2037,9 @@ func alignOffset(v string, free float32, autoStart, autoEnd bool) float32 {
 
 // Measure reports the grid's content size for avail (§12.1 with the
 // container's available inline size; rows sized from content).
+// MeasuresEmpty: explicit tracks size an empty grid (qui.EmptyMeasurer).
+func (g cssGrid) MeasuresEmpty() bool { return true }
+
 func (g cssGrid) Measure(children []qui.Widget, avail qui.Size) qui.Size {
 	w := avail.W
 	wDef := w > 0
