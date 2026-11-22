@@ -415,7 +415,9 @@ func (w wmLayout) Measure(children []qui.Widget, avail qui.Size) qui.Size {
 		}
 		inline = min(maxC, max(minC, in.W))
 	}
-	out := m.Measure(children, qui.Size{W: inline, H: in.H})
+	// The block size is the content's: the parent's inline space does not
+	// bound it (a block container stretches only in its own inline axis).
+	out := m.Measure(children, qui.Size{W: inline})
 	out.W = inline
 	return w.innerSize(out)
 }
