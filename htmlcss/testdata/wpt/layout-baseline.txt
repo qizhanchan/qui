@@ -8,7 +8,7 @@
 # css/css-sizing                   files   97  pass   21  fail   52  needs-js   24  (pass 21/73 runnable)
 # css/CSS2/normal-flow             files   12  pass    4  fail    0  needs-js    8  (pass 4/4 runnable)
 # css/CSS2/margin-padding-clear    files    0  pass    0  fail    0  needs-js    0  (pass 0/0 runnable)
-# css/css-tables                   files   45  pass   11  fail   30  needs-js    4  (pass 11/41 runnable)
+# css/css-tables                   files   45  pass   13  fail   28  needs-js    4  (pass 13/41 runnable)
 # css/CSS2/floats                  files    4  pass    4  fail    0  needs-js    0  (pass 4/4 runnable)
 # css/CSS2/positioning             files    1  pass    1  fail    0  needs-js    0  (pass 1/1 runnable)
 # css/CSS2/linebox                 files    1  pass    0  fail    1  needs-js    0  (pass 0/1 runnable)
@@ -18,8 +18,8 @@
 # css/css-text                     files    7  pass    1  fail    5  needs-js    1  (pass 1/6 runnable)
 # css/css-logical                  files    4  pass    0  fail    4  needs-js    0  (pass 0/4 runnable)
 # css/css-align/blocks             files   34  pass   15  fail   13  needs-js    6  (pass 15/28 runnable)
-# merged/03 §5 set                 files  255  pass   66  fail  145  needs-js   44  (pass 66/211 runnable)
-# total                            files 1127  pass  579  fail  321  needs-js  227  (pass 579/900 runnable)
+# merged/03 §5 set                 files  255  pass   68  fail  143  needs-js   44  (pass 68/211 runnable)
+# total                            files 1127  pass  581  fail  319  needs-js  227  (pass 581/900 runnable)
 #
 css/CSS2/floats/zero-space-between-floats-001.html	pass
 css/CSS2/floats/zero-space-between-floats-002.html	pass
@@ -1111,7 +1111,7 @@ css/css-tables/colspan-003.html	pass
 css/css-tables/column-track-merging.html	fail	table#td_auto width: got 310 want 180
 css/css-tables/dynamic-rowspan-change.html	needs-js	script logic: ; document.querySelector("#rowspan_target").setAttribute("ro…
 css/css-tables/fixed-layout-calc-width-001.html	fail	td width: got 120 want 100
-css/css-tables/fixed-layout-excess-width-distribution-001.html	fail	td width: got 20 want 180
+css/css-tables/fixed-layout-excess-width-distribution-001.html	pass
 css/css-tables/fractional-percent-width.html	pass
 css/css-tables/height-distribution/extra-height-given-to-all-row-groups-003.html	pass
 css/css-tables/height-distribution/extra-height-given-to-all-row-groups-004.html	pass
@@ -1125,7 +1125,7 @@ css/css-tables/tentative/baseline-td.html	fail	div.m offsetTop: got -280 want 0
 css/css-tables/tentative/caption.html	fail	caption width: got 33 want 50
 css/css-tables/tentative/col-collapse-table-size.html	pass
 css/css-tables/tentative/colgroup-col.html	fail	td width: got 18 want 100
-css/css-tables/tentative/colspan-redistribution.html	fail	td width: got 123 want 92
+css/css-tables/tentative/colspan-redistribution.html	fail	td width: got 50 want 46
 css/css-tables/tentative/column-widths.html	fail	table width: got 114 want 224
 css/css-tables/tentative/element-sizing.html	fail	div offsetLeft: got 0 want 30
 css/css-tables/tentative/rowspan-height-redistribution.html	fail	tr height: got 41 want 50
@@ -1134,13 +1134,13 @@ css/css-tables/tentative/table-limited-quirks.html	needs-js	script logic: let pn
 css/css-tables/tentative/table-minmax.html	fail	table width: got 644 want 160
 css/css-tables/tentative/table-quirks.html	needs-js	script logic: let pngSrc="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAM…
 css/css-tables/tentative/table-rows-with-zero-columns.html	fail	tr width: got 0 want 60
-css/css-tables/tentative/table-width-redistribution-fixed-padding.html	fail	td width: got 112 want 138
-css/css-tables/tentative/table-width-redistribution-fixed.html	fail	table width: got 784 want 324
+css/css-tables/tentative/table-width-redistribution-fixed-padding.html	fail	td width: got 68 want 63
+css/css-tables/tentative/table-width-redistribution-fixed.html	pass
 css/css-tables/tentative/table-width-redistribution.html	fail	table width: got 407 want 307
 css/css-tables/tentative/tbody-height-redistribution.html	fail	table#one width: got 10 want 0
-css/css-tables/tentative/td-box-sizing-001.html	fail	table width: got 784 want 310
+css/css-tables/tentative/td-box-sizing-001.html	fail	td width: got 300 want 340
 css/css-tables/tentative/td-box-sizing-002.html	fail	table.t width: got 180 want 130
-css/css-tables/tentative/td-box-sizing-003.html	fail	td width: got 30 want 100
+css/css-tables/tentative/td-box-sizing-003.html	fail	td width: got 39 want 100
 css/css-text/line-breaking/line-breaking-atomic-nowrap-002.html	pass
 css/css-text/overflow-wrap/overflow-wrap-anywhere-nowrap-span-001.html	fail	span offsetTop: got -8 want 0
 css/css-text/overflow-wrap/overflow-wrap-anywhere-span-002.html	fail	div#container height: got 10 want 20

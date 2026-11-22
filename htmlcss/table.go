@@ -104,7 +104,10 @@ func (e *El) buildTable(cs *ComputedStyle) {
 		rowOffset: dataOffset,
 		cols:      make([]colWidth, nCols),
 		fill:      cs.HasWidth || cs.WidthPct > 0,
-		fixed:     strings.EqualFold(strings.TrimSpace(cs.raw["table-layout"]), "fixed"),
+		// table-layout: fixed applies only to a table with a width
+		// (css-tables-3 §3.9.3.1: an auto width uses the auto algorithm).
+		fixed: strings.EqualFold(strings.TrimSpace(cs.raw["table-layout"]), "fixed") &&
+			(!e.web() || cs.HasWidth || cs.WidthPct > 0 || cs.WidthKeyword != ""),
 	}
 	copy(tl.cols, gatherColWidths(e, cs))
 
@@ -575,6 +578,9 @@ type tableCellPos struct {
 // max-content widths, plus the gaps.
 func (t *tableLayout) MaxContentWidth(children []qui.Widget) float32 {
 	children = t.gridItems(children)
+	if t.fixed && t.owner.web() {
+		return t.fixedGridWidth(children)
+	}
 	if !t.fixed && t.owner.web() {
 		cols := t.autoColumns(children, t.grid.ColGap)
 		_, mx := gridMinMax(cols)
@@ -597,6 +603,19 @@ func (t *tableLayout) MaxContentWidth(children []qui.Widget) float32 {
 	return sum + g.ColGap*float32(max(len(g.Columns)-1, 0))
 }
 
+// fixedGridWidth is a fixed-layout table's intrinsic width: its fixed
+// columns' widths and the gaps (percent and auto columns add nothing).
+func (t *tableLayout) fixedGridWidth(children []qui.Widget) float32 {
+	cols := t.fixedColumns(children, t.grid.ColGap)
+	var sum float32
+	for _, c := range cols {
+		if c.pct == 0 && c.constrained {
+			sum += c.max
+		}
+	}
+	return sum + t.grid.ColGap*float32(max(len(cols)-1, 0))
+}
+
 func (t *tableLayout) resolvedNoFill(children []qui.Widget) qui.GridLayout {
 	children = t.gridItems(children)
 	saved := t.fill
@@ -609,6 +628,9 @@ func (t *tableLayout) resolvedNoFill(children []qui.Widget) qui.GridLayout {
 // min-content widths, plus the gaps.
 func (t *tableLayout) MinContentWidth(children []qui.Widget) float32 {
 	children = t.gridItems(children)
+	if t.fixed && t.owner.web() {
+		return t.fixedGridWidth(children)
+	}
 	if !t.fixed && t.owner.web() {
 		cols := t.autoColumns(children, t.grid.ColGap)
 		mn, _ := gridMinMax(cols)
@@ -817,6 +839,12 @@ func (t *tableLayout) resolved(children []qui.Widget, availW float32) qui.GridLa
 		minc[gi.Col] = max(minc[gi.Col], mn)
 	}
 
+	if t.fixed && t.owner.web() {
+		for i, w := range distributeFixed(space, t.fixedColumns(children, g.ColGap)) {
+			g.Columns[i] = qui.GridFixedTrack(w)
+		}
+		return g
+	}
 	if t.fixed {
 		var used float32
 		rest := 0

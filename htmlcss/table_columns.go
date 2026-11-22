@@ -354,3 +354,156 @@ func gridMinMax(cols []tColumn) (minW, maxW float32) {
 	}
 	return minW, max(minW, maxW)
 }
+
+// fixedColumns computes a fixed-layout table's column constraints
+// (css-tables-3 §3.9.3.1, Blink's fixed-layout column constraints):
+// <col> widths, then the first row's cells — a length is a fixed width,
+// a percentage a percent column; a spanning cell's width is shared
+// evenly by the columns it spans.
+func (t *tableLayout) fixedColumns(children []qui.Widget, spacing float32) []tColumn {
+	n := len(t.cols)
+	cols := make([]tColumn, n)
+	for i, c := range t.cols {
+		if c.has {
+			cols[i] = tColumn{max: c.px, min: c.px, has: true, constrained: true}
+		}
+	}
+	first := t.firstRow(children)
+	for _, ch := range children {
+		if t.captions[ch] {
+			continue
+		}
+		gi := qui.GridItemOf(ch)
+		span := max(gi.ColSpan, 1)
+		if gi.Row != first || gi.Col < 0 || gi.Col+span > n {
+			continue
+		}
+		var cell tCell
+		st := ch.Style()
+		if e, ok := ch.(*El); ok && e.lastCS != nil && e.lastCS.WidthPct > 0 {
+			cell.pct = e.lastCS.WidthPct * 100
+		} else if st.Width > 0 || st.WidthSet {
+			cell.max, cell.min, cell.constrained = st.Width, st.Width, true
+		} else {
+			continue
+		}
+		inner := spacing * float32(span-1)
+		for c := gi.Col; c < gi.Col+span; c++ {
+			if cols[c].has {
+				continue // a <col> (or an earlier cell) fixed it
+			}
+			cols[c].has = true
+			if cell.pct > 0 {
+				cols[c].pct = cell.pct / float32(span)
+			} else {
+				w := max(cell.max-inner, 0) / float32(span)
+				cols[c].max, cols[c].min, cols[c].constrained = w, w, true
+			}
+		}
+	}
+	return cols
+}
+
+// distributeFixed distributes target over a fixed-layout table's columns
+// (Blink's SynchronizeAssignableTableInlineSizeAndColumnsFixed): fixed
+// columns first (scaled to fill when no auto column takes the excess, or
+// down when too wide), then percentages, then auto columns share the rest.
+func distributeFixed(target float32, cols []tColumn) []float32 {
+	out := make([]float32, len(cols))
+	if len(cols) == 0 {
+		return out
+	}
+	treatFixed := func(c tColumn) bool { return c.pct == 0 && c.constrained && c.max != 0 }
+	zeroConstrained := func(c tColumn) bool { return c.pct == 0 && c.constrained && c.max == 0 }
+	var totalPct, totalFixed, assigned float32
+	nPct, nFixed, nAuto, nZero := 0, 0, 0, 0
+	for _, c := range cols {
+		switch {
+		case c.pct > 0:
+			nPct++
+			totalPct += target * c.pct / 100
+		case treatFixed(c):
+			nFixed++
+			totalFixed += c.max
+		case zeroConstrained(c):
+			nZero++
+		default:
+			nAuto++
+		}
+	}
+	last := -1
+	if nFixed > 0 {
+		scale, scaleOK := float32(1), true
+		targetFixed := max(target-totalPct, 0)
+		up := totalFixed < targetFixed && nAuto == 0
+		down := totalFixed > target
+		if up || down {
+			if totalFixed != 0 {
+				scale = targetFixed / totalFixed
+			} else {
+				scaleOK = false
+			}
+		}
+		for i, c := range cols {
+			if !treatFixed(c) {
+				continue
+			}
+			last = i
+			if scaleOK {
+				out[i] = scale * c.max
+			} else {
+				out[i] = target / float32(nFixed)
+			}
+			assigned += out[i]
+		}
+	}
+	if assigned >= target {
+		return out
+	}
+	if nPct > 0 {
+		scale, scaleOK := float32(1), true
+		rest := target - assigned
+		up := totalPct < rest && nAuto == 0
+		down := totalPct > rest
+		if up || down {
+			if totalPct != 0 {
+				scale = rest / totalPct
+			} else {
+				scaleOK = false
+			}
+		}
+		for i, c := range cols {
+			if c.pct == 0 {
+				continue
+			}
+			last = i
+			if scaleOK {
+				out[i] = scale * target * c.pct / 100
+			} else {
+				out[i] = rest / float32(nPct)
+			}
+			assigned += out[i]
+		}
+	}
+	dist := target - assigned
+	allZero := nZero == len(cols)
+	for i, c := range cols {
+		if c.pct > 0 || treatFixed(c) {
+			continue
+		}
+		if zeroConstrained(c) && !allZero {
+			continue // zero-width columns grow only when all are
+		}
+		last = i
+		k := nAuto
+		if allZero {
+			k = nZero
+		}
+		out[i] = dist / float32(k)
+		assigned += out[i]
+	}
+	if last >= 0 {
+		out[last] += target - assigned
+	}
+	return out
+}
