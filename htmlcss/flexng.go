@@ -493,7 +493,7 @@ func (f cssFlex) layout(children []qui.Widget, mainSize, crossSize float32, main
 			base = f.contentMain(it, crossSize, crossDef)
 		}
 		it.base = base
-		if it.minMain == 0 && f.autoMin(it) && !it.cs.OverflowScroll && !strings.Contains(it.cs.raw["overflow"], "hidden") && it.cs.raw["overflow-x"] != "hidden" {
+		if it.minMain == 0 && f.autoMin(it) && !it.cs.OverflowScroll && !strings.Contains(it.cs.raw["overflow"], "hidden") && it.cs.rawIn("overflow-x") != "hidden" {
 			// Content-based minimum: the min-content size, capped by a
 			// definite specified size and the max size.
 			auto := f.minContentMain(it, crossSize, crossDef)

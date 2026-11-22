@@ -650,8 +650,8 @@ func applyCommonStyle(st *qui.Style, cs *ComputedStyle) {
 	// content size (scroll containers' is 0).
 	st.FlexAutoMinWidth, st.FlexAutoMinHeight = false, false
 	if cs.web && !cs.OverflowScroll && !cs.OverflowClip {
-		st.FlexAutoMinWidth = minIsAuto(cs.raw["min-width"])
-		st.FlexAutoMinHeight = minIsAuto(cs.raw["min-height"])
+		st.FlexAutoMinWidth = minIsAuto(cs.rawIn("min-width"))
+		st.FlexAutoMinHeight = minIsAuto(cs.rawIn("min-height"))
 	}
 	if cs.MinWidth > 0 {
 		st.MinWidth = cs.MinWidth + extraH

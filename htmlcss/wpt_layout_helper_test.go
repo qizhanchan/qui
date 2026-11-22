@@ -390,6 +390,9 @@ func wptElementKids(e *El) []*El {
 // coordinates — the same mapping TestDOMLayout validates against Chrome.
 func wptRect(e *El) qui.Rect {
 	b := e.Bounds()
+	if _, ok := wmToPhysical(e); ok {
+		return qui.InteractionMatrixOf(e).TransformRect(b)
+	}
 	p := qui.LocalPointToWindow(e, qui.Point{X: b.X, Y: b.Y})
 	return qui.Rect{X: p.X, Y: p.Y, W: b.W, H: b.H}
 }
@@ -400,7 +403,7 @@ func wptBorders(e *El) qui.Insets {
 		return qui.Insets{}
 	}
 	if cs.HasSideBorders {
-		return cs.SideWidths
+		return cs.physicalInsets(cs.SideWidths)
 	}
 	if cs.BorderWidth > 0 {
 		w := cs.BorderWidth

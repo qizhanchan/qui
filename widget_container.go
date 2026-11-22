@@ -559,6 +559,9 @@ func (c *Container) selfOrContainer() Widget {
 // descendant's AbsolutePosition anchors + explicit size drive placement,
 // reusing the same axis solver AbsoluteLayout uses.
 func (c *Container) layoutAbsoluteDescendants(cb Rect) {
+	if m, ok := c.LayoutEngine.(AbsoluteSpaceMapper); ok {
+		cb = m.AbsoluteSpace(cb)
+	}
 	prov, _ := c.LayoutEngine.(AbsoluteCBProvider)
 	for _, ch := range c.collectAbsoluteDescendants(c.selfOrContainer()) {
 		if prov != nil && ch.Parent() == c.selfOrContainer() {
@@ -581,6 +584,15 @@ func (c *Container) layoutAbsoluteDescendants(cb Rect) {
 // margin-box start corner; content is the container's content box.
 type StaticPositioner interface {
 	StaticPosition(child Widget, content Rect) (Point, bool)
+}
+
+// AbsoluteSpaceMapper is implemented by a layout engine that lays its
+// children out in a coordinate space other than its container's own (a
+// writing-mode boundary, see widgets.Box.ChildMatrix): AbsoluteSpace maps
+// the container's padding box into that space, where its out-of-flow
+// descendants are placed.
+type AbsoluteSpaceMapper interface {
+	AbsoluteSpace(padding Rect) Rect
 }
 
 // AbsoluteCBProvider is implemented by a layout engine that gives its

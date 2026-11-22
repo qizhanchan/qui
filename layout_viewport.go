@@ -72,7 +72,10 @@ func ViewportPositioned(root Widget) []Widget {
 					out = append(out, w)
 				}
 			}
-			if _, ok := w.(interface{ ChildInteractionTransform() Matrix }); ok {
+			if _, ok := w.(interface {
+				ChildInteractionTransform() Matrix
+				ScrollOffset() float32
+			}); ok {
 				return // a nested scroll view: its own viewport
 			}
 			if sc, ok := w.(ScrollContainerer); ok && sc.ScrollContainer() {

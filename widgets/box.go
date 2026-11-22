@@ -127,6 +127,15 @@ type Box struct {
 	// (CSS overflow: hidden). Content that exceeds the box is not painted.
 	ClipChildren bool
 
+	// ChildMatrix, when set, maps the coordinate space the box's children
+	// are laid out in to the box's own space: a writing-mode boundary
+	// (css-writing-modes-4 §7.3, orthogonal flows), whose children are laid
+	// out in the logical space of their writing mode and placed by this
+	// matrix (a quarter turn or a transposition). It applies to the
+	// children's painting and hit testing, and is published as the child
+	// paint / interaction transform so geometry and damage map through it.
+	ChildMatrix *Matrix
+
 	// Animated layer state (anim_layer.go).
 	layerSeq     uint64 // window paint it was last drawn as a layer
 	animLayer    bool   // SetAnimatedLayer(true): registered with its window
@@ -347,11 +356,17 @@ func (b *Box) HitTest(p Point) Widget {
 		split++
 	}
 	clipped := b.ClipChildren && !b.Bounds().Contains(p)
+	lp := p // layers are descendants: in the children's space
+	if b.ChildMatrix != nil {
+		if inv, ok := b.ChildMatrix.Invert(); ok {
+			lp = inv.TransformPoint(p)
+		}
+	}
 	for i := len(layers) - 1; i >= split; i-- {
 		if clipped {
 			break
 		}
-		if hit := AcceptHit(layers[i].HitTest(p)); hit != nil {
+		if hit := AcceptHit(layers[i].HitTest(lp)); hit != nil {
 			return hit
 		}
 	}
@@ -362,7 +377,7 @@ func (b *Box) HitTest(p Point) Widget {
 		if clipped {
 			break
 		}
-		if hit := AcceptHit(layers[i].HitTest(p)); hit != nil {
+		if hit := AcceptHit(layers[i].HitTest(lp)); hit != nil {
 			return hit
 		}
 	}
@@ -378,6 +393,9 @@ func (b *Box) HitTest(p Point) Widget {
 // marquee's row of cards wider than its box, a menu hanging out of its
 // header. Outside its own bounds the box is never the target itself.
 func (b *Box) hitContent(p Point) Widget {
+	if b.ChildMatrix != nil {
+		return b.hitMapped(p)
+	}
 	if b.Bounds().Contains(p) || b.ClipChildren {
 		return b.Container.HitTest(p)
 	}
@@ -395,6 +413,42 @@ func (b *Box) hitContent(p Point) Widget {
 	}
 	return nil
 }
+
+// hitMapped is hitContent for a box with a ChildMatrix: the children are
+// tested with p mapped into their space, the box itself in its own.
+func (b *Box) hitMapped(p Point) Widget {
+	inside := b.Bounds().Contains(p)
+	if (b.ClipChildren && !inside) || isWidgetHiddenOrCollapsed(b.Self()) {
+		return nil
+	}
+	if inv, ok := b.ChildMatrix.Invert(); ok {
+		cp := inv.TransformPoint(p)
+		children := ChildrenInPaintOrder(b.ChildList())
+		for i := len(children) - 1; i >= 0; i-- {
+			if isWidgetHiddenOrCollapsed(children[i]) {
+				continue
+			}
+			if hit := AcceptHit(children[i].HitTest(cp)); hit != nil {
+				return hit
+			}
+		}
+	}
+	if inside {
+		return b.Self()
+	}
+	return nil
+}
+
+// ChildPaintTransform is the ChildMatrix (identity without one).
+func (b *Box) ChildPaintTransform() Matrix {
+	if b.ChildMatrix != nil {
+		return *b.ChildMatrix
+	}
+	return IdentityMatrix()
+}
+
+// ChildInteractionTransform is the ChildMatrix (identity without one).
+func (b *Box) ChildInteractionTransform() Matrix { return b.ChildPaintTransform() }
 
 // overflowBounds is where the box's content can paint, untransformed: as
 // of the last paint pass (hit testing follows what was painted), computed
@@ -470,7 +524,11 @@ func (b *Box) computePaintBounds() Rect {
 			if boxChildHidden(child) {
 				continue
 			}
-			visual = visual.Union(PaintBoundsOf(child))
+			r := PaintBoundsOf(child)
+			if b.ChildMatrix != nil {
+				r = b.ChildMatrix.TransformRect(r)
+			}
+			visual = visual.Union(r)
 		}
 	}
 	st := b.Style()
@@ -643,6 +701,16 @@ func (b *Box) drawContent(canvas Canvas, bounds Rect) {
 		clip = bounds
 		if ca, ok := canvas.(ClipAware); ok {
 			clip = ca.ClipBoundsLogical()
+		}
+	}
+	if b.ChildMatrix != nil {
+		depth := canvas.Save()
+		defer canvas.RestoreTo(depth)
+		canvas.Concat(*b.ChildMatrix)
+		if !clip.IsEmpty() {
+			if inv, ok := b.ChildMatrix.Invert(); ok {
+				clip = inv.TransformRect(clip)
+			}
 		}
 	}
 	var layers []Widget

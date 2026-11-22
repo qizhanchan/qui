@@ -549,6 +549,9 @@ func (e *El) Tag() string { return e.tag }
 // content (CSS table shrink-to-fit) rather than filling its flow band like a
 // normal block. A table with a declared width fills/uses that width instead.
 func (e *El) ShrinkToFitWidth() bool {
+	if cs := e.lastCS; e.web() && cs != nil && !cs.HasWidth && cs.WidthPct == 0 && e.orthogonalRoot() {
+		return true // its width is its content's block size (css-writing-modes-4 §7.3)
+	}
 	if cs := e.lastCS; e.web() && cs != nil && cs.WidthKeyword == "fit-content" {
 		return true // css-sizing-3: min(max-content, max(min-content, avail))
 	}
@@ -645,7 +648,7 @@ func (e *El) resolveChildPctMargins(borderW float32) {
 			if cs.PaddingPct {
 				// Only where the box's own style carries its padding.
 				if st := ke.Style(); st.Padding == cs.Padding || st.Padding == ke.pctPadding {
-					p := parseBoxRelative(cs.raw, "padding", cs.FontSize, cbW)
+					p := cs.boxRelativeIn("padding", cbW)
 					ke.pctPadding = p
 					if st.Padding != p {
 						st.Padding = p
@@ -655,7 +658,7 @@ func (e *El) resolveChildPctMargins(borderW float32) {
 			if !cs.MarginPct {
 				continue
 			}
-			m := parseBoxRelative(cs.raw, "margin", cs.FontSize, cbW)
+			m := cs.boxRelativeIn("margin", cbW)
 			if cs.MarginLeftAuto {
 				m.Left = 0
 			}
@@ -3158,7 +3161,7 @@ func (e *El) ResolveRelativeSize(cb qui.Size) (size qui.Size, width, height bool
 
 func (e *El) ResolveRelativeMargin(cb qui.Size) qui.Insets {
 	if cs := e.lastCS; cs != nil {
-		return parseBoxRelative(cs.raw, "margin", cs.FontSize, cb.W)
+		return cs.boxRelativeIn("margin", cb.W)
 	}
 	return e.Style().Margin
 }
@@ -3892,6 +3895,7 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		}
 	}
 
+	e.applyWritingModeBoundary(cs)
 	e.syncChildren()
 
 	// A focusable element (:focus styling) is an interactive control —

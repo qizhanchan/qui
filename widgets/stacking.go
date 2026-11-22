@@ -42,7 +42,7 @@ func isPositionedBox(w Widget) bool {
 // stackRoot reports whether b paints (and hit-tests) the positioned
 // descendants it reaches.
 func (b *Box) stackRoot() bool {
-	if b.StackingContext || b.ClipChildren {
+	if b.StackingContext || b.ClipChildren || b.ChildMatrix != nil {
 		return true
 	}
 	p := b.Parent()

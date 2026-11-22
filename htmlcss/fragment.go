@@ -67,9 +67,10 @@ func BuildFragmentTree(root *El) *FragmentTree {
 }
 
 func (t *FragmentTree) box(e *El, parent *BoxFragment) *BoxFragment {
-	f := &BoxFragment{Node: e, Rect: e.Bounds(), parent: parent}
+	f := &BoxFragment{Node: e, Rect: physicalBounds(e), parent: parent}
 	if cs := e.lastCS; cs != nil {
 		f.Border, _, _ = boxEdges(cs)
+		f.Border = cs.physicalInsets(f.Border)
 	}
 	t.boxes[e] = append(t.boxes[e], f)
 	if parent != nil {

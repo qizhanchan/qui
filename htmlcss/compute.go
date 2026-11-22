@@ -344,6 +344,16 @@ type ComputedStyle struct {
 	AspectRatio                          float32 // CSS aspect-ratio (width / height), 0 = auto
 	WidthPctOffset, HeightPctOffset      float32 // px added to WidthPct / HeightPct (calc(% ± px))
 	MinWidthPctOffset, MaxWidthPctOffset float32 // the same for MinWidthPct / MaxWidthPct
+	// WritingMode is the used writing mode (css-writing-modes-4): its
+	// children are laid out in its space (wm.go). space is the mode of
+	// the space this box is laid out in (its parent's), into which its
+	// physical properties were mapped (intoSpace).
+	WritingMode wmMode
+	space       wmMode
+	// The width keyword and calc offsets of the physical height while the
+	// box sits in a vertical space (intoSpace swaps the axes).
+	heightKeyword, minHeightKeyword, maxHeightKeyword string
+	minHeightPctOffset, maxHeightPctOffset            float32
 	FlexBasisPct, FlexBasisPctOffset     float32 // a percentage flex-basis (and its calc() px)   // z-index is an integer, not auto
 	InlineStatic                         bool    // an inline-level box blockified by absolute/fixed (its static position is on the line)
 	Top, Right, Bottom, Left             float32
@@ -1109,6 +1119,18 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	}
 	if dir := m["direction"]; dir == "rtl" || dir == "ltr" {
 		cs.Direction = dir
+	}
+	if parent != nil {
+		cs.WritingMode = parent.WritingMode
+	}
+	if v, ok := m["writing-mode"]; ok {
+		if wm, ok := parseWritingMode(v); ok {
+			cs.WritingMode = wm
+		}
+	} else if v, ok := m["-webkit-writing-mode"]; ok {
+		if wm, ok := parseWritingMode(v); ok {
+			cs.WritingMode = wm
+		}
 	}
 
 	// --- inheritable defaults ---
@@ -1968,8 +1990,26 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	}
 
 	cs.appliedDeco = appliedDecorations(cs, parent)
+	defParent := parent
+	if parent != nil {
+		// An inline box takes its containing block's writing mode: it
+		// cannot establish a flow of its own (css-writing-modes-4 §2.1).
+		if cs.Display == "inline" || cs.Display == "contents" || cs.Display == "" {
+			cs.WritingMode = parent.WritingMode
+		}
+		// The box is laid out in its parent's writing-mode space.
+		cs.intoSpace(parent.WritingMode)
+		if parent.WritingMode != parent.space {
+			// The parent is a writing-mode boundary: its block size in the
+			// children's space is its physical inline-axis extent, which a
+			// block box has definite.
+			p := *parent
+			p.HeightDefinite = true
+			defParent = &p
+		}
+	}
 	if web {
-		resolveHeightDefiniteness(n, cs, parent)
+		resolveHeightDefiniteness(n, cs, defParent)
 	}
 	return cs
 }

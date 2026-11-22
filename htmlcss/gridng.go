@@ -1161,7 +1161,7 @@ func (g cssGrid) minimumContribution(gr *gGrid, it *gItem, column bool) float32 
 		if st.MinWidth > 0 {
 			return st.MinWidth + m
 		}
-		if it.cs.OverflowScroll || it.cs.raw["overflow"] == "hidden" || it.cs.raw["overflow-x"] == "hidden" {
+		if it.cs.OverflowScroll || it.cs.raw["overflow"] == "hidden" || it.cs.rawIn("overflow-x") == "hidden" {
 			return m
 		}
 		// css-grid-2 §6.6: the specified size suggestion when the item
