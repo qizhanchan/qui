@@ -40,14 +40,12 @@ import (
 // table's own computed style (its border/background paint normally).
 func (e *El) buildTable(cs *ComputedStyle) {
 	rows := gatherTableRows(e, cs)
-	caption, capBottom := gatherCaption(e, cs)
+	topCaps, bottomCaps := gatherCaptions(e, cs)
 
-	// A caption occupies its own full-width grid row (top or bottom); data
-	// rows shift down by one when the caption sits on top.
-	dataOffset := 0
-	if caption != nil && !capBottom {
-		dataOffset = 1
-	}
+	// Each caption occupies its own full-width grid row, above or below
+	// the data rows (css-tables-3 §3.4: captions in document order on
+	// their side).
+	dataOffset := len(topCaps)
 	e.captionRowOffset = dataOffset
 
 	// Occupancy placement: walk rows top-to-bottom, cells left-to-right,
@@ -114,10 +112,7 @@ func (e *El) buildTable(cs *ComputedStyle) {
 	if nDataRows < 1 {
 		nDataRows = 1
 	}
-	nRows := nDataRows
-	if caption != nil {
-		nRows++
-	}
+	nRows := nDataRows + len(topCaps) + len(bottomCaps)
 	rowTracks := make([]qui.GridTrack, nRows)
 	for i := range rowTracks {
 		rowTracks[i] = qui.GridAutoTrack()
@@ -147,17 +142,20 @@ func (e *El) buildTable(cs *ComputedStyle) {
 
 	// Assign explicit grid placement to each cell and collect them as this
 	// element's (grid) children. The cells' DOM/elParent stays the <tr>.
-	cells := make([]qui.Widget, 0, len(places)+1)
-	if caption != nil {
-		captionRow := 0
-		if capBottom {
-			captionRow = nRows - 1
+	cells := make([]qui.Widget, 0, len(places)+len(topCaps)+len(bottomCaps))
+	addCaption := func(c *El, row int) {
+		c.SetGridItem(qui.GridItem{Col: 0, Row: row, ColSpan: nCols, RowSpan: 1, Explicit: true})
+		cells = append(cells, c)
+		if tl.captions == nil {
+			tl.captions = map[qui.Widget]bool{}
 		}
-		caption.SetGridItem(qui.GridItem{
-			Col: 0, Row: captionRow, ColSpan: nCols, RowSpan: 1, Explicit: true,
-		})
-		cells = append(cells, caption)
-		tl.caption = caption
+		tl.captions[c] = true
+	}
+	for i, c := range topCaps {
+		addCaption(c, i)
+	}
+	for i, c := range bottomCaps {
+		addCaption(c, dataOffset+nDataRows+i)
 	}
 	for _, p := range places {
 		tl.cells = append(tl.cells, tableCellPos{cell: p.cell, row: p.row, rspan: p.rspan})
@@ -171,8 +169,8 @@ func (e *El) buildTable(cs *ComputedStyle) {
 	// hold their cells; each lays its children out where the table
 	// algorithm put them (tablePartLayout).
 	parts := []qui.Widget{}
-	if caption != nil {
-		parts = append(parts, caption)
+	for _, c := range topCaps {
+		parts = append(parts, c)
 	}
 	if e.web() {
 		tl.partKids = map[*El][]qui.Widget{}
@@ -197,6 +195,9 @@ func (e *El) buildTable(cs *ComputedStyle) {
 				seen[child] = true
 				parts = append(parts, child)
 			}
+		}
+		for _, c := range bottomCaps {
+			parts = append(parts, c)
 		}
 		for part, kids := range tl.partKids {
 			part.flowKids = nil
@@ -552,7 +553,8 @@ type tableLayout struct {
 	// last-column cell its right edge on top of its left one, so its
 	// measured width is one border wider than its column's share.
 	collapse bool
-	caption  qui.Widget // spans all columns; plays no part in column widths
+	// captions span all columns and play no part in column widths.
+	captions map[qui.Widget]bool
 	cells    []tableCellPos
 	// items are the caption and the cells: the grid's items, whatever
 	// box (row, row group) holds them.
@@ -677,7 +679,7 @@ func (t *tableLayout) Apply(children []qui.Widget, bounds qui.Rect) {
 		// Columns run from the right in an rtl table (css-tables-3 §3.1:
 		// the table's direction orders them).
 		for _, ch := range children {
-			if ch == t.caption {
+			if t.captions[ch] {
 				continue
 			}
 			r := ch.Bounds()
@@ -694,7 +696,7 @@ func (t *tableLayout) Apply(children []qui.Widget, bounds qui.Rect) {
 			t.placed[part] = r
 		}
 		for _, ch := range t.owner.ChildList() {
-			if r, ok := t.placed[ch]; ok && ch != t.caption {
+			if r, ok := t.placed[ch]; ok && !t.captions[ch] {
 				ch.Layout(r)
 			}
 		}
@@ -755,7 +757,7 @@ func (t *tableLayout) resolved(children []qui.Widget, availW float32) qui.GridLa
 	var spans []span
 	first := t.firstRow(children)
 	for _, ch := range children {
-		if ch == t.caption {
+		if t.captions[ch] {
 			continue
 		}
 		gi := qui.GridItemOf(ch)
@@ -933,7 +935,7 @@ func (t *tableLayout) resolved(children []qui.Widget, availW float32) qui.GridLa
 func (t *tableLayout) firstRow(children []qui.Widget) int {
 	first := -1
 	for _, ch := range children {
-		if ch == t.caption {
+		if t.captions[ch] {
 			continue
 		}
 		if r := qui.GridItemOf(ch).Row; first < 0 || r < first {
@@ -1027,20 +1029,21 @@ func cellBorderSource(cs *ComputedStyle) (float32, qui.Color, bool) {
 	return 0, qui.Color{}, false
 }
 
-// gatherCaption returns the table's first <caption> child (or nil) and
-// whether it sits below the table: its computed caption-side, which the
-// cascade gives it from any rule or from an ancestor (the property is
+// gatherCaptions returns the table's <caption> children above and below
+// it, in document order: their computed caption-side, which the cascade
+// gives them from any rule or from an ancestor (the property is
 // inherited; css-tables-3 §caption-side-property).
-func gatherCaption(table *El, tableCS *ComputedStyle) (*El, bool) {
+func gatherCaptions(table *El, tableCS *ComputedStyle) (top, bottom []*El) {
 	for _, k := range table.elementKids {
 		if ke, ok := k.(*El); ok && ke.tag == "caption" {
-			if ccs := table.childStyle(ke, tableCS); ccs != nil {
-				return ke, ccs.CaptionBottom
+			if ccs := table.childStyle(ke, tableCS); ccs != nil && ccs.CaptionBottom {
+				bottom = append(bottom, ke)
+			} else {
+				top = append(top, ke)
 			}
-			return ke, false
 		}
 	}
-	return nil, false
+	return top, bottom
 }
 
 // colWidth is a resolved <col> width: px is meaningful only when has is true.
@@ -1343,6 +1346,22 @@ func (t *tableLayout) baseline(depth int, q baseReq) (float32, bool) {
 	if first == nil {
 		return 0, false
 	}
-	r := first.Bounds().Inset(first.Style().ContentInsets())
-	return r.Y + r.H, true
+	// No cell has a baseline: the row's is the lowest content-box bottom
+	// among its cells (css-tables-3 §3.10, as Blink synthesizes it).
+	var low float32
+	found := false
+	for _, c := range t.cells {
+		if c.row != row || c.rspan != 1 {
+			continue
+		}
+		r := c.cell.Bounds().Inset(c.cell.Style().ContentInsets())
+		if !found || r.Y+r.H > low {
+			low, found = r.Y+r.H, true
+		}
+	}
+	if !found {
+		r := first.Bounds().Inset(first.Style().ContentInsets())
+		low = r.Y + r.H
+	}
+	return low, true
 }

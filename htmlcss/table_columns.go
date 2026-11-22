@@ -286,7 +286,7 @@ func (t *tableLayout) autoColumns(children []qui.Widget, spacing float32) []tCol
 	}
 	var spans []span
 	for _, ch := range children {
-		if ch == t.caption {
+		if t.captions[ch] {
 			continue
 		}
 		gi := qui.GridItemOf(ch)

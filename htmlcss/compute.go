@@ -2013,6 +2013,13 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	}
 
 	cs.appliedDeco = appliedDecorations(cs, parent)
+	if web && cs.Display == "table-cell" {
+		// A table cell's block size is its row's: min- and max-height
+		// do not apply to it (CSS 2.1 §17.5.3 leaves them undefined;
+		// Blink ignores them).
+		cs.MinHeight, cs.MaxHeight, cs.MinHeightPct, cs.MaxHeightPct = 0, 0, 0, 0
+		cs.minHeightKeyword, cs.maxHeightKeyword = "", ""
+	}
 	defParent := parent
 	if parent != nil {
 		// An inline box takes its containing block's writing mode: it
