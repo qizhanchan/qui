@@ -411,6 +411,9 @@ func elBaseline(v *El, depth int, q baseReq) (float32, bool) {
 	if v.backing != nil { // a block-level scroll container still has its content baselines
 		return 0, false
 	}
+	if t, ok := v.LayoutEngine.(*tableLayout); ok {
+		return t.baseline(depth, q)
+	}
 	if b, ok, done := containerItemBaseline(v, depth, q); done {
 		return b, ok
 	}
@@ -1305,4 +1308,35 @@ func (e *El) HitTest(p qui.Point) qui.Widget {
 		}
 	}
 	return hit
+}
+
+// baseline is a table's first (last) baseline: its first (last) row's,
+// which its cells share (css-tables-3 §3.6: the table's baselines are its
+// first and last rows'; Blink's RowBaselineTabulator). A row without a
+// cell baseline uses its first cell's content-box bottom.
+func (t *tableLayout) baseline(depth int, q baseReq) (float32, bool) {
+	if len(t.rows) == 0 {
+		return 0, false
+	}
+	row := 0
+	if q.last {
+		row = len(t.rows) - 1
+	}
+	var first *El
+	for _, c := range t.cells {
+		if c.row != row {
+			continue
+		}
+		if first == nil {
+			first = c.cell
+		}
+		if b, ok := boxBaseline(c.cell, depth+1, baseReq{central: q.central}); ok {
+			return b, true
+		}
+	}
+	if first == nil {
+		return 0, false
+	}
+	r := first.Bounds().Inset(first.Style().ContentInsets())
+	return r.Y + r.H, true
 }
