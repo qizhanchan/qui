@@ -1097,7 +1097,7 @@ css/css-sizing/table-percentage-max-width-beside-float.html	fail	div width: got 
 css/css-sizing/table-percentage-min-width-below-float.html	pass
 css/css-sizing/table-percentage-min-width-beside-float.html	pass
 css/css-tables/absolute-tables-001.html	fail	span.cell clientWidth: got 0 want 40
-css/css-tables/absolute-tables-002.html	fail	table.table width: got 50 want 208
+css/css-tables/absolute-tables-002.html	fail	table.table.horizontal width: got 50 want 208
 css/css-tables/absolute-tables-003.html	fail	td.cell width: got 4 want 46
 css/css-tables/absolute-tables-004.html	fail	table.table height: got 50 want 208
 css/css-tables/absolute-tables-005.html	fail	table.table height: got 50 want 108
@@ -1126,7 +1126,7 @@ css/css-tables/tentative/caption.html	fail	caption width: got 33 want 50
 css/css-tables/tentative/col-collapse-table-size.html	pass
 css/css-tables/tentative/colgroup-col.html	fail	td width: got 18 want 100
 css/css-tables/tentative/colspan-redistribution.html	fail	td width: got 123 want 92
-css/css-tables/tentative/column-widths.html	fail	table width: got 1 want 266
+css/css-tables/tentative/column-widths.html	fail	table width: got 114 want 224
 css/css-tables/tentative/element-sizing.html	fail	div offsetLeft: got 0 want 30
 css/css-tables/tentative/rowspan-height-redistribution.html	fail	tr height: got 41 want 50
 css/css-tables/tentative/table-height-redistribution.html	needs-js	script logic: ; for (let table of Array.from(document.querySelectorAll("ta…
@@ -1134,9 +1134,9 @@ css/css-tables/tentative/table-limited-quirks.html	needs-js	script logic: let pn
 css/css-tables/tentative/table-minmax.html	fail	table width: got 644 want 160
 css/css-tables/tentative/table-quirks.html	needs-js	script logic: let pngSrc="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAM…
 css/css-tables/tentative/table-rows-with-zero-columns.html	fail	tr width: got 0 want 60
-css/css-tables/tentative/table-width-redistribution-fixed-padding.html	fail	table width: got 50 want 248
+css/css-tables/tentative/table-width-redistribution-fixed-padding.html	fail	td width: got 112 want 138
 css/css-tables/tentative/table-width-redistribution-fixed.html	fail	table width: got 784 want 324
-css/css-tables/tentative/table-width-redistribution.html	fail	table width: got 50 want 124
+css/css-tables/tentative/table-width-redistribution.html	fail	table width: got 407 want 307
 css/css-tables/tentative/tbody-height-redistribution.html	fail	table#one width: got 10 want 0
 css/css-tables/tentative/td-box-sizing-001.html	fail	table width: got 784 want 310
 css/css-tables/tentative/td-box-sizing-002.html	fail	table.t width: got 180 want 130

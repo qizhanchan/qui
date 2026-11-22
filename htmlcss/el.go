@@ -593,6 +593,11 @@ func (e *El) MinSize() qui.Size {
 		}
 		p.W = e.keywordWidth(kw)
 	}
+	if _, isTable := e.LayoutEngine.(*tableLayout); isTable && e.web() {
+		// A table is never narrower than its grid's minimum
+		// (css-tables-3 §3.9.2: used width = max(width, GRIDMIN)).
+		p.W = max(p.W, e.keywordWidth("min-content"))
+	}
 	return p
 }
 
