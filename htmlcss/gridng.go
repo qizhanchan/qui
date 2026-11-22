@@ -2120,9 +2120,35 @@ func (g cssGrid) itemRect(it *gItem, area qui.Rect, rtl bool) qui.Rect {
 		autoS, autoE = autoE, autoS
 		in.X = area.X + m.Right
 	}
-	x := in.X + alignOffset(physicalToLogical(g.selfAlign(it, true), rtl), in.W-w, autoS, autoE)
-	y := in.Y + alignOffset(g.selfAlign(it, false), in.H-h, st.MarginTopAuto, st.MarginBottomAuto)
+	var flipX, flipY bool
+	if it.cs != nil {
+		// self-start / self-end follow the item's own writing mode and
+		// direction (css-align-3 §4.1); x is laid out logically here
+		// (mirrored afterwards for rtl), so an rtl grid flips it back.
+		flipX, flipY = it.cs.selfStartFlips()
+		flipX = flipX != rtl
+	}
+	x := in.X + alignOffset(selfSideIn(physicalToLogical(g.selfAlign(it, true), rtl), flipX), in.W-w, autoS, autoE)
+	y := in.Y + alignOffset(selfSideIn(g.selfAlign(it, false), flipY), in.H-h, st.MarginTopAuto, st.MarginBottomAuto)
 	return qui.Rect{X: x, Y: y, W: w, H: h}
+}
+
+// selfSideIn resolves self-start / self-end to start / end of the axis
+// they are laid out in; flip says the item's own start is that axis' end.
+func selfSideIn(v string, flip bool) string {
+	switch v {
+	case "self-start":
+		if flip {
+			return "end"
+		}
+		return "start"
+	case "self-end":
+		if flip {
+			return "start"
+		}
+		return "end"
+	}
+	return v
 }
 
 func alignOffset(v string, free float32, autoStart, autoEnd bool) float32 {
