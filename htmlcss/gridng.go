@@ -571,7 +571,7 @@ func (a gAxis) placeAxis(s, e gLine) (start, span int, auto bool) {
 			cnt := 0
 			for l := st + 1; l < st+10000; l++ {
 				sp++
-				if l <= len(a.names) && contains(a.names[l-1], e.name) || l > len(a.names) {
+				if l >= 1 && l <= len(a.names) && contains(a.names[l-1], e.name) || l > len(a.names) {
 					cnt++
 					if cnt == max(e.n, 1) {
 						break

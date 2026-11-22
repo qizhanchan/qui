@@ -2,7 +2,7 @@
 # Regenerate: QUI_WPT_UPDATE=1 go test ./htmlcss -run TestWPTLayoutBaseline
 #
 # css/css-flexbox                  files  232  pass  128  fail   63  needs-js   41  (pass 128/191 runnable)
-# css/css-grid                     files  567  pass  281  fail  144  needs-js  142  (pass 281/425 runnable)
+# css/css-grid                     files  567  pass  282  fail  143  needs-js  142  (pass 282/425 runnable)
 # css/css-align                    files  107  pass   68  fail   33  needs-js    6  (pass 68/101 runnable)
 # css/css-position                 files    4  pass    1  fail    2  needs-js    1  (pass 1/3 runnable)
 # css/css-sizing                   files   97  pass   20  fail   53  needs-js   24  (pass 20/73 runnable)
@@ -19,7 +19,7 @@
 # css/css-logical                  files    4  pass    0  fail    4  needs-js    0  (pass 0/4 runnable)
 # css/css-align/blocks             files   34  pass   15  fail   13  needs-js    6  (pass 15/28 runnable)
 # merged/03 §5 set                 files  255  pass   65  fail  146  needs-js   44  (pass 65/211 runnable)
-# total                            files 1127  pass  527  fail  373  needs-js  227  (pass 527/900 runnable)
+# total                            files 1127  pass  528  fail  372  needs-js  227  (pass 528/900 runnable)
 #
 css/CSS2/floats/zero-space-between-floats-001.html	pass
 css/CSS2/floats/zero-space-between-floats-002.html	pass
@@ -250,9 +250,9 @@ css/css-flexbox/alignment/flex-align-baseline-multicol-003.html	fail	div offsetL
 css/css-flexbox/alignment/flex-align-baseline-overflow-001.html	pass
 css/css-flexbox/alignment/flex-align-baseline-overflow-002.html	pass
 css/css-flexbox/alignment/flex-align-baseline-overflow-003.html	pass
-css/css-flexbox/alignment/flex-align-baseline-table-001.html	fail	div offsetTop: got 7 want 45
-css/css-flexbox/alignment/flex-align-baseline-table-002.html	fail	div offsetLeft: got 109 want 115
-css/css-flexbox/alignment/flex-align-baseline-table-003.html	fail	div offsetLeft: got 11 want 45
+css/css-flexbox/alignment/flex-align-baseline-table-001.html	fail	div offsetTop: got 75 want 70
+css/css-flexbox/alignment/flex-align-baseline-table-002.html	fail	div offsetLeft: got 70 want 115
+css/css-flexbox/alignment/flex-align-baseline-table-003.html	fail	div offsetLeft: got 50 want 45
 css/css-flexbox/alignment/flex-content-alignment-with-abspos-001.html	needs-js	script logic: { let item = document.getElementById("item"); item.style.ali…
 css/css-flexbox/alignment/multiline-align-self.html	fail	div offsetTop: got 35 want 50
 css/css-flexbox/balance/balance-negative-margin-002.html	fail	div width: got 5 want 10
@@ -469,9 +469,9 @@ css/css-grid/alignment/grid-align-baseline-overflow-001.html	fail	div offsetTop:
 css/css-grid/alignment/grid-align-baseline-overflow-002.html	fail	div offsetLeft: got 678 want 70
 css/css-grid/alignment/grid-align-baseline-overflow-003.html	fail	div offsetLeft: got 658 want 50
 css/css-grid/alignment/grid-align-baseline-single-item-001.html	fail	div.grid height: got 200 want 75
-css/css-grid/alignment/grid-align-baseline-table-001.html	fail	div offsetTop: got 7 want 45
-css/css-grid/alignment/grid-align-baseline-table-002.html	fail	div offsetLeft: got 109 want 115
-css/css-grid/alignment/grid-align-baseline-table-003.html	fail	div offsetLeft: got 11 want 45
+css/css-grid/alignment/grid-align-baseline-table-001.html	fail	div offsetTop: got 75 want 70
+css/css-grid/alignment/grid-align-baseline-table-002.html	fail	div offsetLeft: got 70 want 115
+css/css-grid/alignment/grid-align-baseline-table-003.html	fail	div offsetLeft: got 50 want 45
 css/css-grid/alignment/grid-align-baseline-vertical-mixed.html	needs-js	script logic: ; ; { var baseline1 = document.getElementById("baseline1"); …
 css/css-grid/alignment/grid-align-baseline-vertical.html	needs-js	script logic: ; ; { var baseline1 = document.getElementById("baseline1"); …
 css/css-grid/alignment/grid-align-baseline.html	needs-js	script logic: ; ; { var baseline1 = document.getElementById("baseline1"); …
@@ -934,7 +934,7 @@ css/css-grid/placement/grid-placement-named-lines-and-areas-001.html	pass
 css/css-grid/placement/grid-placement-negative-integer-explicit-grid-001.html	pass
 css/css-grid/placement/grid-placement-negative-position-resolution-001.html	fail	div.grid height: got 1350 want 750
 css/css-grid/placement/grid-placement-unknown-named-area-001.html	pass
-css/css-grid/placement/grid-placement-unknown-named-grid-line-001.html	fail	panic: runtime error: index out of range [-1]
+css/css-grid/placement/grid-placement-unknown-named-grid-line-001.html	pass
 css/css-grid/subgrid/align-self-baseline-with-subgrid-mbp.html	fail	div.first-baseline offsetTop: got 1 want 31
 css/css-grid/subgrid/alignment-in-subgridded-axes-001.html	pass
 css/css-grid/subgrid/placement-invalidation-001.html	needs-js	script logic: ; let grid = document.getElementById("grid"); let item = doc…
