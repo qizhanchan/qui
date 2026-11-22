@@ -1002,6 +1002,28 @@ func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, con
 		gr.colSize, gr.colGap = fitTracks(gr.colSize, sizes), gap
 		gr.colCollapse = make([]bool, len(gr.colSize))
 	}
+	pctSet := map[*gItem]bool{}
+	for _, it := range pctItems {
+		pctSet[it] = true
+	}
+	for _, it := range gr.items {
+		// Every item's percentages (a replaced item's max-width too)
+		// refer to its grid area's width once the columns are sized.
+		if _, ok := it.w.(*El); !ok {
+			continue
+		}
+		if !pctSet[it] {
+			end := min(it.col+it.colSpan, len(gr.colSize))
+			var aw float32
+			for c := it.col; c < end; c++ {
+				aw += gr.colSize[c]
+				if c > it.col {
+					aw += gr.colGap
+				}
+			}
+			it.w.(*El).cbWidth = aw
+		}
+	}
 	for _, it := range pctItems {
 		end := min(it.col+it.colSpan, len(gr.colSize))
 		var aw float32

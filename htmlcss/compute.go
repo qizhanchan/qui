@@ -359,12 +359,12 @@ type ComputedStyle struct {
 	// stretchSizes: which of width, height, min-/max-width, min-/max-height
 	// are the stretch keyword (stretchW…), resolved like calc(100% - the
 	// margins) once margins and borders are known.
-	stretchSizes uint8
-	minHeightPctOffset, maxHeightPctOffset            float32
-	FlexBasisPct, FlexBasisPctOffset                  float32 // a percentage flex-basis (and its calc() px)   // z-index is an integer, not auto
-	InlineStatic                                      bool    // an inline-level box blockified by absolute/fixed (its static position is on the line)
-	Top, Right, Bottom, Left                          float32
-	HasTop, HasRight, HasBottom, HasLeft              bool
+	stretchSizes                           uint8
+	minHeightPctOffset, maxHeightPctOffset float32
+	FlexBasisPct, FlexBasisPctOffset       float32 // a percentage flex-basis (and its calc() px)   // z-index is an integer, not auto
+	InlineStatic                           bool    // an inline-level box blockified by absolute/fixed (its static position is on the line)
+	Top, Right, Bottom, Left               float32
+	HasTop, HasRight, HasBottom, HasLeft   bool
 	// InsetPct holds percentage insets (top, right, bottom, left) as
 	// fractions of the containing block, resolved at layout time; the
 	// matching Has* is set and the px field stays 0.

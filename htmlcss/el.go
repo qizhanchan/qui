@@ -637,6 +637,13 @@ func (e *El) resolveChildPctMargins(border qui.Size) {
 	if !e.web() || border.W <= 0 {
 		return
 	}
+	gridItems := false
+	if cs := e.lastCS; cs != nil && isGridDisplay(cs.Display) {
+		// Grid items' margins and paddings resolve against their grid
+		// areas (cssGrid); until the tracks are sized their other
+		// percentages see the grid's width.
+		gridItems = true
+	}
 	ins := e.Style().ContentInsets()
 	cbW := max(border.W-ins.Horizontal(), 0)
 	if e.orthogonalRoot() {
@@ -667,6 +674,10 @@ func (e *El) resolveChildPctMargins(border qui.Size) {
 				if ib, isRun := k.(*widgets.InlineBox); isRun {
 					visit(ib.ChildList())
 				}
+				continue
+			}
+			if gridItems {
+				ke.cbWidth = cbW
 				continue
 			}
 			ke.resolvePctBoxes(cbW)
