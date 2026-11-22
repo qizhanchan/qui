@@ -2585,8 +2585,24 @@ func (g cssGrid) AbsoluteContainingBlock(child qui.Widget, padding qui.Rect) (qu
 	y0, y1 := edges(false)
 	r := qui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
 	if geo.rtl {
-		// Mirror the area within the padding box, as the in-flow items are.
-		r.X = padding.X + padding.W - (r.X - padding.X) - r.W
+		// Columns run right to left: a grid line mirrors within the
+		// content box, as the in-flow items do; a padding edge (auto or
+		// an outside line) becomes the opposite padding edge.
+		c := geo.content
+		mirror := func(v float32) float32 {
+			switch v {
+			case padding.X:
+				return padding.X + padding.W
+			case padding.X + padding.W:
+				return padding.X
+			}
+			return 2*c.X + c.W - v
+		}
+		a, b := mirror(x1), mirror(x0)
+		if a > b {
+			a, b = b, a
+		}
+		r.X, r.W = a, b-a
 	}
 	return r, true
 }

@@ -2,7 +2,7 @@
 # Regenerate: QUI_WPT_UPDATE=1 go test ./htmlcss -run TestWPTLayoutBaseline
 #
 # css/css-flexbox                  files  232  pass  131  fail   60  needs-js   41  (pass 131/191 runnable)
-# css/css-grid                     files  567  pass  316  fail  109  needs-js  142  (pass 316/425 runnable)
+# css/css-grid                     files  567  pass  321  fail  104  needs-js  142  (pass 321/425 runnable)
 # css/css-align                    files  107  pass   68  fail   33  needs-js    6  (pass 68/101 runnable)
 # css/css-position                 files    4  pass    1  fail    2  needs-js    1  (pass 1/3 runnable)
 # css/css-sizing                   files   97  pass   21  fail   52  needs-js   24  (pass 21/73 runnable)
@@ -19,7 +19,7 @@
 # css/css-logical                  files    4  pass    0  fail    4  needs-js    0  (pass 0/4 runnable)
 # css/css-align/blocks             files   34  pass   15  fail   13  needs-js    6  (pass 15/28 runnable)
 # merged/03 §5 set                 files  255  pass   66  fail  145  needs-js   44  (pass 66/211 runnable)
-# total                            files 1127  pass  566  fail  334  needs-js  227  (pass 566/900 runnable)
+# total                            files 1127  pass  571  fail  329  needs-js  227  (pass 571/900 runnable)
 #
 css/CSS2/floats/zero-space-between-floats-001.html	pass
 css/CSS2/floats/zero-space-between-floats-002.html	pass
@@ -650,29 +650,29 @@ css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-002.html	
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-003.html	pass
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-004.html	pass
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-005.html	pass
-css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-006.html	fail	div.firstRowFirstColumn offsetLeft: got 167 want 166
+css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-006.html	pass
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-007.html	pass
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-008.html	pass
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-009.html	pass
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-010.html	pass
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-011.html	pass
-css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-012.html	fail	div.firstRowFirstColumn.verticalLR offsetLeft: got 224 want 223
+css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-012.html	pass
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-001.html	pass
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-002.html	pass
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-003.html	pass
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-004.html	pass
-css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-005.html	fail	div.firstRowFirstColumn offsetLeft: got 174 want 173
+css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-005.html	pass
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-006.html	pass
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-007.html	pass
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-008.html	pass
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-009.html	pass
-css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-010.html	fail	div.firstRowFirstColumn.verticalLR offsetLeft: got 224 want 223
+css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-010.html	pass
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-011.html	pass
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-012.html	pass
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-013.html	pass
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-014.html	pass
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-015.html	pass
-css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-016.html	fail	div.secondRowSecondColumn offsetLeft: got 262 want 261
+css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-016.html	pass
 css/css-grid/alignment/grid-self-alignment-stretch-001.html	pass
 css/css-grid/alignment/grid-self-alignment-stretch-002.html	pass
 css/css-grid/alignment/grid-self-alignment-stretch-003.html	pass
