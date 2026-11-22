@@ -2212,7 +2212,8 @@ func (g cssGrid) baselineItems(gr *gGrid) [2]qui.Widget {
 			if isFirst && (firstBase == nil || order(it, firstBase)) {
 				firstBase = it
 			}
-			if isLast && (firstOther == nil || order(it, firstOther)) {
+			// A last-baseline item shares its end row's baseline.
+			if isLast && it.rowSpan == 1 && (firstOther == nil || order(it, firstOther)) {
 				firstOther = it
 			}
 			if firstAny == nil || order(it, firstAny) {
@@ -2223,7 +2224,7 @@ func (g cssGrid) baselineItems(gr *gGrid) [2]qui.Widget {
 			if isLast && (lastBase == nil || order(lastBase, it)) {
 				lastBase = it
 			}
-			if isFirst && (lastOther == nil || order(lastOther, it)) {
+			if isFirst && it.rowSpan == 1 && (lastOther == nil || order(lastOther, it)) {
 				lastOther = it
 			}
 			if lastAny == nil || order(lastAny, it) {
