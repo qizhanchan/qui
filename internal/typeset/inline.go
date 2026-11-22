@@ -2233,7 +2233,9 @@ func DrawInlineLine(canvas gfx.Canvas, layout InlineLayout, li int, origin gfx.R
 			canvas.DrawText(f.Text, r, f.Color, f.Font)
 		}
 		if f.Decoration != 0 {
-			drawDecorationRun(canvas, f.Decoration, r.X, r.W, baseline-plainTextBaseline(f.Font, r.H), r.H, f.Color, f.Font, f.DecorationPaint)
+			text, font, x0 := f.Text, f.Font, r.X
+			ink := func(y0, y1, pad float32) [][2]float32 { return InkGaps(text, font, x0, baseline, y0, y1, pad) }
+			drawDecorationRunInk(canvas, f.Decoration, r.X, r.W, baseline-plainTextBaseline(f.Font, r.H), r.H, f.Color, f.Font, f.DecorationPaint, ink)
 		}
 	}
 }

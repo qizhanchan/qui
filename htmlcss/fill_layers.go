@@ -367,6 +367,7 @@ func resolveAxis(start, length, size float32, pos lenPct, rep fillRepeat) (at, s
 // applyBackgroundImage installs the element's background layers as the
 // box's background shader, and the background color's painting area.
 func (e *El) applyBackgroundImage(cs *ComputedStyle) {
+	e.applyBorderImage(cs)
 	if e.bgImgSrc == "\x00reload" {
 		e.bgImgs = nil
 	}

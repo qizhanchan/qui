@@ -118,6 +118,9 @@ type ComputedStyle struct {
 	// or px when TabSizePx is set. Initial: 8 spaces.
 	TabSize   float32
 	TabSizePx bool
+	// SkipInkNone is text-decoration-skip-ink: none (inherited; auto,
+	// the default, interrupts underlines at glyph ink).
+	SkipInkNone bool
 	// CaptionBottom is caption-side: bottom (inherited; css-tables-3
 	// §caption-side-property). Initial: top.
 	CaptionBottom bool
@@ -186,6 +189,8 @@ type ComputedStyle struct {
 	// bgLayers are the background image layers (fill_layers.go); nil
 	// for none with a border-box color.
 	bgLayers *fillLayers
+	// borderImage is CSS border-image (border_image.go); nil for none.
+	borderImage *borderImageSpec
 	// appliedDeco are the text decorations applied to the element's text
 	// (appliedDecorations); nil for none.
 	appliedDeco           *qui.AppliedDecorations
@@ -1139,6 +1144,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		// white-space is inherited (CSS): a <b> inside a pre keeps
 		// preserving spaces unless it declares its own value.
 		cs.HyphensAuto = parent.HyphensAuto
+		cs.SkipInkNone = parent.SkipInkNone
 		cs.Language = parent.Language
 		cs.NoWrap = parent.NoWrap
 		cs.TextBalance = parent.TextBalance
@@ -1173,6 +1179,9 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 
 	if v, ok := n.Attrs["lang"]; ok {
 		cs.Language = v
+	}
+	if v, ok := m["text-decoration-skip-ink"]; ok {
+		cs.SkipInkNone = strings.EqualFold(strings.TrimSpace(v), "none")
 	}
 	if v, ok := m["hyphens"]; ok {
 		cs.HyphensAuto = strings.TrimSpace(v) == "auto"
@@ -1628,6 +1637,9 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		} else if u, ok := parseCSSURL(v); ok {
 			cs.BackgroundImageURL = u
 		}
+	}
+	if _, ok := m["border-image"]; ok || hasAnyKey(m, borderImageLonghands) {
+		cs.borderImage = parseBorderImage(m, fs)
 	}
 	if _, ok := m["background"]; ok || hasAnyKey(m, backgroundLonghandKeys) {
 		// The layers; Gradient / BackgroundImageURL keep the topmost
@@ -2159,6 +2171,7 @@ func (cs *ComputedStyle) decorationPaint() qui.DecorationPaint {
 		Style:           cs.DecorationStyle,
 		Thickness:       cs.DecorationThickness,
 		UnderlineOffset: cs.UnderlineOffset, HasUnderlineOffset: cs.HasUnderlineOffset,
+		SkipInkNone: cs.SkipInkNone,
 	}
 	// A decorating ancestor's lines keep their own paint: hand the
 	// renderer the whole applied list (only the element's own lines are

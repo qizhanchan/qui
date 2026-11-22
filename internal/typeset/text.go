@@ -109,6 +109,9 @@ type DecorationPaint struct {
 	Thickness          float32             // px; <= 0 = auto (font-derived)
 	UnderlineOffset    float32             // distance from baseline; used when HasUnderlineOffset
 	HasUnderlineOffset bool
+	// SkipInkNone draws underlines and overlines through glyph ink
+	// (text-decoration-skip-ink: none); by default they are interrupted.
+	SkipInkNone bool
 	// Applied, when non-nil, lists every decoration in effect on the
 	// text — the decorating ancestors' and its own (CSS text-decoration
 	// propagation, css-text-decor-3 §2.1) — each with its own lines and
@@ -665,16 +668,38 @@ func plainTextBaseline(fontSpec gfx.Font, lineHeight float32) float32 {
 // (centered ink within the line box), so the underline sits just under the
 // text regardless of extra line-height.
 func drawDecorationRun(canvas gfx.Canvas, deco TextDecoration, x, w, top, lineHeight float32, color gfx.Color, fontSpec gfx.Font, paint DecorationPaint) {
+	drawDecorationRunInk(canvas, deco, x, w, top, lineHeight, color, fontSpec, paint, nil)
+}
+
+// inkGapsFunc returns the x-intervals where the run's glyph ink crosses
+// the band [y0, y1] (text-decoration-skip-ink).
+type inkGapsFunc func(y0, y1, pad float32) [][2]float32
+
+func drawDecorationRunInk(canvas gfx.Canvas, deco TextDecoration, x, w, top, lineHeight float32, color gfx.Color, fontSpec gfx.Font, paint DecorationPaint, ink inkGapsFunc) {
 	if deco == 0 || w <= 0 {
 		return
+	}
+	if paint.SkipInkNone {
+		ink = nil
 	}
 	if paint.Applied != nil {
 		for _, a := range *paint.Applied {
 			p := a.Paint
-			p.Applied = nil
-			drawDecorationRun(canvas, a.Lines, x, w, top, lineHeight, color, fontSpec, p)
+			p.Applied, p.SkipInkNone = nil, paint.SkipInkNone
+			drawDecorationRunInk(canvas, a.Lines, x, w, top, lineHeight, color, fontSpec, p, ink)
 		}
 		return
+	}
+	// skipping draws a line in the pieces between the glyphs' ink.
+	skipping := func(y float32, thickness float32) {
+		pad := max(thickness, 1)
+		parts := [][2]float32{{x, x + w}}
+		if ink != nil {
+			parts = splitByGaps(x, w, ink(y-pad/2, y+thickness+pad/2, pad))
+		}
+		for _, p := range parts {
+			drawDecoLine(canvas, paint.Style, p[0], y, p[1]-p[0], thickness, paint.lineColor(color))
+		}
 	}
 	m := FontMetricsFor(fontSpec)
 	ascent := float32(m.Ascent.Ceil())
@@ -682,8 +707,8 @@ func drawDecorationRun(canvas gfx.Canvas, deco TextDecoration, x, w, top, lineHe
 	if ascent <= 0 {
 		ascent = fontSpec.Size
 	}
-	ink := ascent + descent
-	extra := (lineHeight - ink) / 2
+	inkH := ascent + descent
+	extra := (lineHeight - inkH) / 2
 	if extra < 0 {
 		extra = 0
 	}
@@ -706,13 +731,13 @@ func drawDecorationRun(canvas gfx.Canvas, deco TextDecoration, x, w, top, lineHe
 			// offsets are measured from that same painted baseline.
 			underlineY = top + (lineHeight+ShapedLineCapHeight(fontSpec))/2 + paint.UnderlineOffset
 		}
-		drawDecoLine(canvas, paint.Style, x, underlineY, w, thickness, lineColor)
+		skipping(underlineY, thickness)
 	}
 	if deco&DecorationLineThrough != 0 {
 		drawDecoLine(canvas, paint.Style, x, baseline-ascent*0.32, w, thickness, lineColor)
 	}
 	if deco&DecorationOverline != 0 {
-		drawDecoLine(canvas, paint.Style, x, baseline-ascent, w, thickness, lineColor)
+		skipping(baseline-ascent, thickness)
 	}
 }
 
@@ -1164,4 +1189,12 @@ func trimLeadingWhitespaceIndex(runes []rune, idx int) int {
 		idx++
 	}
 	return idx
+}
+
+// lineColor is the decoration's color: its own, else the text's.
+func (p DecorationPaint) lineColor(text gfx.Color) gfx.Color {
+	if p.HasColor {
+		return p.Color
+	}
+	return text
 }

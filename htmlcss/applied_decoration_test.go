@@ -44,7 +44,7 @@ func TestAppliedDecorations(t *testing.T) {
 // blue underlined link is painted blue.
 func TestAppliedDecorationPaintColor(t *testing.T) {
 	res := RenderDoc(`<body><a id=a>__<span>____</span></a></body>`,
-		`body{margin:0;font:20px sans-serif}a{color:#00f;text-decoration:underline;text-decoration-thickness:3px}span{color:#f00}`, Options{})
+		`body{margin:0;font:20px sans-serif}a{color:#00f;text-decoration:underline;text-decoration-thickness:3px;text-decoration-skip-ink:none}span{color:#f00}`, Options{})
 	res.Root.Layout(qui.Rect{W: 200, H: 40})
 	img := image.NewRGBA(image.Rect(0, 0, 200, 40))
 	res.Root.Draw(qui.NewImageCanvas(img))

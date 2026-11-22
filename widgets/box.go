@@ -114,6 +114,10 @@ type Box struct {
 	// kept where the mask paints coverage (its alpha), as mask-image does.
 	Mask func(canvas Canvas, bounds Rect)
 
+	// BorderImage, when non-nil, paints the CSS border-image for the
+	// border box; when it reports true the border styles are not painted.
+	BorderImage func(canvas Canvas, bounds Rect) bool
+
 	// BlendMode, when not BlendSrcOver, composites the box's whole group
 	// (after its opacity) onto what is behind it with this blend mode
 	// (CSS mix-blend-mode).
@@ -905,6 +909,9 @@ func (b *Box) paintDecorations(canvas Canvas, bounds Rect) {
 	}
 	drawInset(st.Shadow)
 
+	if b.BorderImage != nil && b.BorderImage(canvas, bounds) {
+		return
+	}
 	switch {
 	case hasPerSideBorders(st):
 		rx, ry := b.outerRadii(bounds, st, radius)
