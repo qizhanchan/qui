@@ -279,7 +279,9 @@ type El struct {
 	// Overflow scroll (CSS overflow:auto/scroll): the element hosts a
 	// ScrollView whose inner box carries the real layout + children, while
 	// the element itself keeps its box decorations + fixed/max height.
-	scrollView     *widgets.ScrollView
+	scrollView *widgets.ScrollView
+	// bgScroller is the scroller a fixed / local background repaints with.
+	bgScroller     *widgets.ScrollView
 	scrollInner    *widgets.Box
 	overflowScroll bool
 	lastScrollW    float32

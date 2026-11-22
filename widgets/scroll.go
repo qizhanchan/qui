@@ -83,6 +83,10 @@ type ScrollView struct {
 	// root); ScrollTo still moves it.
 	UserScrollLocked func() bool
 	vpBoxes          []Widget        // fixed / sticky boxes of the content
+	// scrollPainted are content widgets whose painting depends on the
+	// scroll offset (CSS background-attachment: fixed / local): a scroll
+	// repaints them instead of moving their pixels.
+	scrollPainted map[Widget]struct{}
 	tileBoxes        []Widget        // vpBoxes painted into the content tiles (scroll_cache.go)
 
 	// NestedLayer asks for a content cache in a page window (RFC 0005) for

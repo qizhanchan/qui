@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/qizhanchan/qui"
+	"github.com/qizhanchan/qui/widgets"
 )
 
 // Background layers (css-backgrounds-3 §3, RFC 0006 P7 / audit 05 S6):
@@ -35,6 +36,8 @@ type fillLayer struct {
 	// blend is the layer's background-blend-mode: how it blends with the
 	// layers and color below it.
 	blend qui.BlendMode
+	// attach is background-attachment: scroll (""), fixed or local.
+	attach string
 }
 
 // fillLayers is an element's background image layers, first (top) first.
@@ -120,6 +123,10 @@ func parseFillLayers(m map[string]string, fs float32) *fillLayers {
 		l.origin = fillBox(at("origin", i, "padding-box"), "padding-box")
 		l.clip = fillBox(at("clip", i, "border-box"), "border-box")
 		l.blend, _ = qui.BlendModeByName(strings.ToLower(at("blend-mode", i, "normal")))
+		switch a := strings.ToLower(strings.TrimSpace(at("attachment", i, "scroll"))); a {
+		case "fixed", "local":
+			l.attach = a
+		}
 		out.layers = append(out.layers, l)
 	}
 	out.colorClip = out.layers[len(out.layers)-1].clip
@@ -414,17 +421,27 @@ func (e *El) applyBackgroundImage(cs *ComputedStyle) {
 	radius := cs.Radius
 	// One default gradient layer filling the border box (no border): the
 	// gradient itself is the shader.
-	if l := layers[0].l; len(layers) == 1 && l.grad != nil && l.clip == "border-box" && l.size.size == "" && l.blend == qui.BlendSrcOver &&
+	if l := layers[0].l; len(layers) == 1 && l.grad != nil && l.clip == "border-box" && l.size.size == "" && l.blend == qui.BlendSrcOver && l.attach == "" &&
 		l.posX == (lenPct{}) && l.posY == (lenPct{}) && border == (qui.Insets{}) && l.origin != "content-box" {
 		g := l.grad
 		e.Box.BackgroundShader = func(b qui.Rect) qui.Shader { return g.shaderFor(b) }
 		return
+	}
+	scrollDependent := false
+	for _, r := range layers {
+		if r.l.attach != "" {
+			scrollDependent = true
+		}
+	}
+	if !scrollDependent {
+		e.setPaintsWithScroll(nil)
 	}
 	e.Box.BackgroundShader = func(b qui.Rect) qui.Shader {
 		out := fillLayersShader{}
 		for _, r := range layers {
 			l := r.l
 			area := referenceBox(b, l.origin, border, padding, margin)
+			area = e.attachmentArea(l.attach, area)
 			clip := referenceBox(b, l.clip, border, padding, margin)
 			var iw, ih, ratio float32
 			if r.img != nil {
@@ -462,4 +479,57 @@ func canonicalClip(v string) string {
 		return "border-area text"
 	}
 	return strings.Join(f, " ")
+}
+
+// attachmentArea is a layer's positioning area for its
+// background-attachment (css-backgrounds-3 §3.5): fixed positions it in
+// the viewport of the nearest scroller (or the window), local in an
+// element scroller's scrolled content; either way a scroll repaints the
+// element.
+func (e *El) attachmentArea(attach string, area qui.Rect) qui.Rect {
+	switch attach {
+	case "fixed":
+		if sv := enclosingScrollView(e); sv != nil {
+			e.setPaintsWithScroll(sv)
+			return sv.ViewportInContent()
+		}
+		if win := e.Window(); win != nil {
+			sz := win.Size()
+			return qui.Rect{W: sz.W, H: sz.H}
+		}
+	case "local":
+		if sv := e.scrollView; sv != nil {
+			e.setPaintsWithScroll(sv)
+			off := sv.ContentScroll()
+			return qui.Rect{X: area.X - off.X, Y: area.Y - off.Y,
+				W: max(area.W, sv.ContentSize.W), H: max(area.H, sv.ContentSize.H)}
+		}
+	}
+	return area
+}
+
+// enclosingScrollView is the nearest ScrollView above e (its own
+// scroller excluded).
+func enclosingScrollView(e *El) *widgets.ScrollView {
+	for p := e.Parent(); p != nil; p = p.Parent() {
+		if sv, ok := p.(*widgets.ScrollView); ok && sv != e.scrollView {
+			return sv
+		}
+	}
+	return nil
+}
+
+// setPaintsWithScroll registers e with the scroller whose offset its
+// background depends on (nil unregisters).
+func (e *El) setPaintsWithScroll(sv *widgets.ScrollView) {
+	if e.bgScroller == sv {
+		return
+	}
+	if e.bgScroller != nil {
+		e.bgScroller.SetPaintsWithScroll(e, false)
+	}
+	e.bgScroller = sv
+	if sv != nil {
+		sv.SetPaintsWithScroll(e, true)
+	}
 }

@@ -36,6 +36,12 @@ func (s *ScrollView) scrolled(dx, dy float32) {
 	}
 	if !blit || !s.blitScroll(dx, dy, before) {
 		s.Invalidate()
+		return
+	}
+	if win := s.Window(); win != nil {
+		for w := range s.scrollPainted {
+			win.InvalidateRect(PaintBoundsInWindow(w))
+		}
 	}
 }
 
@@ -125,3 +131,41 @@ func iabs(v int) int {
 }
 
 func near(a, b float32) bool { return math.Abs(float64(a-b)) < 0.01 }
+
+// SetPaintsWithScroll records that w's painting depends on the scroll
+// offset (a fixed or local background): a scroll repaints it rather than
+// moving its pixels. on=false removes it.
+func (s *ScrollView) SetPaintsWithScroll(w Widget, on bool) {
+	if on {
+		if s.scrollPainted == nil {
+			s.scrollPainted = map[Widget]struct{}{}
+		}
+		s.scrollPainted[w] = struct{}{}
+	} else {
+		delete(s.scrollPainted, w)
+	}
+}
+
+// ViewportInContent is the visible viewport in the coordinate space its
+// content lays out and paints in (unscrolled): the viewport rect moved
+// by the scroll offsets.
+func (s *ScrollView) ViewportInContent() Rect {
+	vp := s.viewportRect()
+	z := s.zoomFactor()
+	vp.W, vp.H = vp.W/z, vp.H/z
+	if s.Orientation == ScrollHorizontal {
+		vp.X += s.scrollOff
+	} else {
+		vp.Y += s.scrollOff
+		vp.X += s.scrollX
+	}
+	return vp
+}
+
+// ContentScroll is the scroll offset (x, y) of the content.
+func (s *ScrollView) ContentScroll() Point {
+	if s.Orientation == ScrollHorizontal {
+		return Point{X: s.scrollOff}
+	}
+	return Point{X: s.scrollX, Y: s.scrollOff}
+}
