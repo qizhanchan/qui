@@ -578,3 +578,14 @@ P7 未做：margin/inset 等其余长度的插值、drop-shadow 插值；text-de
 font-width、font-synthesis-position、`oblique-only` 在 Chrome 稳定版未开启，按对齐 Chrome 的原则不做，对应用例保持失败。
 
 P7 余下：text-decoration-skip-ink（M45，需要把字形墨迹区间传到装饰绘制）、border-image 绘制（M55）、background-attachment fixed / local（M42，需要滚动时重绘固定背景）、字体按宽度匹配与合成；font-size-adjust 的 from-font（需要字体度量）。
+
+### 2026-11-22 第十轮：P4.0a 片段树接口（主 session）
+
+| 步骤 | 提交 | 结果 |
+|---|---|---|
+| border-image 绘制（M55）、text-decoration-skip-ink（M45） | fa48986 | border-image 按 slice 切成九块画进 border image area（边框盒加 outset），宽度和 stretch / repeat / round / space 按 css-backgrounds-3 §6，图像源可以是 url、image-set 或渐变，画出时取代边框样式。skip-ink：`typeset.InkGaps` 求字形轮廓与下划线 / 上划线带的交集，行内装饰在交集之间断开；`text-decoration-skip-ink: none`（继承）时不断开 |
+| 片段树接口（P4.0a） | qui 1e65f17，q-browser d67fb5b | `fragment.go`：`BoxFragment`（元素、边框盒、边框宽度、子片段）和 `FragmentItem`（行盒，以及行内元素在每一行上的盒），暂由现有 widget 布局生成；`FragmentTree` 按元素索引，给出 client rects、offsetParent（定位祖先、静态元素的 td/th/table、文档 body）和 offset 矩形（相对 offsetParent 的 padding 边，sticky 偏移计入）。q-browser 的 getBoundingClientRect、getClientRects、offset*、offsetParent 改读片段树，按布局代缓存：行内元素每行一个 rect，offsetWidth/Height 不含变换 |
+
+结果：cssom-view 789 → 848，cssom 2950 → 2952，其余基线和语料库不变。container-queries 的 transition-scrollbars 此前碰巧通过：滚动容器里目标的实际宽度是 85px（扣掉滚动条），而容器查询仍按 100px 求值，滚动条出现后不会重新求值。现在几何读到的是真实宽度，这一项改记为已知失败，留到 P4 后续步骤（布局与容器查询的循环）。
+
+验证脚本：新增并行版 `checkpar.sh`（套件之间并发，耗时长的先跑，记录各套件耗时，可按名字筛选只跑相关套件）。
