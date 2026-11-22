@@ -958,11 +958,7 @@ func (f cssFlex) itemBaseline(it *fItem, main float32) {
 		r = qui.Rect{W: it.cross, H: main}
 	}
 	it.w.Layout(r)
-	own := f.cs.WritingMode
-	if it.cs != nil {
-		own = it.cs.WritingMode
-	}
-	it.baseline, it.baseEnd = alignmentBaseline(it.w, f.cs.WritingMode, own, col, col && f.cs.Direction == "rtl", f.lastBaseline(it), it.cross)
+	it.baseline, it.baseEnd = alignmentBaseline(it.w, f.cs, col, col && f.cs.Direction == "rtl", f.lastBaseline(it), it.cross)
 	it.baselineSet = true
 }
 
@@ -975,7 +971,15 @@ func (f cssFlex) itemBaseline(it *fItem, main float32) {
 // writing mode and group follow css-align-3 §9.2 as Blink's
 // baseline_utils does: the item's own mode when its block axis is that
 // axis, else an orthogonal one whose block flow starts at the start edge.
-func alignmentBaseline(w qui.Widget, container, own wmMode, alongX, reversed, last bool, size float32) (b0 float32, endGroup bool) {
+func alignmentBaseline(w qui.Widget, containerCS *ComputedStyle, alongX, reversed, last bool, size float32) (b0 float32, endGroup bool) {
+	container := containerCS.WritingMode
+	own := container
+	var ownCS *ComputedStyle
+	if e, ok := w.(*El); ok && e.lastCS != nil {
+		ownCS = e.lastCS
+		own = ownCS.WritingMode
+	}
+	ownCentral, ownFlipped := ownCS.centralBaseline(), ownCS.flippedLines()
 	bs := spaceMap(own, container).TransformPoint(qui.Point{Y: -1})
 	along := bs.Y
 	if alongX {
@@ -988,7 +992,7 @@ func alignmentBaseline(w qui.Widget, container, own wmMode, alongX, reversed, la
 	startAtStart := !natural || along < 0
 	found := false
 	if natural {
-		q := baseReq{last: last, alongX: alongX, central: own == wmVerticalRL || own == wmVerticalLR}
+		q := baseReq{last: last, alongX: alongX, central: ownCentral, flipped: ownFlipped}
 		if b, ok := boxBaseline(w, 0, q); ok {
 			bb := w.Bounds()
 			if alongX {
@@ -1012,7 +1016,7 @@ func alignmentBaseline(w qui.Widget, container, own wmMode, alongX, reversed, la
 		flipped := natural && own == wmVerticalLR || !natural && alongX && !reversed && !container.vertical()
 		fromStart := size
 		switch {
-		case container == wmVerticalRL || container == wmVerticalLR:
+		case containerCS.centralBaseline():
 			fromStart = size / 2
 		case flipped:
 			fromStart = 0

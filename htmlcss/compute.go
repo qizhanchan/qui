@@ -350,6 +350,9 @@ type ComputedStyle struct {
 	// physical properties were mapped (intoSpace).
 	WritingMode wmMode
 	space       wmMode
+	// SidewaysText: text-orientation: sideways (inherited): vertical text
+	// sets glyphs sideways and keeps the alphabetic baseline dominant.
+	SidewaysText bool
 	// The width keyword and calc offsets of the physical height while the
 	// box sits in a vertical space (intoSpace swaps the axes).
 	heightKeyword, minHeightKeyword, maxHeightKeyword string
@@ -1133,6 +1136,15 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	}
 	if parent != nil {
 		cs.WritingMode = parent.WritingMode
+		cs.SidewaysText = parent.SidewaysText
+	}
+	if v, ok := m["text-orientation"]; ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "sideways", "sideways-right":
+			cs.SidewaysText = true
+		case "mixed", "upright":
+			cs.SidewaysText = false
+		}
 	}
 	if v, ok := m["writing-mode"]; ok {
 		if wm, ok := parseWritingMode(v); ok {

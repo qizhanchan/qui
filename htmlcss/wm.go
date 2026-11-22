@@ -580,3 +580,17 @@ func (cs *ComputedStyle) selfStartFlips() (x, y bool) {
 	}
 	return ix.X > 0, bx.Y > 0
 }
+
+// centralBaseline reports a box whose dominant baseline is central: a
+// vertical writing mode with mixed or upright text orientation
+// (css-inline-3 §dominant-baseline auto); sideways text keeps alphabetic.
+func (cs *ComputedStyle) centralBaseline() bool {
+	return cs != nil && (cs.WritingMode == wmVerticalRL || cs.WritingMode == wmVerticalLR) && !cs.SidewaysText
+}
+
+// flippedLines reports vertical-lr text on the alphabetic baseline: its
+// line-over side is the block-end one, so in the box's logical space the
+// baseline sits mirrored within each line (Blink IsFlippedLinesWritingMode).
+func (cs *ComputedStyle) flippedLines() bool {
+	return cs != nil && cs.WritingMode == wmVerticalLR && cs.SidewaysText
+}

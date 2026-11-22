@@ -340,6 +340,9 @@ func laidOutLastBaseline(w qui.Widget, depth int) (float32, bool) {
 // §dominant-baseline) instead of its alphabetic baseline.
 type baseReq struct {
 	last, alongX, central bool
+	// flipped mirrors the alphabetic baseline within its line (vertical-lr
+	// sideways text, see ComputedStyle.flippedLines).
+	flipped bool
 }
 
 // boxBaseline is w's first or last baseline after layout (css-align-3
@@ -358,6 +361,9 @@ func boxBaseline(w qui.Widget, depth int, q baseReq) (float32, bool) {
 			if q.central {
 				return v.Bounds().Y + ln.Y + ln.Height/2, true
 			}
+			if q.flipped {
+				return v.Bounds().Y + 2*ln.Y + ln.Height - ln.Baseline, true
+			}
 			return v.Bounds().Y + ln.Baseline, true
 		}
 	case *El:
@@ -370,7 +376,7 @@ func boxBaseline(w qui.Widget, depth int, q baseReq) (float32, bool) {
 			// space, turned into this box's.
 			in := q
 			in.alongX = false
-			in.central = cs.WritingMode == wmVerticalRL || cs.WritingMode == wmVerticalLR
+			in.central, in.flipped = cs.centralBaseline(), cs.flippedLines()
 			b, ok := elBaseline(v, depth, in)
 			if !ok || swapsAxes(*m) != q.alongX {
 				return 0, false

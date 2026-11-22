@@ -1931,15 +1931,11 @@ func (g cssGrid) Apply(children []qui.Widget, bounds qui.Rect) {
 				ms, me = m.Top, m.Bottom
 			}
 			p.it.w.Layout(p.r)
-			own := g.cs.WritingMode
-			if p.it.cs != nil {
-				own = p.it.cs.WritingMode
-			}
 			size := p.r.H
 			if inline {
 				size = p.r.W
 			}
-			b0, end := alignmentBaseline(p.it.w, g.cs.WritingMode, own, inline, inline && rtl, a == "last baseline", size)
+			b0, end := alignmentBaseline(p.it.w, g.cs, inline, inline && rtl, a == "last baseline", size)
 			line, span := p.it.row, p.it.rowSpan
 			if inline {
 				line, span = p.it.col, p.it.colSpan
