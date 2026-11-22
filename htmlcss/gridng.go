@@ -611,6 +611,10 @@ type gItem struct {
 	// cached contributions per axis
 	minC, maxC [2]float32
 	haveC      [2]bool
+	// edge is extra room an item of a subgrid needs per axis in its
+	// parent's tracks: the subgrid's margin, border and padding on the
+	// sides where the item sits at the subgrid's edge.
+	edgeLead, edgeTrail [2]float32
 }
 
 // --- the layout engine ---
@@ -619,11 +623,21 @@ type gItem struct {
 type cssGrid struct {
 	el *El
 	cs *ComputedStyle
+	// placeOnly stops build after placement (a subgrid's items placed
+	// for its parent's track sizing).
+	placeOnly bool
+	// subSpan is the number of parent tracks a subgrid spans per axis
+	// (columns, rows) when the caller knows it; else the parent's
+	// geometry says.
+	subSpan [2]int
+	// subNames are the parent's line names over that span, per axis.
+	subNames [2][][]string
 }
 
 // gGrid is a grid laid out for one container size.
 type gGrid struct {
 	items       []*gItem
+	sizing      [2][]*gItem // sizingItems per axis, memoized
 	cols, rows  []gTrack
 	colSize     []float32
 	rowSize     []float32
@@ -767,6 +781,14 @@ func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, con
 	rowN := rowList.autoRepeatCount(h, hDef, st.MinHeight, st.MaxHeight, gr.rowGap)
 	cols, colNames, cFrom, cTo := colList.expand(colN)
 	rows, rowNames, rFrom, rTo := rowList.expand(rowN)
+	// A subgridded axis has exactly the tracks the subgrid spans in its
+	// parent (css-grid-2 §9.2).
+	if n, names := g.subgridSpan(true); n > 0 {
+		cols, colNames, cFrom, cTo = subgridTrackList(n, names, cs.raw["grid-template-columns"])
+	}
+	if n, names := g.subgridSpan(false); n > 0 {
+		rows, rowNames, rFrom, rTo = subgridTrackList(n, names, cs.raw["grid-template-rows"])
+	}
 	// Template areas extend the explicit grid and name lines (§7.3.2);
 	// the tracks past the template are sized by grid-auto-* (§7.6).
 	colTemplate, rowTemplate := len(cols), len(rows)
@@ -961,6 +983,9 @@ func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, con
 	autoRows := parseTrackList(cs.raw["grid-auto-rows"], fs).tracks
 	gr.cols, gr.colCollapse = withImplicit(cols[:colTemplate], autoCols, shiftC, nCols, cFrom, cTo, colList.autoFit, items, true)
 	gr.rows, gr.rowCollapse = withImplicit(rows[:rowTemplate], autoRows, shiftR, nRows, rFrom, rTo, rowList.autoFit, items, false)
+	if g.placeOnly {
+		return gr
+	}
 
 	// Size the tracks: columns, then rows at the columns' widths (§12.1).
 	// A grid item's percentage margins and paddings refer to its grid
@@ -968,6 +993,10 @@ func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, con
 	// sized (they contribute nothing then), the columns' once they are.
 	pctItems := g.pctBoxItems(items, 0)
 	gr.colSize = g.sizeTracks(gr, true, w, wDef, constraint)
+	if sizes, gap, ok := g.subgridTracks(true); ok {
+		gr.colSize, gr.colGap = fitTracks(gr.colSize, sizes), gap
+		gr.colCollapse = make([]bool, len(gr.colSize))
+	}
 	for _, it := range pctItems {
 		end := min(it.col+it.colSpan, len(gr.colSize))
 		var aw float32
@@ -981,7 +1010,79 @@ func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, con
 		it.haveC[1] = false
 	}
 	gr.rowSize = g.sizeTracks(gr, false, h, hDef, 0)
+	if sizes, gap, ok := g.subgridTracks(false); ok {
+		gr.rowSize, gr.rowGap = fitTracks(gr.rowSize, sizes), gap
+		gr.rowCollapse = make([]bool, len(gr.rowSize))
+	}
 	return gr
+}
+
+// isSubgridAxis reports grid-template-columns (column) or -rows: subgrid.
+func isSubgridAxis(cs *ComputedStyle, column bool) bool {
+	if cs == nil || !isGridDisplay(cs.Display) {
+		return false
+	}
+	p := "grid-template-rows"
+	if column {
+		p = "grid-template-columns"
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(cs.raw[p])), "subgrid")
+}
+
+// subgridTracks are a subgrid's tracks in a subgridded axis (css-grid-2
+// §9): its parent grid's used track sizes over the span it occupies, the
+// edge tracks less its own margin, border and padding on that side, and
+// the parent's used gap (content distribution included: its tracks stay
+// aligned with the parent's). ok is false outside a laid-out parent grid
+// — while the parent sizes its tracks the subgrid contributes as an
+// independent grid.
+func (g cssGrid) subgridTracks(column bool) (sizes []float32, gap float32, ok bool) {
+	if !isSubgridAxis(g.cs, column) {
+		return nil, 0, false
+	}
+	p := g.el.ParentEl()
+	if p == nil || p.gridGeom == nil || p.gridGeom.gr == nil {
+		return nil, 0, false
+	}
+	geom := p.gridGeom
+	var it *gItem
+	for _, x := range geom.gr.items {
+		if x.w == qui.Widget(g.el) {
+			it = x
+			break
+		}
+	}
+	if it == nil {
+		return nil, 0, false
+	}
+	src, start, span, gap := geom.gr.colSize, it.col, it.colSpan, geom.colGap
+	if !column {
+		src, start, span, gap = geom.gr.rowSize, it.row, it.rowSpan, geom.rowGap
+	}
+	if start < 0 || start+span > len(src) || span <= 0 {
+		return nil, 0, false
+	}
+	sizes = append([]float32(nil), src[start:start+span]...)
+	st := g.el.Style()
+	ins := st.ContentInsets()
+	lead, trail := st.Margin.Left+ins.Left, st.Margin.Right+ins.Right
+	if !column {
+		lead, trail = st.Margin.Top+ins.Top, st.Margin.Bottom+ins.Bottom
+	} else if geom.rtl {
+		lead, trail = trail, lead
+	}
+	sizes[0] = max(sizes[0]-lead, 0)
+	sizes[len(sizes)-1] = max(sizes[len(sizes)-1]-trail, 0)
+	return sizes, gap, true
+}
+
+// fitTracks takes a subgrid's inherited track sizes for the tracks it
+// placed its items in: the subgridded axis has exactly the inherited
+// tracks (extra implicit ones collapse to nothing).
+func fitTracks(own, inherited []float32) []float32 {
+	out := make([]float32, max(len(own), len(inherited)))
+	copy(out, inherited)
+	return out
 }
 
 // pctBoxItems resolves the percentage margins and paddings of the items
@@ -1082,9 +1183,9 @@ func (o occupancy) mark(c, r, cs, rs int) {
 func (it *gItem) margins(column bool) float32 {
 	m := it.w.Style().Margin
 	if column {
-		return m.Left + m.Right
+		return m.Left + m.Right + it.edgeLead[0] + it.edgeTrail[0]
 	}
-	return m.Top + m.Bottom
+	return m.Top + m.Bottom + it.edgeLead[1] + it.edgeTrail[1]
 }
 
 // span reports an item's start and span on an axis.
@@ -1275,7 +1376,7 @@ func (g cssGrid) sizeTracks(gr *gGrid, column bool, avail float32, definite bool
 	}
 	var entries []entry
 	maxSpan := 1
-	for _, it := range gr.items {
+	for _, it := range g.sizingItems(gr, column) {
 		s, sp := it.span(column)
 		if s+sp > n {
 			continue
@@ -1693,6 +1794,11 @@ func contentOffsets(value string, free float32, n int, gap float32) (start, gapO
 // container's justify-items / align-items and normal to stretch (start
 // for an item with an aspect ratio or a replaced element).
 func (g cssGrid) selfAlign(it *gItem, column bool) string {
+	if isSubgridAxis(it.cs, column) {
+		// A subgrid always fills its area in its subgridded axes
+		// (css-grid-2 §9: its self-alignment is ignored there).
+		return "stretch"
+	}
 	self, items := "justify-self", "justify-items"
 	if !column {
 		self, items = "align-self", "align-items"
@@ -1741,6 +1847,14 @@ func (g cssGrid) Apply(children []qui.Widget, bounds qui.Rect) {
 	rtl := g.cs.Direction == "rtl"
 	cx, cgap := contentOffsets(physicalToLogical(g.cs.raw["justify-content"], rtl), bounds.W-totalW, colsUsed, gr.colGap)
 	ry, rgap := contentOffsets(g.cs.raw["align-content"], bounds.H-totalH, rowsUsed, gr.rowGap)
+	// A subgrid's own content distribution is ignored in its subgridded
+	// axes (css-grid-2 §9.5): its tracks follow the parent's.
+	if isSubgridAxis(g.cs, true) {
+		cx, cgap = 0, gr.colGap
+	}
+	if isSubgridAxis(g.cs, false) {
+		ry, rgap = 0, gr.rowGap
+	}
 	colPos := trackPositions(gr.colSize, gr.colCollapse, cgap, bounds.X+cx)
 	rowPos := trackPositions(gr.rowSize, gr.rowCollapse, rgap, bounds.Y+ry)
 	g.el.gridGeom = &gridGeom{gr: gr, colPos: colPos, rowPos: rowPos, colGap: cgap, rowGap: rgap, content: bounds, rtl: rtl}
@@ -2199,4 +2313,180 @@ func (g cssGrid) AbsoluteContainingBlock(child qui.Widget, padding qui.Rect) (qu
 		r.X = padding.X + padding.W - (r.X - padding.X) - r.W
 	}
 	return r, true
+}
+
+// sizingItems are the items whose contributions size the tracks of one
+// axis: the grid's items, except that a subgrid in that axis gives way to
+// its own items, placed in the parent's tracks it spans (css-grid-2 §9.1,
+// "the subgrid's items participate in the parent's track sizing").
+func (g cssGrid) sizingItems(gr *gGrid, column bool) []*gItem {
+	ax := 0
+	if !column {
+		ax = 1
+	}
+	if gr.sizing[ax] != nil {
+		return gr.sizing[ax]
+	}
+	out := make([]*gItem, 0, len(gr.items))
+	for _, it := range gr.items {
+		sub, ok := it.w.(*El)
+		if !ok || !isSubgridAxis(it.cs, column) {
+			out = append(out, it)
+			continue
+		}
+		subs := subgridItems(sub, it, column, [2][][]string{lineNamesOver(gr.colAxis.names, it.col, it.colSpan), lineNamesOver(gr.rowAxis.names, it.row, it.rowSpan)})
+		if subs == nil {
+			out = append(out, it)
+			continue
+		}
+		out = append(out, subs...)
+	}
+	gr.sizing[ax] = out
+	return out
+}
+
+// subgridItems places a subgrid's in-flow children and translates them
+// into the parent's tracks along one axis (nil when it has none). A child
+// that is a subgrid in that axis too gives way to its own items, and so
+// on down.
+func subgridItems(sub *El, parent *gItem, column bool, parentNames [2][][]string) []*gItem {
+	cs := sub.lastCS
+	if cs == nil {
+		return nil
+	}
+	var kids []qui.Widget
+	for _, k := range sub.ChildList() {
+		if ke, ok := k.(*El); ok && (ke.displayNone || ke.lastCS == nil || ke.lastCS.Position == "absolute" || ke.lastCS.Position == "fixed") {
+			continue
+		}
+		kids = append(kids, k)
+	}
+	if len(kids) == 0 {
+		return nil
+	}
+	pStart, pSpan := parent.span(column)
+	sg := cssGrid{el: sub, cs: cs, placeOnly: true}
+	sg.subSpan = [2]int{parent.colSpan, parent.rowSpan}
+	sg.subNames = parentNames
+	sgr := sg.build(kids, 0, 0, false, false, -1)
+	st := sub.Style()
+	ins := st.ContentInsets()
+	lead, trail := st.Margin.Left+ins.Left, st.Margin.Right+ins.Right
+	if !column {
+		lead, trail = st.Margin.Top+ins.Top, st.Margin.Bottom+ins.Bottom
+	}
+	ax := 0
+	if !column {
+		ax = 1
+	}
+	var out []*gItem
+	for _, it := range sgr.items {
+		c := *it
+		c.haveC = [2]bool{}
+		c.edgeLead, c.edgeTrail = [2]float32{}, [2]float32{}
+		s, n := c.span(column)
+		s = min(max(s, 0), pSpan-1)
+		n = max(min(n, pSpan-s), 1)
+		if s == 0 {
+			c.edgeLead[ax] = parent.edgeLead[ax] + lead
+		}
+		if s+n == pSpan {
+			c.edgeTrail[ax] = parent.edgeTrail[ax] + trail
+		}
+		// The other axis is the subgrid's own: the item spans the whole
+		// subgrid there as far as the parent's sizing is concerned.
+		if column {
+			c.col, c.colSpan = pStart+s, n
+			c.row, c.rowSpan = parent.row, parent.rowSpan
+		} else {
+			c.row, c.rowSpan = pStart+s, n
+			c.col, c.colSpan = parent.col, parent.colSpan
+		}
+		if ce, ok := c.w.(*El); ok && isSubgridAxis(c.cs, column) {
+			nn := [2][][]string{lineNamesOver(sgr.colAxis.names, it.col, it.colSpan), lineNamesOver(sgr.rowAxis.names, it.row, it.rowSpan)}
+			if nested := subgridItems(ce, &c, column, nn); nested != nil {
+				out = append(out, nested...)
+				continue
+			}
+		}
+		out = append(out, &c)
+	}
+	return out
+}
+
+// subgridSpan is how many parent tracks this grid spans in a subgridded
+// axis, and the parent's line names over them (0 when the axis is not
+// subgridded or the parent is unknown).
+func (g cssGrid) subgridSpan(column bool) (int, [][]string) {
+	if !isSubgridAxis(g.cs, column) {
+		return 0, nil
+	}
+	ax := 0
+	if !column {
+		ax = 1
+	}
+	if g.subSpan[ax] > 0 {
+		return g.subSpan[ax], g.subNames[ax]
+	}
+	p := g.el.ParentEl()
+	if p == nil || p.gridGeom == nil || p.gridGeom.gr == nil {
+		return 0, nil
+	}
+	pg := p.gridGeom.gr
+	for _, x := range pg.items {
+		if x.w == qui.Widget(g.el) {
+			if column {
+				return x.colSpan, lineNamesOver(pg.colAxis.names, x.col, x.colSpan)
+			}
+			return x.rowSpan, lineNamesOver(pg.rowAxis.names, x.row, x.rowSpan)
+		}
+	}
+	return 0, nil
+}
+
+// lineNamesOver copies the names of lines start..start+n.
+func lineNamesOver(names [][]string, start, n int) [][]string {
+	out := make([][]string, n+1)
+	for i := range out {
+		if j := start + i; j >= 0 && j < len(names) {
+			out[i] = append([]string(nil), names[j]...)
+		}
+	}
+	return out
+}
+
+// subgridTrackList is the explicit track list of a subgridded axis: n
+// tracks, sized by the parent (auto stands in while placing), with the
+// parent's line names plus the subgrid's own <line-name-list> (css-grid-2
+// §9.3).
+func subgridTrackList(n int, inherited [][]string, src string) (tracks []gTrack, names [][]string, from, to int) {
+	tracks = make([]gTrack, n)
+	for i := range tracks {
+		tracks[i] = gTrack{min: gTrackFn{kind: gAuto}, max: gTrackFn{kind: gAuto}}
+	}
+	names = make([][]string, n+1)
+	for i := range names {
+		if i < len(inherited) {
+			names[i] = append(names[i], inherited[i]...)
+		}
+	}
+	rest := strings.TrimSpace(src)
+	if len(rest) >= 7 {
+		rest = strings.TrimSpace(rest[7:]) // after "subgrid"
+	}
+	line := 0
+	for line <= n {
+		open := strings.IndexByte(rest, '[')
+		if open < 0 {
+			break
+		}
+		cl := strings.IndexByte(rest[open:], ']')
+		if cl < 0 {
+			break
+		}
+		names[line] = append(names[line], strings.Fields(rest[open+1:open+cl])...)
+		rest = rest[open+cl+1:]
+		line++
+	}
+	return tracks, names, 0, 0
 }
