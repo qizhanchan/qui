@@ -28,7 +28,7 @@ func ParseFontPaletteValues(text string) (FontPaletteValues, bool) {
 		return out, false
 	}
 	pre := nonWS(at.Prelude)
-	if len(pre) != 1 || pre[0].Type != csssyntax.Ident || !strings.HasPrefix(pre[0].Value, "--") || len(pre[0].Value) < 3 {
+	if len(pre) != 1 || pre[0].Type != csssyntax.Ident || !strings.HasPrefix(pre[0].Value, "--") {
 		return out, false
 	}
 	out.Name = pre[0].Value
@@ -100,15 +100,10 @@ func paletteOverrides(vs []csssyntax.ComponentValue) (string, bool) {
 		}
 		ct := csssyntax.SerializeComponentValues(g[1:])
 		low := strings.ToLower(ct)
-		if strings.Contains(low, "currentcolor") || strings.Contains(low, "light-dark(") || !CSSSupports("color", ct) {
+		if strings.Contains(low, "currentcolor") || strings.Contains(low, "light-dark(") || hasSystemColor(g[1:]) || !CSSSupports("color", ct) {
 			return "", false
 		}
-		n := &valueNormalizer{colorish: true}
-		c, ok := n.normalize(ct)
-		if !ok {
-			c = ct
-		}
-		out = append(out, strconv.Itoa(int(g[0].Num))+" "+c)
+		out = append(out, strconv.Itoa(int(g[0].Num))+" "+SerializeSpecified("color", ct))
 	}
 	return strings.Join(out, ", "), len(out) > 0
 }
@@ -128,4 +123,24 @@ func serializeIdent(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// systemColors are the CSS system color keywords (css-color-4 §6.2),
+// which an absolute color may not use.
+var systemColors = map[string]bool{"accentcolor": true, "accentcolortext": true, "activetext": true,
+	"buttonborder": true, "buttonface": true, "buttontext": true, "canvas": true, "canvastext": true,
+	"field": true, "fieldtext": true, "graytext": true, "highlight": true, "highlighttext": true,
+	"linktext": true, "mark": true, "marktext": true, "selecteditem": true, "selecteditemtext": true,
+	"visitedtext": true}
+
+func hasSystemColor(vs []csssyntax.ComponentValue) bool {
+	for i := range vs {
+		if vs[i].Type == csssyntax.Ident && systemColors[strings.ToLower(vs[i].Value)] {
+			return true
+		}
+		if hasSystemColor(vs[i].Children) {
+			return true
+		}
+	}
+	return false
 }

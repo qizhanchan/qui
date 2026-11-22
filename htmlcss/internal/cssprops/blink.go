@@ -263,9 +263,10 @@ var blinkTypes = map[string]string{
 	"display-outside":   `block | inline`,
 	"display-internal":  `table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-text`,
 	"baseline-position": `[ first | last ]? baseline`,
-	// Chrome mixes exactly two colors / palettes.
+	// Chrome mixes exactly two colors; palette-mix() takes any number of
+	// palettes (css-fonts-5 §font-palette).
 	"color-mix()":   `color-mix( <color-interpolation-method>? , [ <color> && <percentage [0,100]>? ] , [ <color> && <percentage [0,100]>? ] )`,
-	"palette-mix()": `palette-mix( <color-interpolation-method> , [ <'font-palette'> && <percentage [0,100]>? ] , [ <'font-palette'> && <percentage [0,100]>? ] )`,
+	"palette-mix()": `palette-mix( [ <color-interpolation-method> , ]? [ <'font-palette'> && <percentage [0,100]>? ]# )`,
 	// Legacy prefixed gradients (Chrome parses the pre-standard syntax:
 	// the direction names the start side, no "to").
 	"-webkit-linear-gradient()":           `-webkit-linear-gradient( [ [ <angle> | [ left | right ] || [ top | bottom ] ] , ]? <color-stop-list> )`,

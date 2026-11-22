@@ -25,6 +25,16 @@ func canonicalFontProp(prop, v string, specified bool) (string, bool) {
 		return canonicalFontFamily(v), true
 	case "font-feature-settings":
 		return canonicalFeatureSettings(v, !specified), true
+	case "font-variation-settings":
+		if !specified {
+			return canonicalVariationSettings(v), true
+		}
+	case "font-weight":
+		if !specified {
+			if f, ok := parseFloat(v); ok && (f < 1 || f > 1000) {
+				return fmtNum(float64(max(1, min(1000, f)))), true
+			}
+		}
 	case "font-language-override":
 		// The tag's trailing spaces are padding (css-fonts-4 §6.13).
 		if s, ok := unquoteCSS(v); ok {
@@ -32,6 +42,8 @@ func canonicalFontProp(prop, v string, specified bool) (string, bool) {
 		}
 	case "font-synthesis":
 		return orderedKeywords(v, []string{"weight", "style", "small-caps", "position"}), true
+	case "font-variant-alternates":
+		return canonicalAlternates(v), true
 	case "font-variant-east-asian":
 		return orderedKeywords(v, []string{"jis78", "jis83", "jis90", "jis04", "simplified", "traditional",
 			"full-width", "proportional-width", "ruby"}), true
@@ -53,9 +65,16 @@ func canonicalFontProp(prop, v string, specified bool) (string, bool) {
 		return canonicalFontPalette(v, !specified), true
 	case "font-size-adjust":
 		f := strings.Fields(v)
+		if !specified && len(f) > 0 {
+			if n, ok := parseFloat(f[len(f)-1]); ok && n < 0 {
+				f[len(f)-1] = "0"
+				v = strings.Join(f, " ")
+			}
+		}
 		if len(f) == 2 && strings.EqualFold(f[0], "ex-height") {
 			return f[1], true // ex-height is the default metric
 		}
+		return v, true
 	}
 	return v, false
 }
@@ -201,12 +220,11 @@ func canonicalFontPalette(v string, computed bool) string {
 
 func paletteMixText(c *csssyntax.ComponentValue, computed bool) (string, bool) {
 	groups := splitCommas(c.Children)
-	if len(groups) != 2 && len(groups) != 3 {
+	if len(groups) == 0 {
 		return "", false
 	}
 	method := ""
-	if len(groups) == 3 {
-		in := nonWS(groups[0])
+	if in := nonWS(groups[0]); len(in) > 0 && in[0].IsIdent("in") {
 		if len(in) < 2 || !in[0].IsIdent("in") || in[1].Type != csssyntax.Ident {
 			return "", false
 		}
@@ -227,10 +245,12 @@ func paletteMixText(c *csssyntax.ComponentValue, computed bool) (string, bool) {
 		}
 		groups = groups[1:]
 	}
-	var names [2]string
-	var pct [2]float64
-	var has [2]bool
-	var raw [2]string
+	n := len(groups)
+	names := make([]string, n)
+	pct := make([]float64, n)
+	has := make([]bool, n)
+	raw := make([]string, n)
+	anyRaw := false
 	for i, g := range groups {
 		for _, t := range nonWS(g) {
 			switch {
@@ -244,7 +264,7 @@ func paletteMixText(c *csssyntax.ComponentValue, computed bool) (string, bool) {
 					}
 					pct[i], has[i] = mv.B, true
 				} else {
-					raw[i], has[i] = csssyntax.SerializeComponentValues([]csssyntax.ComponentValue{t}), true
+					raw[i], has[i], anyRaw = csssyntax.SerializeComponentValues([]csssyntax.ComponentValue{t}), true, true
 				}
 			case t.Type == csssyntax.Function && strings.EqualFold(t.Value, "palette-mix") && names[i] == "":
 				s, ok := paletteMixText(&t, computed)
@@ -265,21 +285,36 @@ func paletteMixText(c *csssyntax.ComponentValue, computed bool) (string, bool) {
 			return "", false
 		}
 	}
-	pctText := func(i int) string {
-		if raw[i] != "" {
-			return raw[i]
+	if !anyRaw {
+		// Missing percentages share what the given ones leave of 100%.
+		missing, sum := 0, 0.0
+		for i := range pct {
+			if has[i] {
+				sum += pct[i]
+			} else {
+				missing++
+			}
 		}
-		return fmtNum(pct[i]) + "%"
-	}
-	switch {
-	case raw[0] != "" || raw[1] != "":
-	case has[0] && !has[1]:
-		pct[1], has[1] = 100-pct[0], true
-	case has[1] && !has[0]:
-		pct[0], has[0] = 100-pct[1], true
-	}
-	if has[0] && has[1] && raw[0] == "" && raw[1] == "" && pct[0] == 50 && pct[1] == 50 {
-		has = [2]bool{}
+		if missing > 0 && missing < n {
+			share := max(0, 100-sum) / float64(missing)
+			for i := range pct {
+				if !has[i] {
+					pct[i], has[i] = share, true
+				}
+			}
+		}
+		// All equal to an even split of 100%: none is written.
+		even := true
+		for i := range pct {
+			if !has[i] || pct[i] != 100/float64(n) {
+				even = false
+			}
+		}
+		if even || missing == n {
+			for i := range has {
+				has[i] = false
+			}
+		}
 	}
 	parts := []string{}
 	if method != "" {
@@ -288,9 +323,75 @@ func paletteMixText(c *csssyntax.ComponentValue, computed bool) (string, bool) {
 	for i := range names {
 		p := names[i]
 		if has[i] {
-			p += " " + pctText(i)
+			if raw[i] != "" {
+				p += " " + raw[i]
+			} else {
+				p += " " + fmtNum(pct[i]) + "%"
+			}
 		}
 		parts = append(parts, p)
 	}
 	return "palette-mix(" + strings.Join(parts, ", ") + ")", true
+}
+
+// canonicalVariationSettings is a computed font-variation-settings: one
+// value per axis (the rightmost wins), sorted by tag.
+func canonicalVariationSettings(v string) string {
+	if strings.EqualFold(strings.TrimSpace(v), "normal") {
+		return "normal"
+	}
+	vals := map[string]string{}
+	var tags []string
+	for _, p := range splitTopLevel(v, ',') {
+		f := fieldsTopLevel(strings.TrimSpace(p))
+		if len(f) != 2 {
+			return v
+		}
+		if _, seen := vals[f[0]]; !seen {
+			tags = append(tags, f[0])
+		}
+		vals[f[0]] = f[1]
+	}
+	slices.Sort(tags)
+	out := make([]string, len(tags))
+	for i, t := range tags {
+		out[i] = t + " " + vals[t]
+	}
+	return strings.Join(out, ", ")
+}
+
+// alternatesOrder is font-variant-alternates' serialization order (Chrome
+// writes the grammar's order).
+var alternatesOrder = []string{"stylistic", "historical-forms", "styleset", "character-variant",
+	"swash", "ornaments", "annotation"}
+
+// canonicalAlternates writes font-variant-alternates' items in grammar
+// order; v unchanged when it holds anything else.
+func canonicalAlternates(v string) string {
+	items := map[string]string{}
+	for _, c := range nonWS(csssyntax.ParseComponentValues(v)) {
+		var name string
+		switch c.Type {
+		case csssyntax.Ident:
+			name = strings.ToLower(c.Value)
+		case csssyntax.Function:
+			name = strings.ToLower(c.Value)
+		default:
+			return v
+		}
+		if _, dup := items[name]; dup || !slices.Contains(alternatesOrder, name) {
+			return v
+		}
+		items[name] = csssyntax.SerializeComponentValues([]csssyntax.ComponentValue{c})
+	}
+	var out []string
+	for _, k := range alternatesOrder {
+		if s, ok := items[k]; ok {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return v
+	}
+	return strings.Join(out, " ")
 }

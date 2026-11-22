@@ -2,7 +2,10 @@ package htmlcss
 
 import (
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/qizhanchan/qui/htmlcss/internal/csssyntax"
 )
 
 // expandShorthands rewrites a few CSS shorthands into the longhand
@@ -385,8 +388,20 @@ func expandFontVariant(v string, m map[string]string) {
 	case "none":
 		vals["font-variant-ligatures"] = []string{"none"}
 	default:
-		for _, tok := range strings.Fields(low) {
-			prop, ok := fontVariantLonghandOf[tok]
+		for _, c := range nonWS(csssyntax.ParseComponentValues(strings.TrimSpace(v))) {
+			tok := csssyntax.SerializeComponentValues([]csssyntax.ComponentValue{c})
+			prop, ok := "", false
+			switch c.Type {
+			case csssyntax.Ident:
+				tok = strings.ToLower(tok)
+				prop, ok = fontVariantLonghandOf[tok]
+			case csssyntax.Function:
+				// stylistic() swash() ornaments() annotation() styleset()
+				// character-variant() belong to font-variant-alternates.
+				if slices.Contains(alternatesOrder, strings.ToLower(c.Value)) {
+					prop, ok = "font-variant-alternates", true
+				}
+			}
 			if !ok {
 				return
 			}

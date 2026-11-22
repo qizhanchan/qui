@@ -11,10 +11,13 @@ package htmlcss
 // value list: anything else could not be the one declaration the call
 // names (a value such as "red) or (x" would otherwise rewrite the test).
 func CSSSupports(property, value string) bool {
-	if !isSupportsIdent(property) || !balancedComponents(value) {
+	closers, ok := balancedComponents(value)
+	if !isSupportsIdent(property) || !ok {
 		return false
 	}
-	return supportsMatches("(" + property + ": " + value + ")")
+	// Blocks left open at the end of the value close there, as they do
+	// when CSS is parsed (css-syntax-3 §5.4.8).
+	return supportsMatches("(" + property + ": " + value + closers + ")")
 }
 
 // CSSSupportsCondition answers the one-argument form,
@@ -44,9 +47,10 @@ func isSupportsIdent(s string) bool {
 }
 
 // balancedComponents reports whether v parses as a component value list
-// with every (), [] and {} block closed and no stray closer or top-level
-// semicolon outside a string (css-syntax-3 §5.4.7–§5.4.9).
-func balancedComponents(v string) bool {
+// with no stray closer or top-level semicolon outside a string
+// (css-syntax-3 §5.4.7–§5.4.9), and returns the closers of the blocks
+// still open at its end (which the end of input closes).
+func balancedComponents(v string) (string, bool) {
 	var stack []byte
 	var quote byte
 	for i := 0; i < len(v); i++ {
@@ -58,7 +62,7 @@ func balancedComponents(v string) bool {
 			case quote:
 				quote = 0
 			case '\n':
-				return false // bad-string token
+				return "", false // bad-string token
 			}
 			continue
 		}
@@ -72,14 +76,18 @@ func balancedComponents(v string) bool {
 		case ')', ']', '}':
 			open := map[byte]byte{')': '(', ']': '[', '}': '{'}[c]
 			if len(stack) == 0 || stack[len(stack)-1] != open {
-				return false
+				return "", false
 			}
 			stack = stack[:len(stack)-1]
 		case ';':
 			if len(stack) == 0 {
-				return false
+				return "", false
 			}
 		}
 	}
-	return len(stack) == 0
+	var closers []byte
+	for i := len(stack) - 1; i >= 0; i-- {
+		closers = append(closers, map[byte]byte{'(': ')', '[': ']', '{': '}'}[stack[i]])
+	}
+	return string(closers), true
 }

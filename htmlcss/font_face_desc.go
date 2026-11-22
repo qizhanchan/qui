@@ -1,6 +1,7 @@
 package htmlcss
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/qizhanchan/qui/htmlcss/internal/csssyntax"
@@ -32,9 +33,47 @@ func fontFaceDescriptor(name, value string) (string, bool) {
 	case "size-adjust":
 		v := strings.TrimSpace(value)
 		return v, nonNegativePercentage(v)
+	case "font-stretch", "font-width":
+		v := strings.TrimSpace(value)
+		return v, validFontFaceWidth(v)
 	}
 	return value, true
 }
+
+// validFontFaceWidth is the @font-face width grammar: `auto |
+// <'font-width'>{1,2}` with each a keyword or a non-negative percentage.
+func validFontFaceWidth(v string) bool {
+	vs := nonWS(csssyntax.ParseComponentValues(v))
+	if len(vs) == 1 && vs[0].IsIdent("auto") {
+		return true
+	}
+	if len(vs) == 0 || len(vs) > 2 {
+		return false
+	}
+	for _, c := range vs {
+		switch c.Type {
+		case csssyntax.Ident:
+			if !fontWidthKeywords[strings.ToLower(c.Value)] {
+				return false
+			}
+		case csssyntax.Percentage:
+			if c.Num < 0 {
+				return false
+			}
+		case csssyntax.Function:
+			if !strings.Contains(csssyntax.SerializeComponentValues([]csssyntax.ComponentValue{c}), "%") {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+var fontWidthKeywords = map[string]bool{"normal": true, "ultra-condensed": true, "extra-condensed": true,
+	"condensed": true, "semi-condensed": true, "semi-expanded": true, "expanded": true,
+	"extra-expanded": true, "ultra-expanded": true}
 
 func nonNegativePercentage(v string) bool {
 	vs := nonWS(csssyntax.ParseComponentValues(v))
@@ -54,7 +93,20 @@ func fontFaceSrc(value string) (string, bool) {
 	for _, comp := range splitCommas(csssyntax.ParseComponentValues(value)) {
 		vs := nonWS(comp)
 		if validFontSrcComponent(vs) {
-			kept = append(kept, csssyntax.SerializeComponentValues(trimWS(comp)))
+			comp = trimWS(comp)
+			for i := range comp {
+				if comp[i].Type == csssyntax.Function && strings.EqualFold(comp[i].Value, "tech") {
+					// Tech keywords serialize lowercased, as Chrome keeps them.
+					kids := slices.Clone(comp[i].Children)
+					for j := range kids {
+						if kids[j].Type == csssyntax.Ident {
+							kids[j].Value = strings.ToLower(kids[j].Value)
+						}
+					}
+					comp[i].Children = kids
+				}
+			}
+			kept = append(kept, csssyntax.SerializeComponentValues(comp))
 		}
 	}
 	if len(kept) == 0 {

@@ -2,7 +2,6 @@ package htmlcss
 
 import (
 	"math"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -150,6 +149,35 @@ func computeValue(prop, v string, cs, parent *ComputedStyle) string {
 		v, low = strings.Join(out, ", "), strings.ToLower(strings.Join(out, ", "))
 	case "font-family":
 		return normalizeList(v)
+	case "font-size-adjust":
+		// from-font computes to the used font's own ratio for the metric
+		// (css-fonts-5 §3.1); ex-height is the default metric.
+		if f := strings.Fields(low); len(f) > 0 && f[len(f)-1] == "from-font" {
+			metric := "ex-height"
+			if len(f) == 2 {
+				metric = f[0]
+			}
+			font := fontFrom(cs)
+			var m fontUnitMetrics
+			mm := m.of(font)
+			size := font.Size
+			ratio := float32(0)
+			switch metric {
+			case "ex-height":
+				ratio = mm.ex / size
+			case "cap-height":
+				ratio = mm.capHt / size
+			case "ch-width":
+				ratio = mm.ch / size
+			case "ic-width", "ic-height":
+				ratio = mm.ic / size
+			}
+			n := fmtNum(float64(ratio))
+			if metric == "ex-height" {
+				return n
+			}
+			return metric + " " + n
+		}
 	case "word-spacing":
 		if low == "normal" {
 			return "0px" // css-text-4: normal computes to zero
@@ -257,6 +285,9 @@ func computeFontWeight(v string, parent *ComputedStyle) string {
 	}
 	n := &valueNormalizer{}
 	if out, ok := n.normalize(v); ok {
+		if f, ok := parseFloat(out); ok && (f < 1 || f > 1000) {
+			return fmtNum(float64(max(1, min(1000, f)))) // css-fonts-4 §2.2 range
+		}
 		return out
 	}
 	return v
@@ -433,7 +464,7 @@ func (n *valueNormalizer) item(c *csssyntax.ComponentValue, b *strings.Builder) 
 			return
 		}
 		if name == "calc" && n.specified {
-			if s, ok := specifiedCalcSum(c.Children); ok {
+			if s, ok := canonicalSpecifiedCalc(c.Children); ok {
 				b.WriteString(s)
 				return
 			}
@@ -778,112 +809,4 @@ func nonNegativeProp(prop string) bool {
 		return true
 	}
 	return false
-}
-
-// specifiedCalcSum serializes a specified calc() that is a sum of
-// numeric terms (each optionally scaled by plain numbers) the way Chrome
-// does (css-values-4 §10.13): like units combined, terms sorted (number,
-// percentage, then units by name), the first term carrying its sign.
-// false for anything else (nested functions, unresolvable products).
-func specifiedCalcSum(vs []csssyntax.ComponentValue) (string, bool) {
-	sums := map[string]float64{}
-	var order []string
-	var terms [][]csssyntax.ComponentValue
-	var signs []float64
-	sign := 1.0
-	var cur []csssyntax.ComponentValue
-	for i := range vs {
-		c := vs[i]
-		if c.Type == csssyntax.Whitespace {
-			continue
-		}
-		if (c.IsDelim('+') || c.IsDelim('-')) && len(cur) > 0 {
-			terms, signs = append(terms, cur), append(signs, sign)
-			cur, sign = nil, 1
-			if c.IsDelim('-') {
-				sign = -1
-			}
-			continue
-		}
-		cur = append(cur, c)
-	}
-	if len(cur) == 0 {
-		return "", false
-	}
-	terms, signs = append(terms, cur), append(signs, sign)
-	for k, t := range terms {
-		val, unit := 1.0, ""
-		haveUnit := false
-		op := byte('*')
-		for j, c := range t {
-			if j%2 == 1 {
-				switch {
-				case c.IsDelim('*'):
-					op = '*'
-				case c.IsDelim('/'):
-					op = '/'
-				default:
-					return "", false
-				}
-				continue
-			}
-			var n float64
-			switch c.Type {
-			case csssyntax.Number:
-				n = c.Num
-			case csssyntax.Dimension, csssyntax.Percentage:
-				if haveUnit || op == '/' {
-					return "", false
-				}
-				haveUnit, n = true, c.Num
-				unit = "%"
-				if c.Type == csssyntax.Dimension {
-					unit = strings.ToLower(c.Unit())
-				}
-			default:
-				return "", false
-			}
-			if op == '/' {
-				if n == 0 {
-					return "", false
-				}
-				val /= n
-			} else {
-				val *= n
-			}
-		}
-		if len(t)%2 == 0 {
-			return "", false
-		}
-		if _, ok := sums[unit]; !ok {
-			order = append(order, unit)
-		}
-		sums[unit] += signs[k] * val
-	}
-	rank := func(u string) string {
-		switch u {
-		case "":
-			return "0"
-		case "%":
-			return "1"
-		}
-		return "2" + u
-	}
-	slices.SortFunc(order, func(a, b string) int { return strings.Compare(rank(a), rank(b)) })
-	var b strings.Builder
-	b.WriteString("calc(")
-	for i, u := range order {
-		v := sums[u]
-		if i > 0 {
-			if v < 0 {
-				b.WriteString(" - ")
-				v = -v
-			} else {
-				b.WriteString(" + ")
-			}
-		}
-		b.WriteString(fmtNum(v) + u)
-	}
-	b.WriteByte(')')
-	return b.String(), true
 }
