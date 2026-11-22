@@ -638,10 +638,12 @@ P7 余下：text-decoration-skip-ink（M45，需要把字形墨迹区间传到�
 | 表格行与行组成为盒子（P4 第 7 项第一步） | a45c63b | 行组包含行、行包含单元格（css-tables-3 §2.2）；表格算法放好每个单元格、行和行组，各部分按表格的结果布置子元素（`tablePartLayout`）；行自己绘制背景。TestDOMLayout 的 `qui:table-row-box` 差距关闭 |
 | css-tables-3 列宽分配（第二步） | 14d43b6 | `table_columns.go`：按 Blink table_layout_utils（BSD）的做法，单元格 min / max（基于内容，指定宽度约束 max）、Encompass 合并到列、跨列单元格按跨度从窄到宽分配（含百分比）、百分比总和封顶 100%、带百分比下界的 GRIDMIN / GRIDMAX，可分配宽度按 min / percentage / specified / max 四个猜测值插值（§3.9.3）；auto 宽度的表格测量为 min(max(GRIDMIN, avail), GRIDMAX) |
 
-结果：WPT check-layout 283 → 514/900（grid/alignment 31 → 153、css-flexbox/alignment 3 → 9…），无回退。语料库 MEAN pos 83.5 → 83.8、size 94.2 → 95.1（postgres-docs 100%，stripe 89.7 → 95.9，wiki-zh size 58.4 → 84.7）。q-browser 基线：container-queries 的 percentage-padding-orthogonal 两条此前因忽略 writing-mode 碰巧通过，现在是已知失败（正交流百分比 padding 的循环，需要 Chrome 式的二次布局），同文件另两条转为通过。
+| 表格宽度下界、高度分配、命中、rtl | qui 0aaa02d、5dd2786、7a503f1，q-browser f91d979 | 表格的 used width 不小于 GRIDMIN（css-tables-3 §3.9.2）；表格高于行的自然高度时，多出的高度按行高比例分给所有行；行与行组不是命中目标（q-browser 的 elementsFromPoint 也跳过它们）；rtl 表格的列从右排起 |
+
+结果：WPT check-layout 283 → 516/900，cssom-view 849 → 930（grid/alignment 31 → 153、css-flexbox/alignment 3 → 9…），无回退。语料库 MEAN pos 83.5 → 83.8、size 94.2 → 95.1（postgres-docs 100%，stripe 89.7 → 95.9，wiki-zh size 58.4 → 84.7）。q-browser 基线：container-queries 的 percentage-padding-orthogonal 两条此前因忽略 writing-mode 碰巧通过，现在是已知失败（正交流百分比 padding 的循环，需要 Chrome 式的二次布局），同文件另两条转为通过。
 
 P4 余下：
-- 表格：行高算法（行 / 行组 / 表格高度分配、rowspan）、caption 宽度、fixed 布局按规范重写、TableBorders 冲突解析（第 7 项余下部分）；
+- 表格：rowspan 的高度分配、行组自身的高度、caption 宽度、fixed 布局按规范重写、TableBorders 冲突解析、竖排表格（buildTable 早于书写模式边界返回）、改 class 切换 direction 后单元格不重新排列（增量失效）；
 - 对齐：grid/alignment 余下多为垂直模式下 abspos 的 static position、margin 的 auto 与 safe 溢出；css-align/blocks、css-sizing/stretch；
 - 竖排文字的字形：`text-orientation: upright`（CJK 直立）未做，vertical-lr 的逐行翻转未做（几何正确，字形朝向错）；
 - P4.0b–e（DocumentView 按片段树绘制、命中与 AX 迁到片段、布局树、去掉逐元素 widget）未开始。
