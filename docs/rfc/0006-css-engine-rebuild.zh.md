@@ -369,6 +369,16 @@ D3 对第 6 节的影响：P4 开头新增 **P4.0 三层结构**，作为其余�
   - 跨元素选区、AX snapshot、agent click/fill 的现有测试改写后通过；
   - 不再存在逐元素的 widget。
 
+**P4.0 的分阶段做法（2026-11-22 定）。** 现有布局分散在 qui 的 widget 布局引擎（layout_flow / layout_flex / layout_grid 等）和 htmlcss 的 flexng、gridng、table 里，htmlcss 本身约 7 万行，不能一次替换。按“先立片段树接口，再换它的生产者”的顺序推进，每一步都保持 golden、基线和语料库不回退：
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| 4.0a 片段树接口 | `fragment.go`：`BoxFragment`（元素、边框盒、边框宽度、子片段）与 `FragmentItem`（行、文本、行内元素在每行上的盒）。暂时由现有 widget 布局的结果生成（适配器），按布局代缓存。几何读取（getBoundingClientRect、getClientRects、offset* / client*、offsetParent、elementFromPoint）改为读片段树 | cssom-view 不回退且上升；行内元素按行给出多个 client rect |
+| 4.0b DocumentView 绘制 | 每个文档一个宿主 widget，按 Appendix E 的阶段把片段树画成显示列表；逐元素 widget 不再自己绘制。fixed / sticky 和滚动容器成为独立的层，滚动时只重绘需要的层（解决滚动时固定导航栏闪掉、M42） | 131 对 golden 像素一致；语料库不回退 |
+| 4.0c 命中、事件、焦点、选区、AX | 命中测试在片段树上按绘制顺序进行，得到 `El` 后按 DOM 三阶段分发；焦点、跨元素选区、AX snapshot、agent 的 `@N` 都指向 `El` | 现有选区、AX、agent click/fill 测试改写后通过 |
+| 4.0d 布局树与 block / inline 算法 | 从 DOM 建布局树（匿名盒、伪元素、display:contents）；block 流和行内排版直接产出片段；flex、grid、table 暂时用适配器包住现有实现 | 布局 golden、WPT check-layout 不回退 |
+| 4.0e 去掉逐元素 widget | `El` 不再内嵌 `widgets.Box`；替换元素（video、canvas、iframe、表单控件过渡期）作为嵌入 widget 由片段定位 | 不再存在逐元素 widget；内存显著下降（tailwindcss.com 现在约 1.5GB） |
+
 D2 并入 P4 第 7 项，不再依赖 GridLayout。
 
 ## 9. 实施记录
