@@ -95,6 +95,42 @@ func (e *El) buildTable(cs *ComputedStyle) {
 	if nCols == 0 {
 		nCols = 1
 	}
+	colWidths := gatherColWidths(e, cs)
+	// table-layout: fixed applies only to a table with a width
+	// (css-tables-3 §3.9.3.1: an auto width uses the auto algorithm).
+	fixedLayout := strings.EqualFold(strings.TrimSpace(cs.raw["table-layout"]), "fixed") &&
+		(!e.web() || cs.HasWidth || cs.WidthPct > 0 || cs.WidthKeyword != "")
+	if e.web() && !fixedLayout { // fixed layout does not merge columns
+		// Track merging (css-tables-3 §3.4.2 step 2): a column no cell
+		// originates in and no <col> defines merges into the one before;
+		// spanning cells span one track fewer, and no spacing sits there.
+		keep := make([]bool, nCols)
+		keep[0] = true
+		for _, p := range places {
+			keep[p.col] = true
+		}
+		for c := 0; c < nCols && c < len(colWidths); c++ {
+			keep[c] = true
+		}
+		idx := make([]int, nCols+1)
+		n := 0
+		for c := 0; c < nCols; c++ {
+			idx[c] = n
+			if keep[c] {
+				n++
+			}
+		}
+		idx[nCols] = n
+		if n < nCols {
+			for i := range places {
+				p := &places[i]
+				end := idx[min(p.col+p.cspan, nCols)]
+				p.col = idx[p.col]
+				p.cspan = max(end-p.col, 1)
+			}
+			nCols = n
+		}
+	}
 
 	// Column widths are resolved per layout pass by tableLayout; here we only
 	// record the <col> widths. Rows are always auto (tallest cell).
@@ -104,12 +140,9 @@ func (e *El) buildTable(cs *ComputedStyle) {
 		rowOffset: dataOffset,
 		cols:      make([]colWidth, nCols),
 		fill:      cs.HasWidth || cs.WidthPct > 0,
-		// table-layout: fixed applies only to a table with a width
-		// (css-tables-3 §3.9.3.1: an auto width uses the auto algorithm).
-		fixed: strings.EqualFold(strings.TrimSpace(cs.raw["table-layout"]), "fixed") &&
-			(!e.web() || cs.HasWidth || cs.WidthPct > 0 || cs.WidthKeyword != ""),
+		fixed:     fixedLayout,
 	}
-	copy(tl.cols, gatherColWidths(e, cs))
+	copy(tl.cols, colWidths)
 
 	nDataRows := len(rows)
 	if nDataRows < 1 {
