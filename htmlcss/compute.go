@@ -443,7 +443,7 @@ type ComputedStyle struct {
 	// customProps is this node's CSS custom-property table (--x → value),
 	// inherited from the parent and overridden by the node's own
 	// declarations. Propagated to children so var() resolves down the tree.
-	customProps   map[string]string
+	customProps   *propTable
 	customPropsID *byte
 }
 
@@ -1012,7 +1012,7 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 			}
 		}
 		if !own && len(parents) > 0 && parents[0] != nil {
-			inherited, exists := parents[0].customProps[name]
+			inherited, exists := parents[0].customProps.get(name)
 			if def.Inherited || exists && inherited == def.Initial || !exists && def.Initial == "" {
 				// The inherited table already carries the initial value.
 				// Keep sharing it instead of materializing every registered

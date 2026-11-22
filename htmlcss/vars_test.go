@@ -111,7 +111,7 @@ func TestVarWideKeywordAfterSubstitution(t *testing.T) {
 	want := []string{"from-parent", "from-parent", "layer-a-value", "layer-a-value", "from-parent"}
 	for i, w := range want {
 		cs := styles[nthOfTag(dom, "div", i+1)]
-		if got := cs.customProps["--x"]; got != w {
+		if got := cpGet(cs.customProps, "--x"); got != w {
 			t.Errorf("div %d: --x = %q, want %q", i+1, got, w)
 		}
 	}

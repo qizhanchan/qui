@@ -23,7 +23,7 @@ func (eng *StyleEngine) stylesEqual(a, b *ComputedStyle) bool {
 		pair := customPropPair{a.customPropsID, b.customPropsID}
 		same, known := eng.customEqual[pair]
 		if !known || pair.a == nil || pair.b == nil {
-			same = maps.Equal(a.customProps, b.customProps)
+			same = propTablesEqual(a.customProps, b.customProps)
 			if pair.a != nil && pair.b != nil {
 				if eng.customEqual == nil {
 					eng.customEqual = map[customPropPair]bool{}

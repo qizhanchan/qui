@@ -201,14 +201,11 @@ func writeSVGEl(b *strings.Builder, e *El, root bool) {
 // resolveAttrVars substitutes var() in an attribute value from the
 // element's computed custom properties.
 func (e *El) resolveAttrVars(v string) (string, bool) {
-	var props map[string]string
+	var props *propTable
 	if e.lastCS != nil {
 		props = e.lastCS.customProps
 	}
-	if props == nil {
-		props = map[string]string{}
-	}
-	r := varResolver{done: props}
+	r := varResolver{done: map[string]string{}, base: props}
 	return r.substitute(v)
 }
 

@@ -305,14 +305,14 @@ func decodeRegistration(s string) PropertyDef {
 // absolutizeRegistered rewrites the relative lengths of the declared
 // registered properties in a custom property table (a copy when anything
 // changes: tables are shared with descendants).
-func absolutizeRegistered(props, hidden map[string]string, c *unitContext, em float32, vp viewportSize) (map[string]string, bool) {
+func absolutizeRegistered(props *propTable, hidden map[string]string, c *unitContext, em float32, vp viewportSize) (*propTable, bool) {
 	var out map[string]string
 	for k, enc := range hidden {
 		name, ok := strings.CutPrefix(k, "\x00reg\x00")
 		if !ok {
 			continue
 		}
-		v, has := props[name]
+		v, has := props.get(name)
 		if !has {
 			continue
 		}
@@ -327,15 +327,12 @@ func absolutizeRegistered(props, hidden map[string]string, c *unitContext, em fl
 			continue
 		}
 		if out == nil {
-			out = make(map[string]string, len(props))
-			for kk, vv := range props {
-				out[kk] = vv
-			}
+			out = map[string]string{}
 		}
 		out[name] = nv
 	}
 	if out == nil {
 		return props, false
 	}
-	return out, true
+	return (&propTable{parent: props, own: out}).layer(), true
 }

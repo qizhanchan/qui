@@ -58,16 +58,18 @@ func TestRegisteredComputedValues(t *testing.T) {
 .p { font-size: 10px; --len: 2em; --col: 12px }
 .c { font-size: 20px; --col: var(--len) }`))
 	p, c := styles[nthOfTag(dom, "div", 0)], styles[nthOfTag(dom, "div", 1)]
-	if got := p.customProps["--len"]; got != "20px" {
+	if got := cpGet(p.customProps, "--len"); got != "20px" {
 		t.Errorf("parent --len = %q, want 20px", got)
 	}
-	if got := c.customProps["--len"]; got != "20px" {
+	if got := cpGet(c.customProps, "--len"); got != "20px" {
 		t.Errorf("child --len = %q, want inherited 20px", got)
 	}
-	if got := p.customProps["--col"]; got != "red" {
+	if got := cpGet(p.customProps, "--col"); got != "red" {
 		t.Errorf("parent --col = %q, want initial red (12px is not a color)", got)
 	}
-	if got := c.customProps["--col"]; got != "red" {
+	if got := cpGet(c.customProps, "--col"); got != "red" {
 		t.Errorf("child --col = %q, want initial red after substitution", got)
 	}
 }
+
+func cpGet(t *propTable, k string) string { v, _ := t.get(k); return v }

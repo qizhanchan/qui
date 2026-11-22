@@ -336,11 +336,11 @@ func containerEnv(width float32) mqEnv {
 // queries; Chrome supports custom properties only).
 func containerStyleQuery(c *Node) func(name, value string, hasValue bool) mqResult {
 	return func(name, value string, hasValue bool) mqResult {
-		var props map[string]string
+		var props *propTable
 		if c.live != nil && c.live.lastCS != nil {
 			props = c.live.lastCS.customProps
 		}
-		v, ok := props[name]
+		v, ok := props.get(name)
 		if !hasValue {
 			return mqBool(ok && strings.TrimSpace(v) != "")
 		}

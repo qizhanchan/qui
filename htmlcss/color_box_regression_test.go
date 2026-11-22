@@ -136,16 +136,17 @@ func TestNotListAndRelativeHas(t *testing.T) {
 }
 
 func TestVarCyclesAreInvalid(t *testing.T) {
-	props := buildCustomProps(nil, map[string]string{
+	table := buildCustomProps(nil, map[string]string{
 		"--a": "var(--b)", "--b": "var(--a)", "--ok": "var(--base)", "--base": "4px",
 	})
+	props := table.flat()
 	if _, ok := props["--a"]; ok {
 		t.Error("--a is in a cycle and must be invalid")
 	}
 	if props["--ok"] != "4px" {
 		t.Errorf("--ok = %q, want 4px", props["--ok"])
 	}
-	out := resolveMapVars(map[string]string{"color": "var(--a, red)", "width": "var(--a)"}, props)
+	out := resolveMapVars(map[string]string{"color": "var(--a, red)", "width": "var(--a)"}, table)
 	if out["color"] != "red" {
 		t.Errorf("color = %q, want the fallback red", out["color"])
 	}
@@ -157,7 +158,7 @@ func TestVarCyclesAreInvalid(t *testing.T) {
 	for i := 1; i <= 30; i++ {
 		m["--v"+strconv.Itoa(i)] = "var(--v" + strconv.Itoa(i-1) + ") var(--v" + strconv.Itoa(i-1) + ")"
 	}
-	if v, ok := buildCustomProps(nil, m)["--v30"]; ok {
+	if v, ok := buildCustomProps(nil, m).get("--v30"); ok {
 		t.Errorf("--v30 resolved to %d bytes, want invalid", len(v))
 	}
 }

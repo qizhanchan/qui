@@ -1,6 +1,7 @@
 package htmlcss
 
 import (
+	"maps"
 	"strconv"
 	"strings"
 
@@ -28,12 +29,93 @@ const maxVarExpansion = 64 << 10
 // custom property shares its parent's (a page styled through a few dozen
 // tokens on its root would otherwise copy them into every element).
 // varResolver only writes into the fresh table built here.
-func buildCustomProps(parent *ComputedStyle, m map[string]string) map[string]string {
+func buildCustomProps(parent *ComputedStyle, m map[string]string) *propTable {
 	props, _ := buildCustomPropTable(parent, m)
 	return props
 }
 
-func buildCustomPropTable(parent *ComputedStyle, m map[string]string, reverts ...map[string]string) (map[string]string, *byte) {
+// propTable is a node's custom-property table: what it sets (or removes)
+// as a layer over its parent's table, shared, never written once built —
+// Blink's StyleInheritedVariables keep a shared root the same way. A page
+// that sets a few hundred tokens on every element (Tailwind's
+// `*, ::before, ::after { --tw-…: … }`) would otherwise copy the whole
+// table into every node.
+type propTable struct {
+	parent *propTable
+	own    map[string]string
+	gone   map[string]bool // removed at this layer (initial, invalid)
+	depth  int
+}
+
+// maxPropDepth bounds lookups: a deeper layer is flattened.
+const maxPropDepth = 8
+
+func (t *propTable) get(k string) (string, bool) {
+	for ; t != nil; t = t.parent {
+		if v, ok := t.own[k]; ok {
+			return v, true
+		}
+		if t.gone[k] {
+			return "", false
+		}
+	}
+	return "", false
+}
+
+// flat returns the merged table (a fresh map).
+func (t *propTable) flat() map[string]string {
+	out := map[string]string{}
+	var walk func(t *propTable)
+	walk = func(t *propTable) {
+		if t == nil {
+			return
+		}
+		walk(t.parent)
+		for k := range t.gone {
+			delete(out, k)
+		}
+		for k, v := range t.own {
+			out[k] = v
+		}
+	}
+	walk(t)
+	return out
+}
+
+// propTableOf builds a one-layer table from a map.
+func propTableOf(m map[string]string) *propTable {
+	if m == nil {
+		return nil
+	}
+	return &propTable{own: m}
+}
+
+// layer finishes a layer built over parent: shared as-is when it changes
+// nothing, flattened when the chain grows too deep.
+func (t *propTable) layer() *propTable {
+	if len(t.own) == 0 && len(t.gone) == 0 {
+		return t.parent
+	}
+	if t.parent != nil {
+		t.depth = t.parent.depth + 1
+	}
+	if t.depth > maxPropDepth {
+		return &propTable{own: t.flat()}
+	}
+	return t
+}
+
+func propTablesEqual(a, b *propTable) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return maps.Equal(a.flat(), b.flat())
+}
+
+func buildCustomPropTable(parent *ComputedStyle, m map[string]string, reverts ...map[string]string) (*propTable, *byte) {
 	own := false
 	for k := range m {
 		if strings.HasPrefix(k, "--") {
@@ -41,27 +123,22 @@ func buildCustomPropTable(parent *ComputedStyle, m map[string]string, reverts ..
 			break
 		}
 	}
-	if parent != nil && parent.customProps != nil && (!own || sameCustomProps(parent.customProps, m)) {
-		return parent.customProps, parent.customPropsID
-	}
-	props := map[string]string{}
+	var base *propTable
 	if parent != nil {
-		// Inherited values were resolved on the parent: no var() left.
-		for k, v := range parent.customProps {
-			props[k] = v
-		}
+		base = parent.customProps
 	}
-	r := varResolver{done: props, raw: map[string]string{}}
-	if parent != nil {
-		r.parent = parent.customProps
+	if base != nil && (!own || sameCustomProps(base, m)) {
+		return base, parent.customPropsID
 	}
+	t := &propTable{parent: base, own: map[string]string{}, gone: map[string]bool{}}
+	r := varResolver{done: t.own, base: base, gone: t.gone, raw: map[string]string{}, parent: base}
 	if len(reverts) > 0 {
 		r.reverts = reverts[0]
 	}
 	for k, v := range m {
 		if strings.HasPrefix(k, "--") {
 			if v == "initial" {
-				delete(props, k)
+				t.gone[k] = true
 				continue
 			}
 			if v == "inherit" || v == "unset" {
@@ -69,16 +146,22 @@ func buildCustomPropTable(parent *ComputedStyle, m map[string]string, reverts ..
 			}
 			if hasSubstitution(v) {
 				r.raw[k] = v
-				delete(props, k)
+				t.gone[k] = true // until it resolves
 			} else {
-				props[k] = v
+				t.own[k] = v
 			}
 		}
 	}
 	for k := range r.raw {
-		r.resolveProp(k) // stores into props (r.done) or leaves it out
+		r.resolveProp(k) // stores into t.own or leaves it out
 	}
-	return props, new(byte)
+	for k := range t.own {
+		delete(t.gone, k)
+	}
+	if !own {
+		return base, new(byte)
+	}
+	return t.layer(), new(byte)
 }
 
 // resolveMapVars returns a copy of m with var() substituted in every
@@ -86,9 +169,9 @@ func buildCustomPropTable(parent *ComputedStyle, m map[string]string, reverts ..
 // value whose var() can't be resolved (unset with no fallback) is invalid
 // at computed-value time and dropped, so the property inherits or takes
 // its initial value instead of reaching interpret as literal `var(...)`.
-func resolveMapVars(m, props map[string]string) map[string]string {
+func resolveMapVars(m map[string]string, props *propTable) map[string]string {
 	out := make(map[string]string, len(m))
-	r := varResolver{done: props}
+	r := varResolver{done: map[string]string{}, base: props}
 	for k, v := range m {
 		if strings.HasPrefix(k, "--") {
 			continue // custom props aren't consumed as normal properties
@@ -119,12 +202,14 @@ func resolveMapVars(m, props map[string]string) map[string]string {
 // declarations still containing var(); visiting detects cycles.
 type varResolver struct {
 	done    map[string]string
+	base    *propTable      // resolved values inherited from above (read only)
+	gone    map[string]bool // set to initial or unresolved here: not inherited
 	raw     map[string]string
 	stack   []string // custom properties being substituted (the guards)
 	cyclic  map[string]bool
 	invalid map[string]bool
 
-	parent  map[string]string // the parent's custom properties (inherit)
+	parent  *propTable        // the parent's custom properties (inherit)
 	reverts map[string]string // customRevertKey → rolled-back value
 }
 
@@ -141,8 +226,14 @@ func (r *varResolver) resolveProp(name string) (string, bool) {
 		return v, true
 	}
 	raw, ok := r.raw[name]
-	if !ok || r.invalid[name] {
-		return "", false // unset or known-bad
+	if !ok {
+		if !r.gone[name] {
+			return r.base.get(name)
+		}
+		return "", false
+	}
+	if r.invalid[name] {
+		return "", false // known-bad
 	}
 	for i, g := range r.stack {
 		if g == name {
@@ -166,7 +257,7 @@ func (r *varResolver) resolveProp(name string) (string, bool) {
 		// when it inherits, else its initial value.
 		if def := decodeRegistration(enc); !ok || !def.registeredSyntax().matches(v) {
 			v, ok = def.Initial, def.Initial != ""
-			if pv, has := r.parent[name]; def.Inherited && has {
+			if pv, has := r.parent.get(name); def.Inherited && has {
 				v, ok = pv, true
 			}
 		}
@@ -197,12 +288,12 @@ func (r *varResolver) wideKeyword(name, v string) (string, bool) {
 		case "initial":
 			return "", false
 		case "inherit", "unset":
-			pv, ok := r.parent[name]
+			pv, ok := r.parent.get(name)
 			return pv, ok
 		}
 		back, ok := r.reverts[customRevertKey(kw, name)]
 		if !ok || back == revertedAway {
-			pv, ok := r.parent[name]
+			pv, ok := r.parent.get(name)
 			return pv, ok
 		}
 		if hasSubstitution(back) {
@@ -433,7 +524,7 @@ func splitVarArgs(inner string) (name, fallback string) {
 // on every element; sharing the parent's (read-only) table then avoids a
 // full copy per element. A value containing var() is resolved per element,
 // so it never counts as the same.
-func sameCustomProps(inherited, m map[string]string) bool {
+func sameCustomProps(inherited *propTable, m map[string]string) bool {
 	for k, v := range m {
 		if !strings.HasPrefix(k, "--") {
 			continue
@@ -441,7 +532,7 @@ func sameCustomProps(inherited, m map[string]string) bool {
 		if hasSubstitution(v) {
 			return false
 		}
-		if pv, ok := inherited[k]; !ok || pv != v {
+		if pv, ok := inherited.get(k); !ok || pv != v {
 			return false
 		}
 	}

@@ -62,12 +62,12 @@ func TestStyleEqualityCoversComputedFields(t *testing.T) {
 
 func TestStyleEqualityComparesSharedVariableTables(t *testing.T) {
 	eng := &StyleEngine{}
-	a := &ComputedStyle{customProps: map[string]string{"--theme": "red"}, customPropsID: new(byte)}
-	b := &ComputedStyle{customProps: map[string]string{"--theme": "red"}, customPropsID: new(byte)}
+	a := &ComputedStyle{customProps: propTableOf(map[string]string{"--theme": "red"}), customPropsID: new(byte)}
+	b := &ComputedStyle{customProps: propTableOf(map[string]string{"--theme": "red"}), customPropsID: new(byte)}
 	if !eng.stylesEqual(a, b) || len(eng.customEqual) != 1 {
 		t.Fatal("equal theme tables were not memoized")
 	}
-	c := &ComputedStyle{customProps: map[string]string{"--theme": "blue"}, customPropsID: new(byte)}
+	c := &ComputedStyle{customProps: propTableOf(map[string]string{"--theme": "blue"}), customPropsID: new(byte)}
 	if eng.stylesEqual(a, c) {
 		t.Fatal("changed CSS variable ignored")
 	}

@@ -187,7 +187,8 @@ func (cs *ComputedStyle) Var(name string) string {
 	if !strings.HasPrefix(name, "--") {
 		name = "--" + name
 	}
-	return cs.customProps[name]
+	v, _ := cs.customProps.get(name)
+	return v
 }
 
 // ColorVar parses a custom property as a color (ok false when unset or
