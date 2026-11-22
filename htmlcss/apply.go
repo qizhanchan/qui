@@ -392,8 +392,9 @@ func applyPositioning(box positionedBox, cs *ComputedStyle, forceContainingBlock
 		absolutePosition.InlineStatic = cs.InlineStatic
 		cbRTL := cs.ParentDirection == "rtl"
 		absolutePosition.RTL = cbRTL
-		absolutePosition.JustifySelf, absolutePosition.JustifyOverflow = absSelfAlign(cs.JustifySelfValue, true, cbRTL, cs.Direction == "rtl")
-		absolutePosition.AlignSelf, absolutePosition.AlignOverflow = absSelfAlign(cs.raw["align-self"], false, cbRTL, cs.Direction == "rtl")
+		flipX, flipY := cs.selfStartFlips()
+		absolutePosition.JustifySelf, absolutePosition.JustifyOverflow = absSelfAlign(cs.JustifySelfValue, true, cbRTL, flipX)
+		absolutePosition.AlignSelf, absolutePosition.AlignOverflow = absSelfAlign(cs.raw["align-self"], false, cbRTL, flipY)
 	}
 	vpp := qui.ViewportNone
 	switch cs.Position {
@@ -414,7 +415,7 @@ func applyPositioning(box positionedBox, cs *ComputedStyle, forceContainingBlock
 // (css-align-3 §6.1, §6.2): auto is normal; start / end follow the
 // containing block's direction, self-start / self-end the box's own; the
 // baselines fall back to the containing block's start / end.
-func absSelfAlign(v string, inline, cbRTL, selfRTL bool) (qui.SelfAlign, qui.OverflowAlign) {
+func absSelfAlign(v string, inline, cbRTL, selfFlip bool) (qui.SelfAlign, qui.OverflowAlign) {
 	v = strings.ToLower(strings.TrimSpace(v))
 	ov := qui.OverflowAlignDefault
 	switch {
@@ -431,7 +432,10 @@ func absSelfAlign(v string, inline, cbRTL, selfRTL bool) (qui.SelfAlign, qui.Ove
 		return start, end
 	}
 	cbStart, cbEnd := sides(cbRTL)
-	selfStart, selfEnd := sides(selfRTL)
+	selfStart, selfEnd := start, end
+	if selfFlip {
+		selfStart, selfEnd = end, start
+	}
 	switch v {
 	case "center":
 		return qui.SelfAlignCenter, ov

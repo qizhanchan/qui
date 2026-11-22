@@ -760,7 +760,8 @@ func (e *El) FlowJustify() qui.FlowJustify {
 		return qui.FlowJustify{}
 	}
 	rtl := cs.ParentDirection == "rtl"
-	a, ov := absSelfAlign(cs.JustifySelfValue, true, rtl, cs.Direction == "rtl")
+	flip, _ := cs.selfStartFlips()
+	a, ov := absSelfAlign(cs.JustifySelfValue, true, rtl, flip)
 	return qui.FlowJustify{Align: a, Overflow: ov, RTL: rtl}
 }
 

@@ -61,6 +61,10 @@ type fItem struct {
 	// baseline offset from its border-box top; valid when baselineSet.
 	baseline    float32
 	baselineSet bool
+	// baseEnd: its baseline-sharing group aligns at the line's cross end
+	// (css-align-3 §9.2): a last baseline, or a first baseline whose block
+	// flow starts at the cross end.
+	baseEnd bool
 }
 
 type fLine struct {
@@ -574,12 +578,10 @@ func (f cssFlex) layout(children []qui.Widget, mainSize, crossSize float32, main
 	}
 	// §9.4 step 8: baseline-aligned items of a row share their line's
 	// baselines; their extents above / below them size the line.
-	if !f.column() {
-		for _, ln := range lines {
-			for _, it := range ln.items {
-				if f.baselineAligned(it) {
-					f.itemBaseline(it, it.target)
-				}
+	for _, ln := range lines {
+		for _, it := range ln.items {
+			if f.baselineAligned(it) {
+				f.itemBaseline(it, it.target)
 			}
 		}
 	}
@@ -597,7 +599,7 @@ func (f cssFlex) layout(children []qui.Widget, mainSize, crossSize float32, main
 			}
 			above := it.m[2] + it.baseline
 			below := it.cross + it.m[3] - it.baseline
-			if f.lastBaseline(it) {
+			if it.baseEnd {
 				lastA, lastD = max(lastA, above), max(lastD, below)
 			} else {
 				firstA, firstD = max(firstA, above), max(firstD, below)
@@ -897,7 +899,7 @@ func (f cssFlex) alignCross(ln *fLine) {
 	var firstA, lastD float32
 	for _, it := range ln.items {
 		if it.baselineSet && !it.autoM[2] && !it.autoM[3] {
-			if f.lastBaseline(it) {
+			if it.baseEnd {
 				lastD = max(lastD, it.cross+it.m[3]-it.baseline)
 			} else {
 				firstA = max(firstA, it.m[2]+it.baseline)
@@ -906,7 +908,7 @@ func (f cssFlex) alignCross(ln *fLine) {
 	}
 	for _, it := range ln.items {
 		if it.baselineSet && !it.autoM[2] && !it.autoM[3] {
-			if f.lastBaseline(it) {
+			if it.baseEnd {
 				it.crossPos = ln.cross - lastD - it.baseline
 			} else {
 				it.crossPos = firstA - it.baseline
@@ -943,27 +945,84 @@ func (f cssFlex) baselineAligned(it *fItem) bool {
 func (f cssFlex) lastBaseline(it *fItem) bool { return f.alignSelf(it) == "last baseline" }
 
 // itemBaseline lays the item out at its used size and reads its first (or
-// last) baseline; an item without one gets a baseline synthesized from its
-// border box's line-under edge (css-align-3 §9.1).
+// last) baseline across the cross axis, as an offset from its border box's
+// cross-start edge; an item without one in that axis gets a baseline
+// synthesized from its border box (css-align-3 §9.1). The baseline's
+// writing mode and sharing group follow css-align-3 §9.2 (Blink's
+// baseline_utils): the item's own mode when its block axis is the cross
+// axis, else an orthogonal one whose block flow starts at the cross start.
 func (f cssFlex) itemBaseline(it *fItem, main float32) {
+	col := f.column()
 	r := qui.Rect{W: main, H: it.cross}
-	it.w.Layout(r)
-	var b float32
-	var ok bool
-	if f.lastBaseline(it) {
-		b, ok = laidOutLastBaseline(it.w, 0)
-	} else {
-		b, ok = laidOutFirstBaseline(it.w, 0)
+	if col {
+		r = qui.Rect{W: it.cross, H: main}
 	}
-	if !ok {
-		b = it.cross
-	} else {
-		b -= it.w.Bounds().Y
-		if e, isEl := it.w.(*El); isEl && e.lastCS != nil && (e.lastCS.OverflowClip || e.overflowScroll) {
-			b = min(max(b, 0), it.cross) // a scroll container's baseline stays within its border box
+	it.w.Layout(r)
+	own := f.cs.WritingMode
+	if it.cs != nil {
+		own = it.cs.WritingMode
+	}
+	it.baseline, it.baseEnd = alignmentBaseline(it.w, f.cs.WritingMode, own, col, col && f.cs.Direction == "rtl", f.lastBaseline(it), it.cross)
+	it.baselineSet = true
+}
+
+// alignmentBaseline is a laid-out item's first (or last) baseline across
+// an axis of its container's space — the y axis, or the x axis when
+// alongX — as an offset from its border box's start edge in that axis
+// (the right edge when reversed), and whether its baseline-sharing group
+// aligns at the end edge. An item without a baseline in that axis gets
+// one synthesized from its border box (css-align-3 §9.1). The baseline's
+// writing mode and group follow css-align-3 §9.2 as Blink's
+// baseline_utils does: the item's own mode when its block axis is that
+// axis, else an orthogonal one whose block flow starts at the start edge.
+func alignmentBaseline(w qui.Widget, container, own wmMode, alongX, reversed, last bool, size float32) (b0 float32, endGroup bool) {
+	bs := spaceMap(own, container).TransformPoint(qui.Point{Y: -1})
+	along := bs.Y
+	if alongX {
+		along = bs.X
+	}
+	if reversed {
+		along = -along
+	}
+	natural := along != 0
+	startAtStart := !natural || along < 0
+	found := false
+	if natural {
+		q := baseReq{last: last, alongX: alongX, central: own == wmVerticalRL || own == wmVerticalLR}
+		if b, ok := boxBaseline(w, 0, q); ok {
+			bb := w.Bounds()
+			if alongX {
+				b0 = b - bb.X
+				if reversed {
+					b0 = bb.W - b0
+				}
+			} else {
+				b0 = b - bb.Y
+			}
+			if e, isEl := w.(*El); isEl && e.lastCS != nil && (e.lastCS.OverflowClip || e.overflowScroll) {
+				b0 = min(max(b0, 0), size) // a scroll container's baseline stays within its border box
+			}
+			found = true
 		}
 	}
-	it.baseline, it.baselineSet = b, true
+	if !found {
+		// Synthesized: the alphabetic baseline is the line-under edge (the
+		// block-end, or the block-start of flipped lines: vertical-lr); a
+		// vertical container's central baseline is the middle.
+		flipped := natural && own == wmVerticalLR || !natural && alongX && !reversed && !container.vertical()
+		fromStart := size
+		switch {
+		case container == wmVerticalRL || container == wmVerticalLR:
+			fromStart = size / 2
+		case flipped:
+			fromStart = 0
+		}
+		b0 = fromStart
+		if !startAtStart {
+			b0 = size - fromStart
+		}
+	}
+	return b0, startAtStart == last
 }
 
 // baselineItems picks the items the container's first and last baselines

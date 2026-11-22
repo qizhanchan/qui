@@ -88,7 +88,11 @@ func (pos AbsolutePosition) axes(w Widget, cb Rect) (x, y absAxis) {
 // absoluteRect resolves an out-of-flow box's border-box rect in the
 // containing block cb, with (sx, sy) as its static position.
 func absoluteRect(ch Widget, cb Rect, sx, sy float32) Rect {
-	pos := AbsolutePositionOf(ch).resolvedIn(cb, ch)
+	return absoluteRectPos(ch, AbsolutePositionOf(ch), cb, sx, sy)
+}
+
+func absoluteRectPos(ch Widget, pos AbsolutePosition, cb Rect, sx, sy float32) Rect {
+	pos = pos.resolvedIn(cb, ch)
 	ax, ay := pos.axes(ch, cb)
 	minS, maxS := widgetMinSize(ch), widgetMaxSize(ch)
 	x, w := resolveAnchorAxisStatic(pos.Anchor, AnchorLeft, AnchorRight,
@@ -189,6 +193,33 @@ func (AbsoluteLayout) Apply(children []Widget, bounds Rect) {
 // placeAbsolute lays out one out-of-flow child against containing block
 // cb: insets anchor it, an axis without insets goes to the child's static
 // position when one was recorded.
+// placeAbsoluteInArea places an absolutely positioned box whose
+// containing block is a grid area (css-grid-2 §10.1). In an axis whose
+// insets are both auto its static-position rectangle is the area itself
+// (css-align-3 §6.1): a start / center / end self-alignment places it
+// there as if both insets were zero; normal puts it at the area's start
+// edge (the end edge of an rtl inline axis).
+func placeAbsoluteInArea(ch Widget, area Rect) {
+	pos := AbsolutePositionOf(ch)
+	fit := func(a SelfAlign) bool { return a == SelfAlignStart || a == SelfAlignCenter || a == SelfAlignEnd }
+	if pos.Anchor&(AnchorLeft|AnchorRight) == 0 {
+		if pos.RTL && pos.JustifySelf == SelfAlignNormal {
+			pos.JustifySelf = SelfAlignEnd
+		}
+		if fit(pos.JustifySelf) {
+			pos.Anchor |= AnchorLeft | AnchorRight
+			pos.Left, pos.Right, pos.LeftPct, pos.RightPct = 0, 0, 0, 0
+		}
+	}
+	if pos.Anchor&(AnchorTop|AnchorBottom) == 0 && fit(pos.AlignSelf) {
+		pos.Anchor |= AnchorTop | AnchorBottom
+		pos.Top, pos.Bottom, pos.TopPct, pos.BottomPct = 0, 0, 0, 0
+	}
+	sx, sy := area.X, area.Y
+	m := absoluteMargin(ch, area)
+	ch.Layout(absoluteRectPos(ch, pos, area, sx+m.Left, sy+m.Top))
+}
+
 func placeAbsolute(ch Widget, cb Rect) {
 	sx, sy := cb.X, cb.Y
 	if sp, ok := staticPositionOf(ch); ok {

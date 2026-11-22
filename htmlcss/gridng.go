@@ -1736,75 +1736,101 @@ func (g cssGrid) Apply(children []qui.Widget, bounds qui.Rect) {
 		}
 		all = append(all, placed{it, r, area})
 	}
-	// Baseline self-alignment (css-align-3 §9.3): the items of a row that
-	// align to their first baseline share it — a baseline-sharing group per
-	// start row; last-baseline items share one per end row.
-	type group struct{ asc, desc float32 }
-	firstG, lastG := map[int]*group{}, map[int]*group{}
-	base := make([]float32, len(all))
-	for i, p := range all {
-		a := g.selfAlign(p.it, false)
-		if a != "baseline" && a != "first baseline" && a != "last baseline" {
-			continue
+	// Baseline self-alignment (css-align-3 §9.3), in both axes: the items
+	// of a row (column) whose baseline-sharing group aligns at its start
+	// edge share a baseline per start line, those aligning at the end one
+	// per end line (alignmentBaseline picks the group).
+	for _, inline := range []bool{false, true} {
+		type key struct {
+			line int
+			end  bool
 		}
-		st := p.it.w.Style()
-		if st.MarginTopAuto || st.MarginBottomAuto {
-			continue
+		type entry struct {
+			b0, size, mStart, mEnd float32
+			end                    bool
+			k                      key
+			ok                     bool
 		}
-		last := a == "last baseline"
-		b := gridItemBaseline(p.it.w, p.r, last)
-		base[i] = b
-		m := st.Margin
-		if last {
-			gp := lastG[p.it.row+p.it.rowSpan]
-			if gp == nil {
-				gp = &group{}
-				lastG[p.it.row+p.it.rowSpan] = gp
+		groups := map[key]float32{}
+		ents := make([]entry, len(all))
+		for i := range all {
+			p := &all[i]
+			a := g.selfAlign(p.it, inline)
+			if a != "baseline" && a != "first baseline" && a != "last baseline" {
+				continue
 			}
-			gp.desc = max(gp.desc, p.r.H-b+m.Bottom)
-		} else {
-			gp := firstG[p.it.row]
-			if gp == nil {
-				gp = &group{}
-				firstG[p.it.row] = gp
+			st := p.it.w.Style()
+			m := st.Margin
+			var ms, me float32
+			if inline {
+				if st.MarginLeftAuto || st.MarginRightAuto {
+					continue
+				}
+				ms, me = m.Left, m.Right
+				if rtl {
+					ms, me = me, ms
+				}
+			} else {
+				if st.MarginTopAuto || st.MarginBottomAuto {
+					continue
+				}
+				ms, me = m.Top, m.Bottom
 			}
-			gp.asc = max(gp.asc, m.Top+b)
+			p.it.w.Layout(p.r)
+			own := g.cs.WritingMode
+			if p.it.cs != nil {
+				own = p.it.cs.WritingMode
+			}
+			size := p.r.H
+			if inline {
+				size = p.r.W
+			}
+			b0, end := alignmentBaseline(p.it.w, g.cs.WritingMode, own, inline, inline && rtl, a == "last baseline", size)
+			line, span := p.it.row, p.it.rowSpan
+			if inline {
+				line, span = p.it.col, p.it.colSpan
+			}
+			k := key{line, end}
+			asc := ms + b0
+			if end {
+				k.line += span
+				asc = me + size - b0
+			}
+			groups[k] = max(groups[k], asc)
+			ents[i] = entry{b0: b0, size: size, mStart: ms, mEnd: me, end: end, k: k, ok: true}
 		}
-	}
-	for i := range all {
-		p := &all[i]
-		a := g.selfAlign(p.it, false)
-		if gp := firstG[p.it.row]; gp != nil && (a == "baseline" || a == "first baseline") && !p.it.w.Style().MarginTopAuto && !p.it.w.Style().MarginBottomAuto {
-			p.r.Y = p.area.Y + gp.asc - base[i]
-		} else if gp := lastG[p.it.row+p.it.rowSpan]; gp != nil && a == "last baseline" && !p.it.w.Style().MarginTopAuto && !p.it.w.Style().MarginBottomAuto {
-			p.r.Y = p.area.Y + p.area.H - gp.desc - base[i]
+		for i := range all {
+			e := ents[i]
+			if !e.ok {
+				continue
+			}
+			p := &all[i]
+			gp := groups[e.k]
+			// The border box's start in the area, along the axis.
+			start := gp - e.b0
+			areaLen := p.area.H
+			if inline {
+				areaLen = p.area.W
+			}
+			if e.end {
+				start = areaLen - gp - e.b0 // the shared baseline sits gp before the end
+			}
+			if !inline {
+				p.r.Y = p.area.Y + start
+				continue
+			}
+			if rtl {
+				ax := bounds.X + bounds.W - (p.area.X - bounds.X) - p.area.W
+				p.r.X = ax + p.area.W - start - p.r.W
+			} else {
+				p.r.X = p.area.X + start
+			}
 		}
 	}
 	for _, p := range all {
 		p.it.w.Layout(p.r)
 	}
 	g.el.baseItems = g.baselineItems(gr)
-}
-
-// gridItemBaseline lays an item out at r and reads its first (last)
-// baseline from its border-box top, synthesizing the bottom edge.
-func gridItemBaseline(w qui.Widget, r qui.Rect, last bool) float32 {
-	w.Layout(r)
-	var b float32
-	var ok bool
-	if last {
-		b, ok = laidOutLastBaseline(w, 0)
-	} else {
-		b, ok = laidOutFirstBaseline(w, 0)
-	}
-	if !ok {
-		return r.H
-	}
-	b -= w.Bounds().Y
-	if e, isEl := w.(*El); isEl && e.lastCS != nil && (e.lastCS.OverflowClip || e.overflowScroll) {
-		b = min(max(b, 0), r.H)
-	}
-	return b
 }
 
 // baselineItems picks the items the grid container's first and last

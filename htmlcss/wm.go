@@ -556,3 +556,22 @@ func physicalBounds(e *El) qui.Rect {
 func (cs *ComputedStyle) physicalInsets(in qui.Insets) qui.Insets {
 	return cs.space.insetsOut(in)
 }
+
+// selfStartFlips reports, per axis of the space the box is laid out in
+// (x, y), whether the box's own start side in that axis (self-start,
+// css-align-3 §4.1) is the far (right / bottom) edge: its own writing
+// mode and direction decide, not its containing block's.
+func (cs *ComputedStyle) selfStartFlips() (x, y bool) {
+	r := spaceMap(cs.WritingMode, cs.space)
+	inlineStart := qui.Point{X: -1}
+	if cs.Direction == "rtl" {
+		inlineStart.X = 1
+	}
+	blockStart := qui.Point{Y: -1}
+	ix := r.TransformPoint(inlineStart) // linear: no translation
+	bx := r.TransformPoint(blockStart)
+	if swapsAxes(r) {
+		return bx.X > 0, ix.Y > 0
+	}
+	return ix.X > 0, bx.Y > 0
+}

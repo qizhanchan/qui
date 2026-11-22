@@ -570,7 +570,7 @@ func (c *Container) layoutAbsoluteDescendants(cb Rect) {
 				if sp, ok := ch.(interface{ SetStaticPosition(Point) }); ok {
 					sp.SetStaticPosition(Point{X: r.X, Y: r.Y})
 				}
-				placeAbsolute(ch, r)
+				placeAbsoluteInArea(ch, r)
 				continue
 			}
 		}

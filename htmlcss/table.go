@@ -238,82 +238,110 @@ func (e *El) applyCellVAlign(cs *ComputedStyle) {
 // layout, in the coordinate space of w's bounds; ok is false when w has no
 // line box (CSS 2.1 §17.5.3 takes a cell's baseline from its first one).
 func laidOutFirstBaseline(w qui.Widget, depth int) (float32, bool) {
-	switch v := w.(type) {
-	case *widgets.InlineBox:
-		if lines := v.LaidOut().Lines; len(lines) > 0 {
-			return v.Bounds().Y + lines[0].Baseline, true
-		}
-	case *El:
-		cs := v.lastCS
-		if cs == nil || v.displayNone || depth > 32 {
-			return 0, false
-		}
-		if v.textLabel != nil && v.flowKids == nil && v.text != "" {
-			// A text leaf: its label sits at the top of the content box.
-			return v.Bounds().Y + v.textTopBaseline(cs), true
-		}
-		if depth > 0 && v.Box.Display == qui.FlowInline {
-			// An atomic inline on a line of its own: its baseline, or its
-			// bottom edge when it has none.
-			if b := v.InlineBaseline(); b > 0 {
-				return v.Bounds().Y + b, true
-			}
-			return v.Bounds().Y + v.Bounds().H, true
-		}
-		if v.backing != nil { // a block-level scroll container still has its content baselines
-			return 0, false
-		}
-		if b, ok, done := containerItemBaseline(v, depth, false); done {
-			return b, ok
-		}
-		for _, k := range v.ChildList() {
-			if ke, ok := k.(*El); ok && (ke.displayNone || ke.lastCS == nil || ke.lastCS.Position == "absolute" ||
-				ke.lastCS.Position == "fixed" || ke.Style().Float != qui.FloatNone) {
-				continue
-			}
-			if b, ok := laidOutFirstBaseline(k, depth+1); ok {
-				return b, true
-			}
-		}
-	}
-	return 0, false
+	return boxBaseline(w, depth, baseReq{})
 }
 
 // laidOutLastBaseline is the baseline of w's last in-flow line box after
 // layout (css-align-3 §9.1 last baseline set), like laidOutFirstBaseline.
 func laidOutLastBaseline(w qui.Widget, depth int) (float32, bool) {
+	return boxBaseline(w, depth, baseReq{last: true})
+}
+
+// baseReq asks boxBaseline for a first or last baseline across an axis of
+// the box's layout space: a horizontal line's y (alongX false), or a
+// vertical line's x (alongX true), which only a box whose lines run
+// vertically there — a writing-mode boundary turning them — has. central
+// takes the line's middle (the central baseline, dominant in vertical
+// writing modes with mixed text orientation, css-inline-3
+// §dominant-baseline) instead of its alphabetic baseline.
+type baseReq struct {
+	last, alongX, central bool
+}
+
+// boxBaseline is w's first or last baseline after layout (css-align-3
+// §9.1), in the coordinate space of w's bounds.
+func boxBaseline(w qui.Widget, depth int, q baseReq) (float32, bool) {
 	switch v := w.(type) {
 	case *widgets.InlineBox:
+		if q.alongX {
+			return 0, false
+		}
 		if lines := v.LaidOut().Lines; len(lines) > 0 {
-			return v.Bounds().Y + lines[len(lines)-1].Baseline, true
+			ln := lines[0]
+			if q.last {
+				ln = lines[len(lines)-1]
+			}
+			if q.central {
+				return v.Bounds().Y + ln.Y + ln.Height/2, true
+			}
+			return v.Bounds().Y + ln.Baseline, true
 		}
 	case *El:
 		cs := v.lastCS
 		if cs == nil || v.displayNone || depth > 32 {
 			return 0, false
 		}
-		if v.textLabel != nil && v.flowKids == nil && v.text != "" {
-			return laidOutFirstBaseline(w, depth)
+		if m := v.Box.ChildMatrix; m != nil {
+			// A writing-mode boundary: the children's lines, in their
+			// space, turned into this box's.
+			in := q
+			in.alongX = false
+			in.central = cs.WritingMode == wmVerticalRL || cs.WritingMode == wmVerticalLR
+			b, ok := elBaseline(v, depth, in)
+			if !ok || swapsAxes(*m) != q.alongX {
+				return 0, false
+			}
+			p := m.TransformPoint(qui.Point{Y: b})
+			if q.alongX {
+				return p.X, true
+			}
+			return p.Y, true
 		}
-		if depth > 0 && v.Box.Display == qui.FlowInline {
-			return laidOutFirstBaseline(w, depth)
-		}
-		if v.backing != nil { // a block-level scroll container still has its content baselines
+		if q.alongX {
 			return 0, false
 		}
-		if b, ok, done := containerItemBaseline(v, depth, true); done {
-			return b, ok
+		return elBaseline(v, depth, q)
+	}
+	return 0, false
+}
+
+// elBaseline is boxBaseline for an element, in the space its children are
+// laid out in.
+func elBaseline(v *El, depth int, q baseReq) (float32, bool) {
+	cs := v.lastCS
+	if v.textLabel != nil && v.flowKids == nil && v.text != "" {
+		// A text leaf: its label sits at the top of the content box.
+		if q.central {
+			return v.Bounds().Y + v.Bounds().H/2, true
 		}
-		kids := v.ChildList()
-		for i := len(kids) - 1; i >= 0; i-- {
-			k := kids[i]
-			if ke, ok := k.(*El); ok && (ke.displayNone || ke.lastCS == nil || ke.lastCS.Position == "absolute" ||
-				ke.lastCS.Position == "fixed" || ke.Style().Float != qui.FloatNone) {
-				continue
-			}
-			if b, ok := laidOutLastBaseline(k, depth+1); ok {
-				return b, true
-			}
+		return v.Bounds().Y + v.textTopBaseline(cs), true
+	}
+	if depth > 0 && v.Box.Display == qui.FlowInline {
+		// An atomic inline on a line of its own: its baseline, or its
+		// bottom edge when it has none.
+		if b := v.InlineBaseline(); b > 0 {
+			return v.Bounds().Y + b, true
+		}
+		return v.Bounds().Y + v.Bounds().H, true
+	}
+	if v.backing != nil { // a block-level scroll container still has its content baselines
+		return 0, false
+	}
+	if b, ok, done := containerItemBaseline(v, depth, q); done {
+		return b, ok
+	}
+	kids := v.ChildList()
+	for i := range kids {
+		k := kids[i]
+		if q.last {
+			k = kids[len(kids)-1-i]
+		}
+		if ke, ok := k.(*El); ok && (ke.displayNone || ke.lastCS == nil || ke.lastCS.Position == "absolute" ||
+			ke.lastCS.Position == "fixed" || ke.Style().Float != qui.FloatNone) {
+			continue
+		}
+		if b, ok := boxBaseline(k, depth+1, q); ok {
+			return b, true
 		}
 	}
 	return 0, false
@@ -323,20 +351,16 @@ func laidOutLastBaseline(w qui.Widget, depth int) (float32, bool) {
 // last baseline from the item its engine picked (css-flexbox-1 §8.5,
 // css-grid-2 §11.8); an item without one synthesizes it from its border
 // box's bottom edge. done is false when no engine recorded an item.
-func containerItemBaseline(v *El, depth int, last bool) (b float32, ok, done bool) {
+func containerItemBaseline(v *El, depth int, q baseReq) (b float32, ok, done bool) {
 	i := 0
-	if last {
+	if q.last {
 		i = 1
 	}
 	item := v.baseItems[i]
 	if item == nil || item.Parent() != qui.Widget(v) {
 		return 0, false, false
 	}
-	if last {
-		b, ok = laidOutLastBaseline(item, depth+1)
-	} else {
-		b, ok = laidOutFirstBaseline(item, depth+1)
-	}
+	b, ok = boxBaseline(item, depth+1, q)
 	if !ok {
 		r := item.Bounds()
 		b, ok = r.Y+r.H, true
