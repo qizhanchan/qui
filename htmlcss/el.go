@@ -7141,6 +7141,9 @@ func (e *El) InlineBaseline() float32 {
 	case *widgets.CheckBox, *widgets.RadioButton, *widgets.Switch:
 		return qui.MeasureChild(e, qui.Size{}).H
 	}
+	if b, ok := e.gridInlineBaseline(cs); ok {
+		return b
+	}
 	if b, ok := e.flexRowBaseline(cs); ok {
 		return b
 	}
@@ -7168,6 +7171,29 @@ func (e *El) InlineBaseline() float32 {
 		return 0
 	}
 	return e.textTopBaseline(cs)
+}
+
+// gridInlineBaseline is an inline grid's first baseline (css-grid-2
+// §11.8): from the item its layout picked, which needs the grid laid out
+// at its own size first.
+func (e *El) gridInlineBaseline(cs *ComputedStyle) (float32, bool) {
+	if !isGridDisplay(cs.Display) || cs.WritingMode != wmHorizontal || cs.OverflowClip || e.overflowScroll {
+		return 0, false
+	}
+	if _, ok := e.LayoutEngine.(cssGrid); !ok {
+		return 0, false
+	}
+	sz := qui.MeasureConstrained(e, qui.Size{})
+	b := e.Bounds()
+	if b.W != sz.W || b.H != sz.H || e.baseItems[0] == nil {
+		e.Layout(qui.Rect{X: b.X, Y: b.Y, W: sz.W, H: sz.H})
+		b = e.Bounds()
+	}
+	y, ok, done := containerItemBaseline(e, 0, baseReq{})
+	if !done || !ok {
+		return 0, false
+	}
+	return max(y-b.Y, 0.001), true
 }
 
 // flexRowBaseline is a row flex container's baseline (CSS Flexbox § 8.5):
