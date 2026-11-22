@@ -30,16 +30,17 @@ var boxShorthandSides = map[string][4]string{
 // components are tried when expanding (most specific grammar first) and
 // the order they serialize in.
 var orShorthands = map[string]struct{ try, out []string }{
-	"border-top":      {[]string{"border-top-width", "border-top-style", "border-top-color"}, nil},
-	"border-right":    {[]string{"border-right-width", "border-right-style", "border-right-color"}, nil},
-	"border-bottom":   {[]string{"border-bottom-width", "border-bottom-style", "border-bottom-color"}, nil},
-	"border-left":     {[]string{"border-left-width", "border-left-style", "border-left-color"}, nil},
-	"outline":         {[]string{"outline-width", "outline-style", "outline-color"}, []string{"outline-color", "outline-style", "outline-width"}},
-	"column-rule":     {[]string{"column-rule-width", "column-rule-style", "column-rule-color"}, nil},
-	"text-decoration": {[]string{"text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness"}, nil},
-	"list-style":      {[]string{"list-style-position", "list-style-image", "list-style-type"}, nil},
-	"columns":         {[]string{"column-width", "column-count"}, nil},
-	"text-wrap":       {[]string{"text-wrap-mode", "text-wrap-style"}, nil},
+	"border-top":    {[]string{"border-top-width", "border-top-style", "border-top-color"}, nil},
+	"border-right":  {[]string{"border-right-width", "border-right-style", "border-right-color"}, nil},
+	"border-bottom": {[]string{"border-bottom-width", "border-bottom-style", "border-bottom-color"}, nil},
+	"border-left":   {[]string{"border-left-width", "border-left-style", "border-left-color"}, nil},
+	"outline":       {[]string{"outline-width", "outline-style", "outline-color"}, []string{"outline-color", "outline-style", "outline-width"}},
+	"column-rule":   {[]string{"column-rule-width", "column-rule-style", "column-rule-color"}, nil},
+	"text-decoration": {[]string{"text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness"},
+		[]string{"text-decoration-line", "text-decoration-thickness", "text-decoration-style", "text-decoration-color"}},
+	"list-style": {[]string{"list-style-position", "list-style-image", "list-style-type"}, nil},
+	"columns":    {[]string{"column-width", "column-count"}, nil},
+	"text-wrap":  {[]string{"text-wrap-mode", "text-wrap-style"}, nil},
 }
 
 // layerShorthands are comma-separated per-layer `||` shorthands.

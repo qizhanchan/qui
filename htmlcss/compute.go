@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -424,6 +425,10 @@ type ComputedStyle struct {
 	// raw is the merged declaration map (post-cascade, var()-resolved) for
 	// this node, kept so build.go can read rarely-used properties directly.
 	raw map[string]string
+	// rawCurrent is raw before currentcolor was resolved (nil when no
+	// declaration used it): inherit takes the keyword, which then
+	// resolves against the child's own color (css-color-4 §4.4).
+	rawCurrent map[string]string
 
 	// customProps is this node's CSS custom-property table (--x → value),
 	// inherited from the parent and overridden by the node's own
@@ -1356,7 +1361,10 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		}
 	}
 	// currentColor in any other property is the used `color` (CSS Color 4).
-	m = resolveCurrentColor(m, cs.Color)
+	if r := resolveCurrentColor(m, cs.Color); !sameMap(r, m) {
+		cs.rawCurrent = m
+		m = r
+	}
 	cs.raw = m
 	// --- accent-color (inherited; "auto" falls back to the native default) ---
 	if v, ok := m["accent-color"]; ok {
@@ -3795,4 +3803,9 @@ func widthSizingKeyword(v string) string {
 		return "fit-content"
 	}
 	return ""
+}
+
+// sameMap reports whether a and b are the same map value.
+func sameMap(a, b map[string]string) bool {
+	return reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer()
 }

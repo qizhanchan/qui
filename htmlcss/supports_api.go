@@ -91,3 +91,13 @@ func balancedComponents(v string) (string, bool) {
 	}
 	return string(closers), true
 }
+
+// CloseOpenBlocks appends the closers of the blocks v leaves open at its
+// end, as the end of input closes them (css-syntax-3 §5.4.7): a value
+// set through CSSOM is stored complete.
+func CloseOpenBlocks(v string) string {
+	if closers, ok := balancedComponents(v); ok {
+		return v + closers
+	}
+	return v
+}

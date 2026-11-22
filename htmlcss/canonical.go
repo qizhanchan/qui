@@ -4,6 +4,9 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/qizhanchan/qui/htmlcss/internal/cssmath"
+	"github.com/qizhanchan/qui/htmlcss/internal/csssyntax"
 )
 
 // Per-property canonical forms (Chrome's CSS value serializers) applied
@@ -12,10 +15,10 @@ import (
 // transformFuncNames restores the camel case of transform functions.
 var transformFuncNames = func() map[string]string {
 	m := map[string]string{}
-	// Chrome keeps the camel case of translate* / rotate*; scale* and
-	// skew* serialize lowercase (they are rewritten: percentages, angles).
+	// Chrome keeps the camel case of every transform function.
 	for _, n := range []string{"translateX", "translateY", "translateZ", "translate3d",
-		"rotateX", "rotateY", "rotateZ", "rotate3d", "matrix3d"} {
+		"rotateX", "rotateY", "rotateZ", "rotate3d", "matrix3d", "scaleX", "scaleY", "scaleZ",
+		"scale3d", "skewX", "skewY"} {
 		m[strings.ToLower(n)] = n
 	}
 	return m
@@ -32,11 +35,36 @@ func canonicalForProp(prop, v string, specified bool) string {
 	case "text-decoration-line":
 		return orderedKeywords(v, []string{"underline", "overline", "line-through", "blink", "spelling-error", "grammar-error"})
 	case "scale":
+		if !specified {
+			// Computed math functions are their numbers (a percentage as
+			// a fraction).
+			f := topLevelFields(v)
+			for i, t := range f {
+				if strings.HasSuffix(t, ")") {
+					if mv, ok := cssmath.EvalString(t, cssmath.Env{Em: -1, PctBase: 1, PercentNumber: true}); ok && mv.IsNumber() {
+						f[i] = fmtNum(mv.A)
+					}
+				}
+			}
+			v = strings.Join(f, " ")
+		}
 		return canonicalScale(v)
 	case "rotate":
 		return canonicalRotate(v, specified)
-	case "transform":
+	case "translate":
+		return canonicalTranslate(v)
+	case "-webkit-perspective":
+		// The legacy unitless length is pixels.
+		if _, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+			return strings.TrimSpace(v) + "px"
+		}
+	case "transform", "-webkit-transform":
 		return canonicalTransform(v)
+	case "object-position":
+		if specified {
+			return specifiedPosition(v)
+		}
+		return computedPosition(v)
 	case "transform-origin", "perspective-origin":
 		if specified {
 			return canonicalOrigin(v, prop == "transform-origin")
@@ -78,13 +106,34 @@ func canonicalForProp(prop, v string, specified bool) string {
 			return l
 		})
 	case "text-decoration-inset", "border-spacing":
-		f := strings.Fields(v)
+		f := topLevelFields(v)
+		for i := range f {
+			if f[i] == "0" {
+				f[i] = "0px"
+			}
+		}
 		if len(f) == 2 && f[0] == f[1] {
-			v = f[0]
+			f = f[:1]
 		}
-		if v == "0" {
-			return "0px"
+		return strings.Join(f, " ")
+	case "text-emphasis-position":
+		// over | under first; the computed value leaves the default
+		// right out.
+		f := strings.Fields(strings.ToLower(v))
+		if len(f) == 2 && (f[0] == "right" || f[0] == "left") {
+			f[0], f[1] = f[1], f[0]
 		}
+		if !specified && len(f) == 2 && f[1] == "right" {
+			f = f[:1]
+		}
+		return strings.Join(f, " ")
+	case "text-underline-position":
+		// [ from-font | under ] before [ left | right ].
+		f := strings.Fields(strings.ToLower(v))
+		if len(f) == 2 && (f[0] == "right" || f[0] == "left") {
+			f[0], f[1] = f[1], f[0]
+		}
+		return strings.Join(f, " ")
 	}
 	return v
 }
@@ -119,10 +168,41 @@ func scaleNumber(t string) string {
 	return t
 }
 
+// canonicalTranslate drops a zero z, then a zero y when z is gone; a
+// bare 0 is 0px.
+func canonicalTranslate(v string) string {
+	f := topLevelFields(v)
+	if len(f) == 0 || len(f) > 3 || f[0] == "none" {
+		return v
+	}
+	zero := func(t string) bool { return t == "0" || t == "0px" }
+	if len(f) == 3 && zero(f[2]) {
+		f = f[:2]
+	}
+	if len(f) == 2 && zero(f[1]) {
+		f = f[:1]
+	}
+	for i := range f {
+		if f[i] == "0" {
+			f[i] = "0px"
+		}
+	}
+	return strings.Join(f, " ")
+}
+
+// topLevelFields splits v at whitespace outside parentheses.
+func topLevelFields(v string) []string {
+	var out []string
+	for _, c := range nonWS(csssyntax.ParseComponentValues(v)) {
+		out = append(out, csssyntax.SerializeComponentValues([]csssyntax.ComponentValue{c}))
+	}
+	return out
+}
+
 // canonicalScale: numbers, the z component dropped when 1, y when it
 // repeats x.
 func canonicalScale(v string) string {
-	f := strings.Fields(v)
+	f := topLevelFields(v)
 	if len(f) == 0 || len(f) > 3 || f[0] == "none" {
 		return v
 	}
@@ -166,12 +246,30 @@ func canonicalRotate(v string, specified bool) string {
 		y, ey := strconv.ParseFloat(axis[1], 64)
 		z, ez := strconv.ParseFloat(axis[2], 64)
 		if ex == nil && ey == nil && ez == nil {
+			// A negative unit axis is the positive one with the angle
+			// negated (Chrome's RotateTransformOperation canonical form).
+			flip := func() {
+				if strings.HasPrefix(angle, "-") {
+					angle = angle[1:]
+				} else {
+					angle = "-" + angle
+				}
+			}
 			switch {
-			case y == 0 && z == 0 && x > 0:
+			case y == 0 && z == 0 && x != 0:
+				if x < 0 {
+					flip()
+				}
 				axis = []string{"x"}
-			case x == 0 && z == 0 && y > 0:
+			case x == 0 && z == 0 && y != 0:
+				if y < 0 {
+					flip()
+				}
 				axis = []string{"y"}
-			case x == 0 && y == 0 && z > 0:
+			case x == 0 && y == 0 && z != 0:
+				if z < 0 {
+					flip()
+				}
 				axis = nil
 			}
 		}
@@ -232,14 +330,22 @@ func canonicalTransform(v string) string {
 			break
 		}
 		args := v[start+1 : start+end]
-		if strings.HasPrefix(strings.ToLower(name), "skew") {
+		if ln := strings.ToLower(name); strings.HasPrefix(ln, "skew") || strings.HasPrefix(ln, "rotate") && ln != "rotate3d" {
+			// A unitless zero angle serializes as 0deg.
 			parts := strings.Split(args, ",")
 			for p := range parts {
-				if strings.TrimSpace(parts[p]) == "0" {
+				parts[p] = strings.TrimSpace(parts[p])
+				if parts[p] == "0" {
 					parts[p] = "0deg"
 				}
 			}
-			args = strings.Join(parts, ",")
+			args = strings.Join(parts, ", ")
+		}
+		if strings.EqualFold(name, "perspective") {
+			// The legacy unitless length (-webkit-transform) is pixels.
+			if _, err := strconv.ParseFloat(strings.TrimSpace(args), 64); err == nil && strings.TrimSpace(args) != "0" {
+				args = strings.TrimSpace(args) + "px"
+			}
 		}
 		if strings.HasPrefix(strings.ToLower(name), "scale") {
 			parts := strings.Split(args, ",")
@@ -257,7 +363,7 @@ func canonicalTransform(v string) string {
 // canonicalOrigin completes a specified transform/perspective-origin to
 // its horizontal-then-vertical form.
 func canonicalOrigin(v string, threeD bool) string {
-	f := strings.Fields(v)
+	f := topLevelFields(v)
 	isV := func(t string) bool { return t == "top" || t == "bottom" }
 	isH := func(t string) bool { return t == "left" || t == "right" }
 	switch len(f) {

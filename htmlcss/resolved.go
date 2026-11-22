@@ -55,6 +55,10 @@ func (e *El) ComputedValue(cs *ComputedStyle, prop string) string {
 	if lhs := shorthandLonghands[prop]; len(lhs) > 0 {
 		return e.computedShorthand(cs, prop, lhs)
 	}
+	switch prop {
+	case "text-emphasis-style", "text-emphasis-color":
+		return e.computedEmphasis(cs, prop)
+	}
 
 	var parent *ComputedStyle
 	var pe *El
@@ -76,7 +80,30 @@ func (e *El) ComputedValue(cs *ComputedStyle, prop string) string {
 		}
 		v = iv
 	}
+	if strings.Contains(v, "sibling-") {
+		v = e.substituteTreeCounting(v)
+	}
 	return computeValue(prop, v, cs, parent)
+}
+
+// substituteTreeCounting replaces sibling-index() and sibling-count()
+// (css-values-5 §tree counting) with e's 1-based index among its parent's
+// element children and their number.
+func (e *El) substituteTreeCounting(v string) string {
+	idx, count := 1, 1
+	if p := e.ParentEl(); p != nil {
+		count = 0
+		for _, w := range p.elementKids {
+			if c, ok := w.(*El); ok && !c.isTextSeg() && !strings.HasPrefix(c.tag, "#") {
+				count++
+				if c == e {
+					idx = count
+				}
+			}
+		}
+	}
+	r := strings.NewReplacer("sibling-index()", strconv.Itoa(idx), "sibling-count()", strconv.Itoa(count))
+	return r.Replace(v)
 }
 
 // specifiedValue is the cascaded value of a longhand, read from the
@@ -629,6 +656,33 @@ func (e *El) computedShorthand(cs *ComputedStyle, prop string, lhs []string) str
 	if prop == "font-variant" {
 		return fontVariantFromLonghands(vals)
 	}
+	switch prop {
+	case "text-decoration":
+		// Chrome's computed form: line, thickness, style, color, each
+		// left out at its initial value (a currentcolor color included).
+		var parts []string
+		get := func(lh string) string { return e.ComputedValue(cs, lh) }
+		if l := get("text-decoration-line"); l != "none" {
+			parts = append(parts, l)
+		}
+		if t := get("text-decoration-thickness"); t != "auto" {
+			parts = append(parts, t)
+		}
+		if st := get("text-decoration-style"); st != "solid" {
+			parts = append(parts, st)
+		}
+		// The cascade stores currentcolor already resolved, so a color
+		// equal to the element's own stands for it.
+		if dc := get("text-decoration-color"); dc != get("color") {
+			parts = append(parts, dc)
+		}
+		if len(parts) == 0 {
+			return "none"
+		}
+		return strings.Join(parts, " ")
+	case "text-emphasis":
+		return e.ComputedValue(cs, "text-emphasis-style") + " " + e.ComputedValue(cs, "text-emphasis-color")
+	}
 	if prop == "font" {
 		all := map[string]string{}
 		for _, lh := range cssprops.Longhands("font") {
@@ -809,4 +863,98 @@ func nonNegativeProp(prop string) bool {
 		return true
 	}
 	return false
+}
+
+// computedEmphasis is text-emphasis-style or -color, read from the
+// longhand or the text-emphasis shorthand (both inherit): the style with
+// its shape completed (filled circle → circle; a lone fill takes dot as
+// Chrome does, or sesame in vertical writing), the color resolved (currentcolor is
+// the element's color).
+func (e *El) computedEmphasis(cs *ComputedStyle, prop string) string {
+	var style, color string
+	haveStyle, haveColor := false, false
+	for c, ce := cs, e; c != nil && ce != nil; {
+		if !haveStyle {
+			if v, ok := c.raw["text-emphasis-style"]; ok && cssWideKeyword(v) == "" {
+				style, haveStyle = v, true
+			}
+		}
+		if !haveColor {
+			if v, ok := c.raw["text-emphasis-color"]; ok && cssWideKeyword(v) == "" {
+				color, haveColor = v, true
+			}
+		}
+		if v, ok := c.raw["text-emphasis"]; ok && cssWideKeyword(v) == "" && (!haveStyle || !haveColor) {
+			var st []string
+			col := ""
+			for _, t := range topLevelFields(v) {
+				if emphasisStyleWord(t) {
+					st = append(st, t)
+				} else {
+					col = t
+				}
+			}
+			if !haveStyle {
+				style, haveStyle = strings.Join(st, " "), true
+				if style == "" {
+					style = "none"
+				}
+			}
+			if !haveColor && col != "" {
+				color, haveColor = col, true
+			}
+		}
+		if haveStyle && haveColor {
+			break
+		}
+		pe := ce.inheritParent()
+		if pe == nil {
+			break
+		}
+		ce, c = pe, pe.lastCS
+	}
+	if prop == "text-emphasis-color" {
+		if !haveColor || strings.EqualFold(strings.TrimSpace(color), "currentcolor") {
+			return e.ComputedValue(cs, "color")
+		}
+		var parent *ComputedStyle
+		if pe := e.inheritParent(); pe != nil {
+			parent = pe.lastCS
+		}
+		return computeValue("color", color, cs, parent)
+	}
+	if !haveStyle {
+		return "none"
+	}
+	f := strings.Fields(strings.ToLower(style))
+	if len(f) == 0 || f[0] == "none" || strings.HasPrefix(strings.TrimSpace(style), "\"") || strings.HasPrefix(strings.TrimSpace(style), "'") {
+		return SerializeSpecified("text-emphasis-style", style)
+	}
+	fill, shape := "filled", ""
+	for _, t := range f {
+		switch t {
+		case "filled", "open":
+			fill = t
+		default:
+			shape = t
+		}
+	}
+	if shape == "" {
+		shape = "dot"
+		if wm := e.ComputedValue(cs, "writing-mode"); strings.HasPrefix(wm, "vertical") || strings.HasPrefix(wm, "sideways") {
+			shape = "sesame"
+		}
+	}
+	if fill == "filled" {
+		return shape
+	}
+	return fill + " " + shape
+}
+
+func emphasisStyleWord(t string) bool {
+	switch strings.ToLower(t) {
+	case "none", "filled", "open", "dot", "circle", "double-circle", "triangle", "sesame":
+		return true
+	}
+	return strings.HasPrefix(t, "\"") || strings.HasPrefix(t, "'")
 }

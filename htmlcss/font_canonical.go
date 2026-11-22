@@ -240,9 +240,8 @@ func paletteMixText(c *csssyntax.ComponentValue, computed bool) (string, bool) {
 		} else if len(in) != 2 {
 			return "", false
 		}
-		if space != "oklab" || hue != "" {
-			method = "in " + space + hue
-		}
+		// Chrome writes the method even when it is the default oklab.
+		method = "in " + space + hue
 		groups = groups[1:]
 	}
 	n := len(groups)
@@ -284,6 +283,9 @@ func paletteMixText(c *csssyntax.ComponentValue, computed bool) (string, bool) {
 		if names[i] == "" {
 			return "", false
 		}
+	}
+	if n == 2 && names[0] == names[1] && !anyRaw {
+		return names[0], true // Chrome: a palette mixed with itself
 	}
 	if !anyRaw {
 		// Missing percentages share what the given ones leave of 100%.

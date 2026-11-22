@@ -264,10 +264,13 @@ func (n *valueNormalizer) gradientSpec(kind string, spec []csssyntax.ComponentVa
 		p := text(pos)
 		if n.specified {
 			if l := strings.ToLower(p); l != "center" && l != "center center" {
+				if len(topLevelFields(p)) > 1 {
+					p = specifiedPosition(p)
+				}
 				parts = append(parts, "at "+p)
 			}
-		} else if pp := positionKeywords(strings.ReplaceAll(p, " ", " ")); pp != "50%" && pp != "50% 50%" {
-			parts = append(parts, "at "+computedPosition(p))
+		} else if cp := computedPosition(p); cp != "50% 50%" {
+			parts = append(parts, "at "+cp)
 		}
 	}
 	return strings.Join(parts, " ")
@@ -276,44 +279,55 @@ func (n *valueNormalizer) gradientSpec(kind string, spec []csssyntax.ComponentVa
 // computedPosition turns a <position> into its computed two-value form:
 // keywords to percentages, `right 10px` to calc(100% - 10px).
 func computedPosition(p string) string {
-	f := strings.Fields(strings.ToLower(p))
-	horiz := map[string]string{"left": "0%", "center": "50%", "right": "100%"}
-	vert := map[string]string{"top": "0%", "center": "50%", "bottom": "100%"}
+	x, y, ok := positionAxes(p)
+	if !ok {
+		return p
+	}
+	return computedPositionAxis(x, false) + " " + computedPositionAxis(y, true)
+}
+
+// positionAxes splits a <position> into its horizontal and vertical
+// parts, each a keyword, a length-percentage, or a keyword and its offset
+// (`right 20px`), the horizontal first.
+func positionAxes(p string) (x, y string, ok bool) {
+	f := topLevelFields(p)
+	low := func(t string) string { return strings.ToLower(t) }
+	isH := func(t string) bool { t = low(t); return t == "left" || t == "right" }
+	isV := func(t string) bool { t = low(t); return t == "top" || t == "bottom" }
+	isKw := func(t string) bool { return isH(t) || isV(t) || low(t) == "center" }
+	var g []string // the axis groups, in source order
 	switch len(f) {
 	case 1:
-		if v, ok := vert[f[0]]; ok && f[0] != "center" {
-			return "50% " + v
+		if isV(f[0]) {
+			return "center", f[0], true
 		}
-		if v, ok := horiz[f[0]]; ok {
-			return v + " 50%"
-		}
-		return f[0] + " 50%"
+		return f[0], "center", true
 	case 2:
-		x, y := f[0], f[1]
-		if _, isV := vert[x]; isV && x != "center" || horiz[y] != "" && y != "center" {
-			x, y = y, x
+		g = []string{f[0], f[1]}
+	case 3:
+		if isKw(f[1]) {
+			g = []string{f[0], f[1] + " " + f[2]}
+		} else {
+			g = []string{f[0] + " " + f[1], f[2]}
 		}
-		if v, ok := horiz[x]; ok {
-			x = v
-		}
-		if v, ok := vert[y]; ok {
-			y = v
-		}
-		return x + " " + y
 	case 4:
-		x, y := f[0]+" "+f[1], f[2]+" "+f[3]
-		if _, isV := vert[f[0]]; isV {
-			x, y = y, x
-		}
-		edge := func(s string) string {
-			e := strings.Fields(s)
-			switch e[0] {
-			case "left", "top":
-				return e[1]
-			}
-			return "calc(100% - " + e[1] + ")"
-		}
-		return edge(x) + " " + edge(y)
+		g = []string{f[0] + " " + f[1], f[2] + " " + f[3]}
+	default:
+		return "", "", false
 	}
-	return p
+	head := func(s string) string { return strings.Fields(s)[0] }
+	if isV(head(g[0])) || isH(head(g[1])) {
+		g[0], g[1] = g[1], g[0]
+	}
+	return g[0], g[1], true
+}
+
+// specifiedPosition writes a <position> horizontal part first, a lone
+// value completed with center (Chrome's CSSValuePair).
+func specifiedPosition(p string) string {
+	x, y, ok := positionAxes(p)
+	if !ok {
+		return p
+	}
+	return x + " " + y
 }

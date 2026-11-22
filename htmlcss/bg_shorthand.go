@@ -253,7 +253,7 @@ func canonicalRepeat(r string) string {
 // keyword as a percentage, an offset from the far edge as calc() (or the
 // complementary percentage).
 func computedPositionAxis(s string, vertical bool) string {
-	f := strings.Fields(strings.ToLower(strings.TrimSpace(s)))
+	f := topLevelFields(strings.ToLower(strings.TrimSpace(s)))
 	pct := map[string]string{"left": "0%", "top": "0%", "center": "50%", "right": "100%", "bottom": "100%"}
 	switch len(f) {
 	case 1:

@@ -28,6 +28,11 @@ func resolveLightDark(val string) string {
 		if len(args) > 0 {
 			light = strings.TrimSpace(args[0])
 		}
+		if strings.EqualFold(light, "none") {
+			// An image light-dark() keeps a layer: none is a transparent
+			// image (Chrome's computed value).
+			light = "image(rgba(0, 0, 0, 0))"
+		}
 		val = val[:i] + light + val[closeI+1:]
 	}
 }

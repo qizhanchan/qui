@@ -524,6 +524,9 @@ func resolveCSSWideKeywords(m map[string]string, parent *ComputedStyle) {
 				// em is the parent's font size — so a child never
 				// re-resolves them against its own font.
 				if pv, ok := parent.raw[prop]; ok && cssWideKeyword(pv) == "" {
+					if cv, ok := parent.rawCurrent[prop]; ok {
+						pv = cv // currentcolor inherits as the keyword
+					}
 					m[prop] = absolutizeLengths(pv, unitsEm, &unitContext{em: parent.FontSize})
 					continue
 				}

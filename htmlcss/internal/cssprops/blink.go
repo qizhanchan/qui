@@ -119,6 +119,9 @@ const (
 // properties Blink parses with its own code (no keyword fast path), and
 // spec properties whose Chrome grammar differs from the draft.
 var blinkGrammars = map[string]string{
+	// The prefixed alias keeps the legacy unitless perspective() length
+	// (Blink's kUseLegacyPerspective for -webkit-transform).
+	"-webkit-transform": `none | [ <transform-function> | perspective( <number [0,∞]> ) ]+`,
 	// SVG 2 §13.2 painting (Chrome's <paint>; fill-stroke-3 is not shipped).
 	"fill":              svgPaint,
 	"stroke":            svgPaint,
@@ -255,7 +258,8 @@ var blinkTypes = map[string]string{
 	"url-set": `<image-set()> | light-dark( [ <url> | <image-set()> ] , [ <url> | <image-set()> ] )`,
 	// Chrome's <image>: no cross-fade() (only -webkit-cross-fade()),
 	// element() or paint(); image() takes a color only.
-	"image":                "<url> | <image-set()> | <gradient> | image( <color> ) | <light-dark()> | <-webkit-cross-fade()> | -webkit-image-set( <image-set-option># )",
+	// Chrome's light-dark() image takes an image or none on each side.
+	"image":                "<url> | <image-set()> | <gradient> | image( <color> ) | light-dark( [ <image> | none ] , [ <image> | none ] ) | <-webkit-cross-fade()> | -webkit-image-set( <image-set-option># )",
 	"-webkit-cross-fade()": `-webkit-cross-fade( <image> , <image> , [ <percentage [0,100]> | <number [0,1]> ] )`,
 	// css-grid-2: auto repetitions take fixed sizes only.
 	"auto-repeat": `repeat( [ auto-fill | auto-fit ] , [ <line-names>? <fixed-size> ]+ <line-names>? )`,
@@ -263,10 +267,10 @@ var blinkTypes = map[string]string{
 	"display-outside":   `block | inline`,
 	"display-internal":  `table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-text`,
 	"baseline-position": `[ first | last ]? baseline`,
-	// Chrome mixes exactly two colors; palette-mix() takes any number of
-	// palettes (css-fonts-5 §font-palette).
+	// Chrome mixes exactly two colors / palettes; palette-mix() needs its
+	// interpolation method.
 	"color-mix()":   `color-mix( <color-interpolation-method>? , [ <color> && <percentage [0,100]>? ] , [ <color> && <percentage [0,100]>? ] )`,
-	"palette-mix()": `palette-mix( [ <color-interpolation-method> , ]? [ <'font-palette'> && <percentage [0,100]>? ]# )`,
+	"palette-mix()": `palette-mix( <color-interpolation-method> , [ <'font-palette'> && <percentage [0,100]>? ] , [ <'font-palette'> && <percentage [0,100]>? ] )`,
 	// Legacy prefixed gradients (Chrome parses the pre-standard syntax:
 	// the direction names the start side, no "to").
 	"-webkit-linear-gradient()":           `-webkit-linear-gradient( [ [ <angle> | [ left | right ] || [ top | bottom ] ] , ]? <color-stop-list> )`,
