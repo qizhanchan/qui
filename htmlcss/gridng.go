@@ -1284,6 +1284,15 @@ func (g cssGrid) itemHeight(it *gItem, aw float32) float32 {
 		return clampH(st, st.Height)
 	}
 	w := g.itemWidth(it, aw)
+	if cs := it.cs; cs != nil && cs.AspectRatio > 0 && w > 0 {
+		// A preferred aspect ratio transfers the width (a percentage
+		// height is auto while the rows are sized; css-sizing-4 §5.1).
+		ins := st.ContentInsets()
+		if cs.BoxSizing == "border-box" {
+			return clampH(st, w/cs.AspectRatio)
+		}
+		return clampH(st, max(w-ins.Horizontal(), 0)/cs.AspectRatio+ins.Vertical())
+	}
 	return clampH(st, qui.MeasureChild(it.w, qui.Size{W: w}).H)
 }
 
@@ -2119,6 +2128,25 @@ func (g cssGrid) itemRect(it *gItem, area qui.Rect, rtl bool) qui.Rect {
 	m := st.Margin
 	in := qui.Rect{X: area.X + m.Left, Y: area.Y + m.Top, W: max(area.W-m.Horizontal(), 0), H: max(area.H-m.Vertical(), 0)}
 	w := g.itemWidth(it, in.W)
+	if cs := it.cs; cs != nil && cs.AspectRatio > 0 && !(st.Width > 0 || st.WidthSet || st.WidthPct > 0) && g.selfAlign(it, true) != "stretch" {
+		// A definite height transfers through the preferred aspect
+		// ratio (css-sizing-4 §5.1), the area resolving percentages.
+		bh, ok := float32(0), false
+		switch {
+		case st.Height > 0 || st.HeightSet:
+			bh, ok = st.Height, true
+		case st.HeightPct > 0:
+			bh, ok = st.HeightPct*in.H+st.PctExtra.H, true
+		}
+		if ok {
+			ins := st.ContentInsets()
+			if cs.BoxSizing == "border-box" {
+				w = clampW(st, clampH(st, bh)*cs.AspectRatio)
+			} else {
+				w = clampW(st, max(clampH(st, bh)-ins.Vertical(), 0)*cs.AspectRatio+ins.Horizontal())
+			}
+		}
+	}
 	var rep qui.Size
 	if e, ok := it.w.(*El); ok && e.ratioReplaced() && !(st.Width > 0 || st.WidthSet || st.WidthPct > 0) && !g.selfStretch(it, true) {
 		// A replaced item keeps its ratio under min / max constraints
