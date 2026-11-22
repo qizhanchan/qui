@@ -1021,6 +1021,7 @@ func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, con
 			gr.rowCollapse = make([]bool, len(gr.rowSize))
 		}
 	}
+	g.baselineShims(gr)
 	sizeRows()
 	// An orthogonal item's width depends on its row area's height: once
 	// the rows are known, its column contribution is recomputed at that
@@ -1035,6 +1036,82 @@ func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, con
 		sizeRows()
 	}
 	return gr
+}
+
+// baselineShims adds the baseline shims of row-axis baseline-aligned
+// items to their row contributions (css-align-3 §9.3, css-grid-2 §12.4:
+// a baseline-sharing group's items contribute as if their shims were
+// margins): items of a single row that share a baseline are laid out at
+// their column area's width to read it.
+func (g cssGrid) baselineShims(gr *gGrid) {
+	type key struct {
+		row int
+		end bool
+	}
+	type member struct {
+		it            *gItem
+		asc, desc, sz float32
+	}
+	if isSubgridAxis(g.cs, false) {
+		return // the parent grid sizes these rows
+	}
+	var cands []*gItem
+	perRow := map[int]int{}
+	for _, it := range gr.items {
+		if it.rowSpan != 1 || it.edgeLead[1] != 0 || it.edgeTrail[1] != 0 {
+			continue // spanning, or a subgrid's item sized through it
+		}
+		a := g.selfAlign(it, false)
+		if a != "baseline" && a != "first baseline" && a != "last baseline" {
+			continue
+		}
+		st := it.w.Style()
+		if st.MarginTopAuto || st.MarginBottomAuto {
+			continue
+		}
+		cands = append(cands, it)
+		perRow[it.row]++
+	}
+	groups := map[key][]member{}
+	for _, it := range cands {
+		if perRow[it.row] < 2 {
+			continue // a lone item has no shim
+		}
+		a := g.selfAlign(it, false)
+		st := it.w.Style()
+		aw := max(gr.areaSize(it, true)-it.margins(true), 0)
+		w := g.itemWidth(it, aw)
+		h := g.itemHeight(it, aw)
+		if lo, _, ok := orthogonalInlineContributions(it.w); ok {
+			h = lo
+		}
+		b := it.w.Bounds()
+		if b.W != w || b.H != h {
+			it.w.Layout(qui.Rect{X: b.X, Y: b.Y, W: w, H: h})
+		}
+		b0, end := alignmentBaseline(it.w, g.cs, false, false, a == "last baseline", h)
+		m := st.Margin
+		k := key{it.row, end}
+		groups[k] = append(groups[k], member{it, m.Top + it.edgeLead[1] + b0, h - b0 + m.Bottom + it.edgeTrail[1], h + it.margins(false)})
+	}
+	for k, ms := range groups {
+		if len(ms) < 2 {
+			continue
+		}
+		var maxA, maxD float32
+		for _, mb := range ms {
+			maxA, maxD = max(maxA, mb.asc), max(maxD, mb.desc)
+		}
+		for _, mb := range ms {
+			// The shim sits before the item in a start group, after it
+			// in an end group.
+			c := maxA - mb.asc + mb.sz
+			if k.end {
+				c = mb.sz + maxD - mb.desc
+			}
+			mb.it.minC[1], mb.it.maxC[1], mb.it.haveC[1] = c, c, true
+		}
+	}
 }
 
 // orthogonalSecondPass resets the column contributions of orthogonal
