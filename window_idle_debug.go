@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -36,6 +37,10 @@ type idleDebugStats struct {
 	sleepTotal time.Duration
 }
 
+// idleDbgMu guards idleDbg's maps and lists: page threads run their own
+// windows' Steps (and post jobs) concurrently with the UI thread.
+var idleDbgMu sync.Mutex
+
 var idleDbg = idleDebugStats{reasons: map[string]int{}, tickers: map[string]int{}, jobFuncs: map[string]int{}}
 
 var lastPaintedFrame time.Time
@@ -43,6 +48,8 @@ var lastPaintedFrame time.Time
 // idleDebugFrame records the interval since the previous painted frame
 // (gaps over 250 ms are idle time, not frames).
 func idleDebugFrame(now time.Time) {
+	idleDbgMu.Lock()
+	defer idleDbgMu.Unlock()
 	if !lastPaintedFrame.IsZero() {
 		if g := now.Sub(lastPaintedFrame); g < 250*time.Millisecond {
 			idleDbg.gaps = append(idleDbg.gaps, g)
@@ -53,7 +60,10 @@ func idleDebugFrame(now time.Time) {
 
 // idleDebugJob records where a posted job's closure was written.
 func idleDebugJob(fn func()) {
-	idleDbg.jobFuncs[jobName(fn)]++
+	name := jobName(fn)
+	idleDbgMu.Lock()
+	idleDbg.jobFuncs[name]++
+	idleDbgMu.Unlock()
 }
 
 func jobName(fn func()) string {
@@ -88,7 +98,9 @@ func runJob(fn func()) {
 
 func idleDebugReason(r string) {
 	if debugIdle {
+		idleDbgMu.Lock()
 		idleDbg.reasons[r]++
+		idleDbgMu.Unlock()
 	}
 }
 
@@ -96,7 +108,10 @@ func idleDebugReason(r string) {
 // reported a dirty rect.
 func idleDebugTicker(t any) {
 	if debugIdle {
-		idleDbg.tickers[fmt.Sprintf("%T", t)]++
+		name := fmt.Sprintf("%T", t)
+		idleDbgMu.Lock()
+		idleDbg.tickers[name]++
+		idleDbgMu.Unlock()
 	}
 }
 
@@ -117,6 +132,8 @@ func idleDebugLoop(sleep time.Duration) {
 	if el < time.Second {
 		return
 	}
+	idleDbgMu.Lock()
+	defer idleDbgMu.Unlock()
 	s := &idleDbg
 	gaps := ""
 	if len(s.gaps) > 0 {
