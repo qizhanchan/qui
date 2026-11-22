@@ -5,10 +5,10 @@
 # css/css-grid                     files  567  pass  328  fail   97  needs-js  142  (pass 328/425 runnable)
 # css/css-align                    files  107  pass   68  fail   33  needs-js    6  (pass 68/101 runnable)
 # css/css-position                 files    4  pass    1  fail    2  needs-js    1  (pass 1/3 runnable)
-# css/css-sizing                   files   97  pass   21  fail   52  needs-js   24  (pass 21/73 runnable)
+# css/css-sizing                   files   97  pass   24  fail   49  needs-js   24  (pass 24/73 runnable)
 # css/CSS2/normal-flow             files   12  pass    4  fail    0  needs-js    8  (pass 4/4 runnable)
 # css/CSS2/margin-padding-clear    files    0  pass    0  fail    0  needs-js    0  (pass 0/0 runnable)
-# css/css-tables                   files   45  pass   17  fail   24  needs-js    4  (pass 17/41 runnable)
+# css/css-tables                   files   45  pass   19  fail   22  needs-js    4  (pass 19/41 runnable)
 # css/CSS2/floats                  files    4  pass    4  fail    0  needs-js    0  (pass 4/4 runnable)
 # css/CSS2/positioning             files    1  pass    1  fail    0  needs-js    0  (pass 1/1 runnable)
 # css/CSS2/linebox                 files    1  pass    0  fail    1  needs-js    0  (pass 0/1 runnable)
@@ -18,8 +18,8 @@
 # css/css-text                     files    7  pass    1  fail    5  needs-js    1  (pass 1/6 runnable)
 # css/css-logical                  files    4  pass    0  fail    4  needs-js    0  (pass 0/4 runnable)
 # css/css-align/blocks             files   34  pass   15  fail   13  needs-js    6  (pass 15/28 runnable)
-# merged/03 §5 set                 files  255  pass   72  fail  139  needs-js   44  (pass 72/211 runnable)
-# total                            files 1127  pass  585  fail  315  needs-js  227  (pass 585/900 runnable)
+# merged/03 §5 set                 files  255  pass   77  fail  134  needs-js   44  (pass 77/211 runnable)
+# total                            files 1127  pass  590  fail  310  needs-js  227  (pass 590/900 runnable)
 #
 css/CSS2/floats/zero-space-between-floats-001.html	pass
 css/CSS2/floats/zero-space-between-floats-002.html	pass
@@ -1039,27 +1039,27 @@ css/css-sizing/replaced-fractional-height-from-aspect-ratio.html	pass
 css/css-sizing/replaced-keyword-max-width-contribution.html	fail	div.container width: got 300 want 100
 css/css-sizing/replaced-min-width-greater-than-max-width.html	fail	div#container width: got 50 want 200
 css/css-sizing/stretch/aspect-ratio-1.html	fail	div width: got 784 want 200
-css/css-sizing/stretch/aspect-ratio-2.html	fail	canvas width: got 30 want 10
-css/css-sizing/stretch/auto-margins-1.html	fail	div width: got 25 want 100
+css/css-sizing/stretch/aspect-ratio-2.html	fail	canvas width: got 1 want 10
+css/css-sizing/stretch/auto-margins-1.html	pass
 css/css-sizing/stretch/auto-margins-2.html	pass
-css/css-sizing/stretch/block-height-001.html	fail	div height: got 20 want 100
-css/css-sizing/stretch/block-height-002.html	fail	div height: got 0 want 180
-css/css-sizing/stretch/block-height-004.html	fail	div.inner height: got 6 want 100
-css/css-sizing/stretch/block-height-005.html	fail	div height: got 6 want 100
-css/css-sizing/stretch/block-height-007.html	fail	div.child height: got 14 want 49
+css/css-sizing/stretch/block-height-001.html	pass
+css/css-sizing/stretch/block-height-002.html	fail	div height: got 180 want 200
+css/css-sizing/stretch/block-height-004.html	fail	div.inner height: got 80 want 100
+css/css-sizing/stretch/block-height-005.html	fail	div height: got 50 want 100
+css/css-sizing/stretch/block-height-007.html	fail	div.child height: got 44 want 49
 css/css-sizing/stretch/block-height-008.html	needs-js	script logic: ; for (let container of document.querySelectorAll(".containe…
 css/css-sizing/stretch/block-height-011.html	needs-js	script logic: let borderGroup = document.querySelector(".group"); let outl…
 css/css-sizing/stretch/content-contribution-001.html	pass
 css/css-sizing/stretch/flex-basis-1.html	fail	div.item clientWidth: got 30 want 100
-css/css-sizing/stretch/flex-item-height-001.html	fail	div clientHeight: got 0 want 200
+css/css-sizing/stretch/flex-item-height-001.html	pass
 css/css-sizing/stretch/flex-item-height-002.html	fail	div clientWidth: got 0 want 400
 css/css-sizing/stretch/flex-item-height-003.html	fail	canvas clientHeight: got 50 want 200
 css/css-sizing/stretch/flex-line-001.html	pass
 css/css-sizing/stretch/flex-line-002.html	pass
-css/css-sizing/stretch/flex-line-003.html	fail	div.stretch width: got 26 want 100
-css/css-sizing/stretch/flex-line-004.html	fail	div.stretch width: got 26 want 100
+css/css-sizing/stretch/flex-line-003.html	fail	div.stretch width: got 100 want 156
+css/css-sizing/stretch/flex-line-004.html	fail	div.stretch width: got 0 want 26
 css/css-sizing/stretch/flex-line-005.html	pass
-css/css-sizing/stretch/flex-stretch-min-max-cross-001.html	fail	div height: got 300 want 250
+css/css-sizing/stretch/flex-stretch-min-max-cross-001.html	fail	div height: got 200 want 250
 css/css-sizing/stretch/grid-item-height-001.html	pass
 css/css-sizing/stretch/indefinite-1.html	pass
 css/css-sizing/stretch/indefinite-2.html	pass
@@ -1084,7 +1084,7 @@ css/css-sizing/stretch/stretch-max-block-size-001.html	needs-js	script logic: { 
 css/css-sizing/stretch/stretch-max-inline-size-001.html	needs-js	script logic: { ; for (let elem of document.querySelectorAll(".test")) { i…
 css/css-sizing/stretch/stretch-min-block-size-001.html	needs-js	script logic: { ; for (let elem of document.querySelectorAll(".test")) { e…
 css/css-sizing/stretch/stretch-min-inline-size-001.html	needs-js	script logic: { ; for (let elem of document.querySelectorAll(".test")) { e…
-css/css-sizing/stretch/stretch-table-001.html	fail	table.stretch height: got 10 want 30
+css/css-sizing/stretch/stretch-table-001.html	fail	table.stretch height: got 27 want 30
 css/css-sizing/svg-intrinsic-size-001.html	fail	svg clientWidth: got 0 want 300
 css/css-sizing/svg-intrinsic-size-002.html	fail	svg clientWidth: got 0 want 300
 css/css-sizing/svg-intrinsic-size-003.html	fail	svg clientWidth: got 0 want 300
@@ -1101,14 +1101,14 @@ css/css-tables/absolute-tables-002.html	fail	table.table.horizontal width: got 5
 css/css-tables/absolute-tables-003.html	fail	table.table.vertical width: got 50 want 108
 css/css-tables/absolute-tables-004.html	fail	table.table height: got 50 want 208
 css/css-tables/absolute-tables-005.html	fail	table.table height: got 50 want 108
-css/css-tables/absolute-tables-height-001.html	fail	table.table height: got 0 want 50
+css/css-tables/absolute-tables-height-001.html	pass
 css/css-tables/absolute-tables-height-quirks-001.html	pass
 css/css-tables/auto-layout-calc-width-001.html	pass
 css/css-tables/border-spacing-included-in-sizes-001.html	pass
 css/css-tables/colspan-001.html	pass
 css/css-tables/colspan-002.html	pass
 css/css-tables/colspan-003.html	pass
-css/css-tables/column-track-merging.html	fail	table#td_auto width: got 310 want 180
+css/css-tables/column-track-merging.html	fail	td width: got 160 want 270
 css/css-tables/dynamic-rowspan-change.html	needs-js	script logic: ; document.querySelector("#rowspan_target").setAttribute("ro…
 css/css-tables/fixed-layout-calc-width-001.html	pass
 css/css-tables/fixed-layout-excess-width-distribution-001.html	pass
@@ -1136,7 +1136,7 @@ css/css-tables/tentative/table-quirks.html	needs-js	script logic: let pngSrc="da
 css/css-tables/tentative/table-rows-with-zero-columns.html	fail	tr width: got 0 want 60
 css/css-tables/tentative/table-width-redistribution-fixed-padding.html	fail	td width: got 68 want 63
 css/css-tables/tentative/table-width-redistribution-fixed.html	pass
-css/css-tables/tentative/table-width-redistribution.html	fail	table width: got 407 want 632
+css/css-tables/tentative/table-width-redistribution.html	pass
 css/css-tables/tentative/tbody-height-redistribution.html	fail	table#one width: got 10 want 0
 css/css-tables/tentative/td-box-sizing-001.html	fail	td width: got 300 want 340
 css/css-tables/tentative/td-box-sizing-002.html	fail	table.t width: got 180 want 130

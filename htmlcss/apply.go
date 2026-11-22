@@ -675,7 +675,12 @@ func applyCommonStyle(st *qui.Style, cs *ComputedStyle) {
 	st.MinHeightPct = cs.MinHeightPct
 	st.MaxWidthPct = cs.MaxWidthPct
 	st.MaxHeightPct = cs.MaxHeightPct
-	st.MinWidthPctOffset, st.MaxWidthPctOffset = cs.MinWidthPctOffset, cs.MaxWidthPctOffset
+	// PctExtra carries width / height's own calc offset: min / max take
+	// theirs instead.
+	st.MinWidthPctOffset = cs.MinWidthPctOffset - cs.WidthPctOffset
+	st.MaxWidthPctOffset = cs.MaxWidthPctOffset - cs.WidthPctOffset
+	st.MinHeightPctOffset = cs.minHeightPctOffset - cs.HeightPctOffset
+	st.MaxHeightPctOffset = cs.maxHeightPctOffset - cs.HeightPctOffset
 	// Chrome's table algorithm determines a cell's used width; max-width
 	// must not shrink that cell inside the column after tracks are solved.
 	// Doing so also wraps its text at the smaller cap and inflates rows.

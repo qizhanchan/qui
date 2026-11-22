@@ -356,6 +356,10 @@ type ComputedStyle struct {
 	// The width keyword and calc offsets of the physical height while the
 	// box sits in a vertical space (intoSpace swaps the axes).
 	heightKeyword, minHeightKeyword, maxHeightKeyword string
+	// stretchSizes: which of width, height, min-/max-width, min-/max-height
+	// are the stretch keyword (stretchW…), resolved like calc(100% - the
+	// margins) once margins and borders are known.
+	stretchSizes uint8
 	minHeightPctOffset, maxHeightPctOffset            float32
 	FlexBasisPct, FlexBasisPctOffset                  float32 // a percentage flex-basis (and its calc() px)   // z-index is an integer, not auto
 	InlineStatic                                      bool    // an inline-level box blockified by absolute/fixed (its static position is on the line)
@@ -1883,6 +1887,12 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 
 	// --- sizing ---
 	cs.BoxSizing = strings.ToLower(strings.TrimSpace(m["box-sizing"]))
+	cs.stretchSizes = 0
+	for i, p := range stretchProps {
+		if isStretchKeyword(m[p]) {
+			cs.stretchSizes |= 1 << i
+		}
+	}
 	if v, ok := m["width"]; ok {
 		if kw := widthSizingKeyword(v); kw != "" {
 			cs.WidthKeyword = kw
@@ -2013,6 +2023,9 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	}
 
 	cs.appliedDeco = appliedDecorations(cs, parent)
+	if cs.stretchSizes != 0 {
+		cs.resolveStretch()
+	}
 	if web && cs.Display == "table-cell" {
 		// A table cell's block size is its row's: min- and max-height
 		// do not apply to it (CSS 2.1 §17.5.3 leaves them undefined;
@@ -3876,6 +3889,89 @@ func widthSizingKeyword(v string) string {
 		return "fit-content"
 	}
 	return ""
+}
+
+// stretchProps are the sizing properties the stretch keyword can take, in
+// stretchSizes bit order.
+var stretchProps = [...]string{"width", "height", "min-width", "min-height", "max-width", "max-height"}
+
+const (
+	stretchW = 1 << iota
+	stretchH
+	stretchMinW
+	stretchMinH
+	stretchMaxW
+	stretchMaxH
+)
+
+// isStretchKeyword reports css-sizing-4's stretch (and its legacy
+// -webkit-fill-available / -moz-available spellings).
+func isStretchKeyword(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "stretch", "-webkit-fill-available", "-moz-available":
+		return true
+	}
+	return false
+}
+
+// resolveStretch turns stretch sizes into percentages of the containing
+// block less the margins (css-sizing-4 §3.1: the box's margin box fills
+// the containing block), auto margins counting as zero; a content-box size
+// also loses the padding and border. An indefinite containing block makes
+// them behave as auto, as percentages do.
+func (cs *ComputedStyle) resolveStretch() {
+	ml, mr, mt, mb := cs.Margin.Left, cs.Margin.Right, cs.Margin.Top, cs.Margin.Bottom
+	if cs.MarginLeftAuto {
+		ml = 0
+	}
+	if cs.MarginRightAuto {
+		mr = 0
+	}
+	if cs.MarginTopAuto {
+		mt = 0
+	}
+	if cs.MarginBottomAuto {
+		mb = 0
+	}
+	offW, offH := -(ml + mr), -(mt + mb)
+	if cs.Position == "absolute" || cs.Position == "fixed" {
+		// An absolutely positioned box stretches over its inset-modified
+		// containing block (css-position-3 §4).
+		if cs.HasLeft && cs.HasRight {
+			offW -= cs.Left + cs.Right
+		}
+		if cs.HasTop && cs.HasBottom {
+			offH -= cs.Top + cs.Bottom
+		}
+	}
+	if cs.BoxSizing != "border-box" {
+		offW -= cs.Padding.Horizontal() + cs.borderExtentH()
+		offH -= cs.Padding.Vertical() + cs.borderExtentV()
+	}
+	if cs.stretchSizes&stretchW != 0 {
+		cs.Width, cs.HasWidth, cs.WidthKeyword, cs.widthExpr = 0, false, "", ""
+		cs.WidthPct, cs.WidthPctOffset = 1, offW
+	}
+	if cs.stretchSizes&stretchH != 0 {
+		cs.Height, cs.HasHeight, cs.heightExpr = 0, false, ""
+		cs.HeightPct, cs.HeightPctOffset = 1, offH
+	}
+	if cs.stretchSizes&stretchMinW != 0 {
+		cs.MinWidth, cs.MinWidthKeyword = 0, ""
+		cs.MinWidthPct, cs.MinWidthPctOffset = 1, offW
+	}
+	if cs.stretchSizes&stretchMinH != 0 {
+		cs.MinHeight = 0
+		cs.MinHeightPct, cs.minHeightPctOffset = 1, offH
+	}
+	if cs.stretchSizes&stretchMaxW != 0 {
+		cs.MaxWidth, cs.MaxWidthKeyword = 0, ""
+		cs.MaxWidthPct, cs.MaxWidthPctOffset = 1, offW
+	}
+	if cs.stretchSizes&stretchMaxH != 0 {
+		cs.MaxHeight = 0
+		cs.MaxHeightPct, cs.maxHeightPctOffset = 1, offH
+	}
 }
 
 // sameMap reports whether a and b are the same map value.

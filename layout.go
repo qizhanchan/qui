@@ -258,7 +258,7 @@ func resolvedMinSize(w Widget, cb Size) Size {
 			min.W = max(s.pctWidth(s.MinWidthPct, cb.W)+s.MinWidthPctOffset, 0)
 		}
 		if min.H == 0 && s.MinHeightPct > 0 && cb.H > 0 {
-			min.H = s.pctHeight(s.MinHeightPct, cb.H)
+			min.H = max(s.pctHeight(s.MinHeightPct, cb.H)+s.MinHeightPctOffset, 0)
 		}
 	}
 	return min
@@ -274,7 +274,10 @@ func resolvedMaxSize(w Widget, cb Size) Size {
 			}
 		}
 		if max.H == 0 && s.MaxHeightPct > 0 && cb.H > 0 {
-			max.H = s.pctHeight(s.MaxHeightPct, cb.H)
+			max.H = s.pctHeight(s.MaxHeightPct, cb.H) + s.MaxHeightPctOffset
+			if max.H < 0.001 {
+				max.H = 0.001
+			}
 		}
 	}
 	return max
