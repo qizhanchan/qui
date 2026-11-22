@@ -5117,19 +5117,7 @@ func (e *El) ensureImg(cs *ComputedStyle) {
 		return
 	}
 	if e.inlineSVG != nil {
-		e.inlineSVG.SetColor(cs.Color)
-		fill, stroke := e.inlineSVGFill, e.inlineSVGStroke
-		if value, ok := cs.raw["fill"]; ok {
-			if paint, err := svg.ParsePaint(value); err == nil {
-				fill = paint
-			}
-		}
-		if value, ok := cs.raw["stroke"]; ok {
-			if paint, err := svg.ParsePaint(value); err == nil {
-				stroke = paint
-			}
-		}
-		e.inlineSVG.SetRootPaints(fill, stroke)
+		e.inlineSVGPaints(cs)
 		// Intrinsic size: numeric width / height attributes; ratio: the
 		// viewBox (else that size); CSS sizes win (an <svg> with neither
 		// is 300×150, the replaced-element default).

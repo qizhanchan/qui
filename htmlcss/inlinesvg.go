@@ -4,6 +4,7 @@ import (
 	"html"
 	"strings"
 
+	"github.com/qizhanchan/qui"
 	"github.com/qizhanchan/qui/svg"
 )
 
@@ -56,12 +57,42 @@ func (e *El) RefreshInlineSVG() {
 	if b.String() == e.inlineSVGMarkup {
 		return
 	}
+	old := e.inlineSVG
 	e.setInlineSVGMarkup(b.String())
+	if si, ok := e.imgWidget.(*svgImage); ok && e.lastCS != nil && si.src == qui.VectorSource(old) && old.ViewBox == e.inlineSVG.ViewBox {
+		// The drawing changed, not its size (the svg element's own
+		// attributes restyle it through the usual path): swap the
+		// document in and repaint, as Chrome repaints an animated SVG
+		// without laying the page out.
+		e.inlineSVGPaints(e.lastCS)
+		si.src = e.inlineSVG
+		e.imgSrc = "\x00svg"
+		si.Invalidate()
+		return
+	}
 	if e.lastCS != nil {
 		e.applyComputed(e.lastCS)
 		e.syncChildren()
 	}
 	e.InvalidateLayout()
+}
+
+// inlineSVGPaints colors the inline drawing from its style: the text
+// color for currentColor, and the root's fill / stroke.
+func (e *El) inlineSVGPaints(cs *ComputedStyle) {
+	e.inlineSVG.SetColor(cs.Color)
+	fill, stroke := e.inlineSVGFill, e.inlineSVGStroke
+	if value, ok := cs.raw["fill"]; ok {
+		if paint, err := svg.ParsePaint(value); err == nil {
+			fill = paint
+		}
+	}
+	if value, ok := cs.raw["stroke"]; ok {
+		if paint, err := svg.ParsePaint(value); err == nil {
+			stroke = paint
+		}
+	}
+	e.inlineSVG.SetRootPaints(fill, stroke)
 }
 
 // InlineSVGRoot returns the inline <svg> element e belongs to (e itself

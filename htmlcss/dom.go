@@ -72,6 +72,10 @@ type Node struct {
 	// containerStyleCache: see updateContainerWidth.
 	containerStyleCache *containerStyleCache
 	containerLaidOut    bool
+	// scopeGen / descGen: the StyleEngine.styleGen of the last flush that
+	// restyled from this element as a scope root / restyled this element
+	// or one of its descendants (containerCacheValid).
+	scopeGen, descGen uint64
 }
 
 // siblingParent is the parent whose Children hold n's siblings — nil for

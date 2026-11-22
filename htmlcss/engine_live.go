@@ -105,6 +105,7 @@ type StyleEngine struct {
 	// width restyle: anything that can change a cascade result. Container
 	// style caches are valid only within one generation.
 	styleGen uint64
+	fullGen  uint64 // styleGen of the last full Restyle
 	// QUI_DEBUG_STYLE bookkeeping (logFlush).
 	lastFlushScoped bool
 	lastFlushWhy    string
@@ -911,6 +912,20 @@ func (eng *StyleEngine) flush() {
 			}
 		}
 	}
+	// Record which subtrees this flush restyles, for the container
+	// query caches (updateContainerWidth): a scope root is stamped, and
+	// each of its ancestors as holding a restyled descendant.
+	for s := range scopes {
+		if s.node != nil {
+			s.node.scopeGen = eng.styleGen
+		}
+		for p := s; p != nil; p = p.elParent {
+			if p.node == nil || p.node.descGen == eng.styleGen {
+				break
+			}
+			p.node.descGen = eng.styleGen
+		}
+	}
 	for s := range scopes {
 		if p := s.inheritParent(); p != nil && p.lastCS == nil {
 			// The scope's inheritance source hasn't been computed yet —
@@ -1381,6 +1396,7 @@ func (eng *StyleEngine) ResetStats() { eng.statsBase = eng.stats }
 // the scoped flush instead.
 func (eng *StyleEngine) Restyle() {
 	eng.styleGen++
+	eng.fullGen = eng.styleGen
 	defer eng.withHasMemo()()
 	eng.stats.FullRestyles++
 	eng.prepareShadowTrees()

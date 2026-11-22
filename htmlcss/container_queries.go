@@ -149,7 +149,7 @@ func (e *El) updateContainerWidth(offer float32, placed ...bool) {
 		eng.scoped, eng.mustApply = prevScoped, prevMust
 	}()
 	prevSig := containerSignature(eng.sheet.ContainerConditions, prevWidth, e.node.containerUnitsUsed)
-	if c := e.node.containerStyleCache; c != nil && c.gen == eng.styleGen && c.equiv[[2]string{prevSig, sig}] {
+	if c := e.node.containerStyleCache; c != nil && e.containerCacheValid(c) && c.equiv[[2]string{prevSig, sig}] {
 		return // switching between these two changed no style last time
 	}
 	applied0 := eng.applied
@@ -160,7 +160,7 @@ func (e *El) updateContainerWidth(offer float32, placed ...bool) {
 		eng.memo = map[cascadeMemoKey]*ComputedStyle{}
 	}
 	cache := e.node.containerStyleCache
-	if cache != nil && cache.gen == eng.styleGen && !cache.nested {
+	if cache != nil && e.containerCacheValid(cache) && !cache.nested {
 		if m, ok := cache.bySig[sig]; ok {
 			for k, v := range m {
 				eng.memo[k] = v
@@ -194,6 +194,25 @@ func (e *El) updateContainerWidth(offer float32, placed ...bool) {
 		cache.bySig[sig] = m
 	}
 	e.invalidateStyledLayout()
+}
+
+// containerCacheValid reports whether c still describes e's subtree: no
+// full restyle since it was filled, and no flush since restyled e, a
+// descendant (descGen) or an ancestor's subtree (scopeGen). Style flushes
+// elsewhere in the document — an animated SVG, a hovered link — leave it
+// valid, so layout probing a container at widths it has seen recomputes
+// nothing.
+func (e *El) containerCacheValid(c *containerStyleCache) bool {
+	eng := e.engine
+	if c.gen < eng.fullGen || e.node.descGen > c.gen {
+		return false
+	}
+	for p := e; p != nil; p = p.elParent {
+		if p.node != nil && p.node.scopeGen > c.gen {
+			return false
+		}
+	}
+	return true
 }
 
 // containerStyleCache remembers, per set of matched container conditions,
