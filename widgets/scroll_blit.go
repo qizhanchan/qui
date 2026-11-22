@@ -39,8 +39,15 @@ func (s *ScrollView) scrolled(dx, dy float32) {
 		return
 	}
 	if win := s.Window(); win != nil {
+		// A fixed / local background is drawn against the scroll offset:
+		// repaint the part of it on screen (the part the move brings in
+		// is on screen now, so it is repainted as it arrives). Its whole
+		// extent would be page-sized damage on every scroll.
+		vp := RectInWindow(s, s.viewportRect())
 		for w := range s.scrollPainted {
-			win.InvalidateRect(PaintBoundsInWindow(w))
+			if r := PaintBoundsInWindow(w).Intersect(vp); !r.IsEmpty() {
+				win.InvalidateRect(r)
+			}
 		}
 	}
 }

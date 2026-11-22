@@ -166,12 +166,19 @@ func whyNotPlain(w, content Widget) string {
 		}
 		if b := asStackBox(cur); b != nil {
 			op := b.Style().Opacity
-			if (op > 0 && op < 1) || b.Filter != nil || b.ClipPath != nil || b.Mask != nil || b.BackdropFilter != nil || b.ClipChildren {
+			if (op > 0 && op < 1) || b.Filter != nil || b.ClipPath != nil || b.Mask != nil || b.BackdropFilter != nil || clipsBox(b, w) {
 				return fmt.Sprintf("box opacity=%v filter=%v clipPath=%v mask=%v backdrop=%v clipChildren=%v", op, b.Filter != nil, b.ClipPath != nil, b.Mask != nil, b.BackdropFilter != nil, b.ClipChildren)
 			}
 		}
 	}
 	return "?"
+}
+
+// clipsBox reports whether ancestor b's overflow clip applies to w: not
+// to a fixed box when b is not a stacking context (it escapes, see
+// Box.stackLayers).
+func clipsBox(b *Box, w Widget) bool {
+	return b.ClipChildren && !(ViewportPositioningOf(w) == ViewportFixed && b.fixedEscapes())
 }
 
 // tiledCacheOff (QUI_CONTENT_TILES=0) keeps the cache to views with
@@ -196,7 +203,7 @@ func plainPathToContent(w, content Widget) bool {
 		if b := asStackBox(cur); b != nil {
 			op := b.Style().Opacity
 			if (op > 0 && op < 1) || b.Filter != nil || b.ClipPath != nil || b.Mask != nil ||
-				b.BackdropFilter != nil || b.ClipChildren {
+				b.BackdropFilter != nil || clipsBox(b, w) {
 				return false
 			}
 		}

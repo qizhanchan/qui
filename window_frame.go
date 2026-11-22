@@ -69,7 +69,7 @@ func (w *Window) InvalidateRect(r Rect) {
 // overlays, programmatic Layout calls, tests) the widget's old and new
 // paint extents are invalidated directly so the move is visible without
 // a layout pass to promote it.
-func (w *Window) noteBoundsChange(oldPaint, newPaint Rect) {
+func (w *Window) noteBoundsChange(self Widget, oldPaint, newPaint Rect) {
 	if w == nil {
 		return
 	}
@@ -85,10 +85,30 @@ func (w *Window) noteBoundsChange(oldPaint, newPaint Rect) {
 			w.InvalidateRect(newPaint)
 			return
 		}
-		if paintDebugEnabled.Load() && !w.boundsChanged {
-			log.Printf("qui: paint promoted to full repaint; first moved widget: %+v -> %+v", oldPaint, newPaint)
+		// A real move: the widget's extent before the pass is kept, and
+		// after the pass its final extent is compared with it (a box laid
+		// out twice in one pass — a fixed box placed by its container,
+		// then against the viewport — may end where it started). Kept as
+		// a list while it is short; past it the frame repaints whole.
+		if !w.boundsChanged {
+			if w.movedFirst == nil {
+				w.movedFirst = map[Widget]int{}
+			}
+			if _, seen := w.movedFirst[self]; seen {
+				return
+			}
+			if len(w.movedRects) < maxMovedRects {
+				w.movedFirst[self] = len(w.movedRects)
+				w.movedRects = append(w.movedRects, oldPaint)
+				w.movedWidgets = append(w.movedWidgets, self)
+				return
+			}
+			if paintDebugEnabled.Load() {
+				log.Printf("qui: paint promoted to full repaint; %d moved boxes, last: %+v -> %+v", len(w.movedRects), oldPaint, newPaint)
+			}
 		}
 		w.boundsChanged = true
+		w.resetMoved()
 		return
 	}
 	w.InvalidateRect(oldPaint)
@@ -100,6 +120,39 @@ func (w *Window) noteBoundsChange(oldPaint, newPaint Rect) {
 // changes shift widgets by whole pixels; float text measurement noise
 // is in the hundredths.
 const boundsEpsilon = 0.25
+
+// maxMovedRects bounds the moved extents a layout pass repaints one by
+// one before it repaints the whole window.
+const maxMovedRects = 128
+
+// flushMovedRects repaints what the layout pass moved: each moved
+// widget's extent before the pass and after it, when they differ.
+func (w *Window) flushMovedRects() {
+	if w.boundsChanged {
+		w.Invalidate()
+	} else {
+		for i, wd := range w.movedWidgets {
+			old := w.movedRects[i]
+			now := Rect{}
+			if o, ok := wd.(interface{ Window() *Window }); ok && o.Window() == w {
+				now = PaintBoundsInWindow(wd)
+			}
+			if rectsNearlyEqual(old, now, boundsEpsilon) {
+				continue
+			}
+			w.InvalidateRect(old)
+			w.InvalidateRect(now)
+		}
+	}
+	w.resetMoved()
+}
+
+func (w *Window) resetMoved() {
+	w.movedRects = w.movedRects[:0]
+	clear(w.movedWidgets)
+	w.movedWidgets = w.movedWidgets[:0]
+	clear(w.movedFirst)
+}
 
 // rectsNearlyEqual reports whether every edge of a and b is within eps.
 func rectsNearlyEqual(a, b Rect, eps float32) bool {
@@ -640,6 +693,7 @@ func (w *Window) layoutPass() {
 				idleDbg.layouts++
 			}
 			w.boundsChanged = false
+			w.resetMoved()
 			MeasureChild(w.root, w.lastSize)
 			w.root.Layout(Rect{X: 0, Y: 0, W: w.lastSize.W, H: w.lastSize.H})
 			w.root.ClearLayoutDirty()
@@ -648,9 +702,7 @@ func (w *Window) layoutPass() {
 			if widgetDebugEnabled.Load() {
 				debugCheckTree(w.root)
 			}
-			if w.boundsChanged {
-				w.Invalidate()
-			}
+			w.flushMovedRects()
 		}
 		// Overlay resize handling runs AFTER the layout pass so anchored
 		// overlays (dropdowns pinned to a main-tree trigger) re-place against
@@ -691,13 +743,14 @@ func (w *Window) FlushLayout() {
 	w.assertUIThread("Window.FlushLayout")
 	w.inLayoutPass = true
 	w.boundsChanged = false
+	w.resetMoved()
 	MeasureChild(w.root, w.lastSize)
 	w.root.Layout(Rect{X: 0, Y: 0, W: w.lastSize.W, H: w.lastSize.H})
 	w.root.ClearLayoutDirty()
 	w.inLayoutPass = false
 	w.damageEpoch++
 	// Paint what moved on the next frame.
-	w.Invalidate()
+	w.flushMovedRects()
 }
 
 // AfterLayout schedules fn to run once, right after the next layout pass

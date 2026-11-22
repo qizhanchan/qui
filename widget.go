@@ -337,7 +337,7 @@ func (b *BaseWidget) Layout(rect Rect) {
 	}
 	oldPaint := PaintBoundsInWindow(self)
 	b.rect = rect
-	b.window.noteBoundsChange(oldPaint, PaintBoundsInWindow(self))
+	b.window.noteBoundsChange(self, oldPaint, PaintBoundsInWindow(self))
 }
 func (b *BaseWidget) Draw(Canvas)       {}
 func (b *BaseWidget) Handle(Event) bool { return false }

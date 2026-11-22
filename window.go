@@ -247,6 +247,11 @@ type Window struct {
 	// invalidated rects dirty.
 	inLayoutPass  bool
 	boundsChanged bool
+	// movedWidgets / movedRects: the widgets a layout pass moved and
+	// their extents before it; movedFirst indexes them (noteBoundsChange).
+	movedWidgets []Widget
+	movedRects   []Rect
+	movedFirst   map[Widget]int
 	// animators run per-frame alongside Tickable widgets but don't have
 	// to live in the tree. Tween / Spring / Timeline register here.
 	// Done animators are pruned in-place during Step.

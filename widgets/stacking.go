@@ -55,27 +55,59 @@ func (b *Box) stackRoot() bool {
 // not a stacking context (z-index: auto) is a layer, and its own positioned
 // descendants join the same list.
 func (b *Box) stackLayers() []Widget {
+	// A fixed box escapes the overflow clip of an ancestor that is not
+	// its containing block (css-overflow-3 §2: clipping applies to the
+	// descendants whose containing block chain passes through the box): a
+	// clipping box that is not a stacking context leaves its fixed
+	// descendants to the stacking root above it, which collects them
+	// through it.
+	const (
+		all = iota
+		fixedOnly
+		notFixed
+	)
 	var out []Widget
-	var walk func(n *Box)
-	walk = func(n *Box) {
+	var walk func(n *Box, mode int)
+	walk = func(n *Box, mode int) {
 		for _, c := range n.ChildList() {
 			cb := asStackBox(c)
 			if cb == nil || boxChildHidden(c) {
 				continue
 			}
-			if cb.Positioned {
+			fixed := ViewportPositioningOf(c) == ViewportFixed
+			if cb.Positioned && (mode == all || mode == fixedOnly && fixed || mode == notFixed && !fixed) {
 				out = append(out, c)
 			}
-			if !cb.StackingContext && !cb.ClipChildren {
-				walk(cb)
+			if cb.StackingContext {
+				continue
+			}
+			switch {
+			case !cb.ClipChildren:
+				walk(cb, mode)
+			case mode != notFixed:
+				walk(cb, fixedOnly) // its other layers are its own
 			}
 		}
 	}
-	walk(b)
+	mode := all
+	if b.fixedEscapes() {
+		mode = notFixed
+	}
+	walk(b, mode)
 	if len(out) > 1 {
 		sort.SliceStable(out, func(i, j int) bool { return zIndexOf(out[i]) < zIndexOf(out[j]) })
 	}
 	return out
+}
+
+// fixedEscapes reports a clipping box whose fixed descendants a stacking
+// root above it paints (see stackLayers).
+func (b *Box) fixedEscapes() bool {
+	if !b.ClipChildren || b.StackingContext {
+		return false
+	}
+	p := b.Parent()
+	return p != nil && asStackBox(p) != nil
 }
 
 func zIndexOf(w Widget) int {

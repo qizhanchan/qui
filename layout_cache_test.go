@@ -167,8 +167,8 @@ func TestInvalidateLayoutOnMountedChildInvalidatesPaint(t *testing.T) {
 }
 
 // A bounds change during the frame's layout pass flags the frame for a
-// full repaint; the same change outside the pass invalidates the old and
-// new extents directly (caller-positioned overlays, tests).
+// repaint of its old and new extents (a full repaint past maxMovedRects);
+// the same change outside the pass invalidates the old and new extents directly (caller-positioned overlays, tests).
 func TestBoundsChangePromotion(t *testing.T) {
 	w := NewTestWindow(Size{W: 100, H: 100})
 	child := newPhaseSpy("child", Rect{}, nil)
@@ -186,17 +186,50 @@ func TestBoundsChangePromotion(t *testing.T) {
 		t.Fatalf("out-of-pass move should dirty old+new extents, got %+v", d)
 	}
 
-	// Inside the layout pass: the move sets the promotion flag instead.
+	// Inside the layout pass: the move's extents are collected and
+	// repainted after the pass, not marked dirty directly.
 	w.dirtyRegion = Rect{}
 	w.inLayoutPass = true
 	child.Layout(Rect{X: 20, Y: 20, W: 10, H: 10})
 	w.inLayoutPass = false
-	if !w.boundsChanged {
-		t.Fatal("in-pass bounds change must set the promotion flag")
+	if w.boundsChanged || len(w.movedRects) != 1 {
+		t.Fatalf("in-pass move must record the widget's extent before the pass, got promoted=%v rects=%v", w.boundsChanged, w.movedRects)
 	}
 	if !w.dirtyRegion.IsEmpty() {
 		t.Fatalf("in-pass move must not touch the dirty region directly, got %+v", w.dirtyRegion)
 	}
+	w.flushMovedRects()
+	if d := w.dirtyRegion; !d.Contains(Point{X: 55, Y: 55}) || !d.Contains(Point{X: 25, Y: 25}) || d.Contains(Point{X: 90, Y: 5}) {
+		t.Fatalf("flushed moves should dirty just the old and new extents, got %+v", d)
+	}
+
+	// A box laid out twice in one pass that ends where it started
+	// damages nothing.
+	w.dirtyRegion = Rect{}
+	w.inLayoutPass = true
+	child.Layout(Rect{X: 60, Y: 60, W: 10, H: 10})
+	child.Layout(Rect{X: 20, Y: 20, W: 10, H: 10})
+	w.inLayoutPass = false
+	w.flushMovedRects()
+	if !w.dirtyRegion.IsEmpty() {
+		t.Fatalf("a round trip within the pass must not damage, got %+v", w.dirtyRegion)
+	}
+
+	// Past the cap the frame is promoted to a full repaint.
+	kids := make([]Widget, maxMovedRects+1)
+	for i := range kids {
+		kids[i] = newPhaseSpy("k", Rect{}, nil)
+	}
+	w.SetRoot(NewContainer(nil, kids...))
+	w.inLayoutPass = true
+	for i, k := range kids {
+		k.Layout(Rect{X: float32(i % 50), Y: 20, W: 10, H: 10})
+	}
+	w.inLayoutPass = false
+	if !w.boundsChanged {
+		t.Fatal("many moved boxes must promote the frame to a full repaint")
+	}
+	w.flushMovedRects()
 
 	// Same-rect layout is a no-op either way.
 	w.boundsChanged = false
