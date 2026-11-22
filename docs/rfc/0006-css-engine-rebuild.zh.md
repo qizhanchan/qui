@@ -609,3 +609,18 @@ P7 余下：text-decoration-skip-ink（M45，需要把字形墨迹区间传到�
 | animations / transitions / text | qui 8773154，q-browser 0cd23b9 | animation-range（`animation_range.go`）；animation / transition 简写的只重置长属性、计算值简写；时间按秒；steps() 规范形式；animation-name 字符串转标识符；CSSOM @keyframes / @starting-style；white-space / text-wrap 计算值 |
 
 结果（双向对照 Chrome）：fonts、transforms、backgrounds、text-decor、animations、transitions-parsing 与 Chrome 一致，余下的只有 Chrome 实验 / 测试标志下的特性（cross-fade、text-decoration-skip-spaces、text-emphasis-position: auto、hanging-punctuation、text-spacing、full-width / full-size-kana、match-parent、text-fit）、3 条数字格式怪癖（`1e+11%`）和 1 条依赖声明顺序的用例；images 余下 17 条，根因是 color() 的计算值被转成了 rgb()（属于 css-color）。基线：animations 430→568，transitions-parsing 217→250，text 569→602，text-decor 259→298，transforms 346→377，images 2765→2797，values 3001→3386，transitions 317→435；语料库不变（83.5 / 94.2）。P7 至此按 Chrome 口径收尾，接下来回到 P4.0b。
+
+### 2026-11-22 第十二轮：P4.0b 第一步（tailwindcss.com 滚动）
+
+用 `tools/probe/scroll-bench.sh`（`QUI_DEBUG_TILES=1`、`QUI_DEBUG_PAINT=1`、`QB_PPROF`）在真实窗口里复现“滚动时导航栏短暂跟不上、消失”，逐层定位：
+
+| 问题 | 提交 | 做法 |
+|---|---|---|
+| fixed 头部被画进内容瓦片，UI 线程滚动瓦片时它跟着内容走 | qui 40d094d | 根因：它有一个 `overflow` 裁剪祖先，绘制时由该裁剪盒作为 stacking root 收进裁剪范围，瓦片缓存因此判定“不是直通路径”。按 css-overflow-3，fixed 盒不受非包含块祖先的裁剪：不是层叠上下文的裁剪盒把 fixed 后代交给上层 root 绘制（`Box.stackLayers`、`fixedEscapes`），瓦片判定同步（`clipsBox`） |
+| 布局中任何移动都升级为整窗重绘 | 同上 | 布局阶段记录每个移动 widget 在本轮开始时的范围（上限 128 个），轮末与最终范围比较，不同才重绘新旧两处；fixed 头部在一轮里被布局两次但回到原位时不再产生损伤 |
+| `background-attachment: fixed` 的两侧斜纹（13000px 高）每次滚动整体失效，内容损伤溢出为 all，全部瓦片作废 | 同上 | 只重绘它们在视口内的部分 |
+| 脚本动画的内联 SVG 每帧整体重建（每秒约 3.7 万次 InvalidateLayout） | qui 35ff495 | 只有图形变化（viewBox 不变）时原地替换文档并重绘 |
+| 容器查询缓存按全局样式代失效，任何 flush 都让布局试探重新计算子树样式 | 同上 | flush 给作用域根及其祖先打代号，缓存只在触及容器子树或祖先时失效 |
+| `QUI_DEBUG_IDLE` 计数 map 被页面线程与 UI 线程并发写导致崩溃 | qui 4004d70 | 加锁 |
+
+结果：瓦片作废从每秒约 2500 降到 100–300；fixed 头部不再进瓦片。仍未解决：滚动时约 25% CPU 花在 grid 测量对容器查询的试探重算（被试探的容器实例从未被正式布局，`containerLaidOut` 一直为 false，疑为节点被持续替换），约 35% 在 GC（堆过大，4.0e 的内存问题）；慢帧 80–100ms。下一步先查清试探容器的来源，再进入 4.0b 主体（DocumentView 按片段树绘制）。
