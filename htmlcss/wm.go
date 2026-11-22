@@ -627,3 +627,28 @@ func (e *El) isFlexItem() bool {
 	_, ok := p.LayoutEngine.(cssFlex)
 	return ok || strings.HasSuffix(p.lastCS.Display, "flex")
 }
+
+// orthogonalInlineContributions is an orthogonal flow root's min- and
+// max-content inline sizes as border-box heights in its parent's space;
+// ok is false for other widgets and for a specified height.
+func orthogonalInlineContributions(w qui.Widget) (lo, hi float32, ok bool) {
+	e, isEl := w.(*El)
+	if !isEl || e.lastCS == nil || e.lastCS.HasHeight || e.lastCS.HeightPct > 0 {
+		return 0, 0, false
+	}
+	wl, isWM := e.LayoutEngine.(wmLayout)
+	if !isWM || !swapsAxes(wl.lin) {
+		return 0, 0, false
+	}
+	mx, ok1 := wl.inner.(qui.MaxContentLayout)
+	mn, ok2 := wl.inner.(qui.MinContentLayout)
+	if !ok1 || !ok2 {
+		return 0, 0, false
+	}
+	kids := e.ChildList()
+	ins := e.Style().ContentInsets().Vertical()
+	lo, hi = mn.MinContentWidth(kids)+ins, mx.MaxContentWidth(kids)+ins
+	st := e.Style()
+	lo, hi = clampH(st, lo), clampH(st, max(hi, lo))
+	return lo, hi, true
+}

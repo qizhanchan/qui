@@ -1014,12 +1014,63 @@ func (g cssGrid) build(children []qui.Widget, w, h float32, wDef, hDef bool, con
 		it.w.(*El).resolvePctBoxes(aw)
 		it.haveC[1] = false
 	}
-	gr.rowSize = g.sizeTracks(gr, false, h, hDef, 0)
-	if sizes, gap, ok := g.subgridTracks(false); ok {
-		gr.rowSize, gr.rowGap = fitTracks(gr.rowSize, sizes), gap
-		gr.rowCollapse = make([]bool, len(gr.rowSize))
+	sizeRows := func() {
+		gr.rowSize = g.sizeTracks(gr, false, h, hDef, 0)
+		if sizes, gap, ok := g.subgridTracks(false); ok {
+			gr.rowSize, gr.rowGap = fitTracks(gr.rowSize, sizes), gap
+			gr.rowCollapse = make([]bool, len(gr.rowSize))
+		}
+	}
+	sizeRows()
+	// An orthogonal item's width depends on its row area's height: once
+	// the rows are known, its column contribution is recomputed at that
+	// height and the columns, then the rows, are sized again (§12.1
+	// steps 3 and 4).
+	if g.orthogonalSecondPass(gr) {
+		gr.colSize = g.sizeTracks(gr, true, w, wDef, constraint)
+		if sizes, gap, ok := g.subgridTracks(true); ok {
+			gr.colSize, gr.colGap = fitTracks(gr.colSize, sizes), gap
+			gr.colCollapse = make([]bool, len(gr.colSize))
+		}
+		sizeRows()
 	}
 	return gr
+}
+
+// orthogonalSecondPass resets the column contributions of orthogonal
+// items without a specified width to their block size laid out at their
+// row area's height; it reports whether any changed.
+func (g cssGrid) orthogonalSecondPass(gr *gGrid) bool {
+	changed := false
+	for _, it := range gr.items {
+		e, ok := it.w.(*El)
+		if !ok || e.lastCS == nil || e.lastCS.HasWidth || e.lastCS.WidthPct > 0 {
+			continue
+		}
+		wl, ok := e.LayoutEngine.(wmLayout)
+		if !ok || !swapsAxes(wl.lin) {
+			continue
+		}
+		m, ok := wl.inner.(qui.LayoutMeasurer)
+		if !ok {
+			continue
+		}
+		st := e.Style()
+		ins := st.ContentInsets()
+		inline := max(gr.areaSize(it, false)-it.margins(false)-ins.Vertical(), 0)
+		if e.lastCS.HasHeight {
+			if h, ok := wl.definiteInline(); ok {
+				inline = h
+			}
+		}
+		ext := clampW(st, m.Measure(e.ChildList(), qui.Size{W: inline}).H+ins.Horizontal()) + it.margins(true)
+		if it.haveC[0] && it.minC[0] == ext && it.maxC[0] == ext {
+			continue
+		}
+		it.minC[0], it.maxC[0], it.haveC[0] = ext, ext, true
+		changed = true
+	}
+	return changed
 }
 
 // isSubgridAxis reports grid-template-columns (column) or -rows: subgrid.
@@ -1239,9 +1290,16 @@ func (g cssGrid) contributions(gr *gGrid, it *gItem, column bool) (minC, maxC fl
 		minC = qui.MinContentWidth(it.w) + m
 		maxC = qui.MaxContentWidth(it.w) + m
 	} else {
-		aw := gr.areaSize(it, true) - it.margins(true)
-		h := g.itemHeight(it, max(aw, 0))
-		minC, maxC = h+m, h+m
+		if lo, hi, ok := orthogonalInlineContributions(it.w); ok {
+			// An orthogonal item's height is its inline size: its min-
+			// and max-content inline sizes contribute (css-grid-2 §12.4
+			// with css-writing-modes-4 §7.3).
+			minC, maxC = lo+m, hi+m
+		} else {
+			aw := gr.areaSize(it, true) - it.margins(true)
+			h := g.itemHeight(it, max(aw, 0))
+			minC, maxC = h+m, h+m
+		}
 	}
 	it.minC[ax], it.maxC[ax], it.haveC[ax] = minC, maxC, true
 	return
