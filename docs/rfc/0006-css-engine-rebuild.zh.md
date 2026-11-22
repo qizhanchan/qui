@@ -381,6 +381,17 @@ D3 对第 6 节的影响：P4 开头新增 **P4.0 三层结构**，作为其余�
 
 D2 并入 P4 第 7 项，不再依赖 GridLayout。
 
+**D5：4.0d / 4.0e 的落法（2026-11-22，P4 冲刺中定，依据 Chromium 的分层）。** 4.0a–c 用适配器落地后，重新对照 Chromium：
+
+- Chromium 里每个元素本来就有 `Element`（DOM、事件目标 `EventTarget`）和 `LayoutObject`（布局树），只有片段是布局的不可变输出。htmlcss 的 `El` 同时承担这两个角色，匿名盒（行内 run、伪元素盒、表格的行和行组）是单独的对象，所以 El 树加匿名盒就是布局树。
+- qui 窗口的事件分发本身是 DOM 式的：命中测试、捕获 / 目标 / 冒泡、hover 路径、焦点和 Tab 顺序都只沿 `Parent()` 链和命中结果走。El 作为 qui 的事件目标，对应 Chromium 的 Node / EventTarget，不需要另建一套分发。
+- 4.0e 的直接动机是内存（tailwindcss.com 约 1.5GB）。实测的根因不是逐元素对象，而是每个元素复制一整张自定义属性表（392MB，见第十四轮），已经单独修掉。
+
+因此：
+- **4.0b / 4.0c**：按 Appendix E 分阶段绘制、按逆序命中，由 htmlcss 的绘制器完成（`paint.go`）；
+- **4.0d**：片段树是几何读取的唯一接口（4.0a）；块流仍由 qui 根包的 FlowLayout 执行。它就是 CSS 的块格式化算法（浮动、margin 折叠、clearance、BFC），整包搬到 htmlcss 不改变行为，留作后续 RFC，与 InlineItems 一起做；
+- **4.0e**：不再要求“El 不是 qui widget”。El 保持 Element + LayoutObject + 事件目标三合一；替换元素和表单控件作为嵌入 widget 由片段定位，这一点不变。验收里的内存一项按实测数字判断。
+
 ## 9. 实施记录
 
 ### 2026-11-21 第一轮：P0 全部、P1 全部、P2 三个独立包
