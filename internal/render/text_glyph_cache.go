@@ -191,6 +191,9 @@ func (c *glyphMaskCache) Stats() (entries, bytes int) {
 }
 
 func (b *CPUBackend) blendCoverage(cov []float32, bounds, clip image.Rectangle, col gfx.Color) {
+	if g := b.aaBegin(bounds.Intersect(clip)); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(bounds.Intersect(clip))
 	if img == nil {
 		return

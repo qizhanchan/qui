@@ -470,9 +470,12 @@ func (b *Button) drawIcon(canvas Canvas, rect Rect) {
 // ripple animation is still running. The dirty rect includes the
 // shadow margin so elevation animation refreshes the shadow halo
 // cleanly (without leaking ghost pixels at the previous elevation).
+// TicksSelf registers Button with its window's SelfTicker registry.
+func (*Button) TicksSelf() {}
+
 func (b *Button) Tick(now time.Time) Rect {
 	if b.hoverTrans.Active(now) {
-		return RectInWindow(b, b.dirtyRect())
+		return DamageRectInWindow(b, b.dirtyRect())
 	}
 	return Rect{}
 }

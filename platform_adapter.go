@@ -136,7 +136,7 @@ func (c contractSurface) wantFrames(on bool) bool {
 	}
 	return false
 }
-func (c contractSurface) present()               { c.s.Present() }
+func (c contractSurface) present() { c.s.Present() }
 func (c contractSurface) presentCPU(img *image.RGBA, damage image.Rectangle) bool {
 	return c.s.PresentCPU(img, damage)
 }
@@ -171,6 +171,7 @@ func (a handlerAdapter) OnFocus(focused bool)                { a.h.onFocus(focus
 func (a handlerAdapter) OnResize(w, h int)                   { a.h.onResize(w, h) }
 func (a handlerAdapter) OnFramebufferResize(w, h int)        { a.h.onFramebufferResize(w, h) }
 func (a handlerAdapter) OnRefresh()                          { a.h.onRefresh() }
+func (a handlerAdapter) OnGeometry(w, h, fbW, fbH int)       { a.h.onGeometry(w, h, fbW, fbH) }
 func (a handlerAdapter) OnFileDrop(p []string, x, y float64) { a.h.onFileDrop(p, x, y) }
 func (a handlerAdapter) OnPreedit(text string, cursor int)   { a.h.onPreedit(text, cursor) }
 func (a handlerAdapter) OnCommitText(text string)            { a.h.onCommitText(text) }

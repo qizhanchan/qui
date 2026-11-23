@@ -99,6 +99,10 @@ func (c imageCanvas) SaveLayer(bounds gfx.Rect, paint gfx.Paint) int {
 	}
 	c.Backend.PushLayer(physRect, rectToPixelRectOut(top.Clip), paint)
 	c.Layers.entries = append(c.Layers.entries, frontendLayerEntry{saveDepth: depth})
+	// A layer starts with an open AA clip; the clip it was saved under
+	// applies when it composites back (as Skia's saveLayer).
+	c.CanvasState.SetAAClip(nil)
+	c.syncAAClip()
 	return depth
 }
 
@@ -167,6 +171,11 @@ func (c imageCanvas) restoreLayers(keepDepth int) {
 				continue
 			}
 		}
+		// The layer composites under the AA clip of the frame it was saved
+		// from, not its own open one.
+		if b, ok := c.Backend.(*CPUBackend); ok && top.saveDepth >= 1 && top.saveDepth <= len(c.CanvasState.Stack) {
+			b.aa = c.CanvasState.Stack[top.saveDepth-1].AA
+		}
 		c.Backend.PopLayer(top.mask)
 	}
 }
@@ -182,6 +191,7 @@ func (c imageCanvas) Restore() {
 	}
 	c.restoreLayers(len(c.CanvasState.Stack) - 1)
 	c.CanvasState.Restore()
+	c.syncAAClip()
 }
 
 // RestoreTo overrides the promoted CanvasState.RestoreTo. Composites
@@ -198,6 +208,7 @@ func (c imageCanvas) RestoreTo(depth int) {
 	}
 	c.restoreLayers(depth)
 	c.CanvasState.RestoreTo(depth)
+	c.syncAAClip()
 }
 
 // Clear sets the CURRENT CLIP (not the entire framebuffer) to `color`.

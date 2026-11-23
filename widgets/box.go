@@ -171,10 +171,13 @@ type Box struct {
 	layerDrawing bool   // being drawn as a layer right now
 	// layerCoverSet: what was found painting over the layer (anim_layer.go).
 	layerCoverSet map[Widget]bool
-	childRasters map[Widget]*childRaster
-	gpuLayer     *gpuLayer                             // composited on the GPU (anim_layer_gpu.go)
-	compCurve    func(time.Time) (*BoxTransform, bool) // SetCompositorCurve
-	gpuCapture   *gpuCapture                           // collecting child bitmaps right now
+	childRasters  map[Widget]*childRaster
+	// layerDirty: children whose bitmaps a descendant's change invalidated
+	// (InvalidateLayerDescendant); re-recorded on the next draw.
+	layerDirty map[Widget]bool
+	gpuLayer   *gpuLayer                             // composited on the GPU (anim_layer_gpu.go)
+	compCurve  func(time.Time) (*BoxTransform, bool) // SetCompositorCurve
+	gpuCapture *gpuCapture                           // collecting child bitmaps right now
 
 	// PosOffset shifts the box (and its whole subtree) from its normal
 	// laid-out position without disturbing siblings — CSS
@@ -759,14 +762,24 @@ func (b *Box) drawContent(canvas Canvas, bounds Rect) {
 	if b.ClipChildren {
 		depth := canvas.Save()
 		defer canvas.RestoreTo(depth)
+		var path *Path
+		st := b.Style()
 		if b.BorderPath != nil {
-			canvas.ClipPath(b.BorderPath(bounds, 0))
-		} else if st := b.Style(); !st.Corners.IsZero() {
-			canvas.ClipPath(cornerPath(bounds, st.Corners.Resolved(st.Radius)))
+			path = b.BorderPath(bounds, 0)
+		} else if !st.Corners.IsZero() {
+			path = cornerPath(bounds, st.Corners.Resolved(st.Radius))
 		} else if st.Radius > 0 {
-			canvas.ClipPath(NewPath().AddRRect(bounds, st.Radius))
-		} else {
+			path = NewPath().AddRRect(bounds, st.Radius)
+		}
+		if path == nil {
 			canvas.ClipRect(bounds)
+		} else if rc, ok := canvas.(RoundRectClipper); ok {
+			// No layer: only the corners get masked (a full-window rounded
+			// panel otherwise costs a window-sized mask + composite a frame).
+			rx, ry := b.outerRadii(bounds, st, st.Radius)
+			rc.ClipRoundRect(path, bounds, rx, ry)
+		} else {
+			canvas.ClipPath(path)
 		}
 		clip = bounds
 		if ca, ok := canvas.(ClipAware); ok {
@@ -1373,6 +1386,16 @@ func paintBorderEdge(canvas Canvas, r Rect, horizontal bool, thickness float32, 
 // (CSS overflow: hidden): what lies beyond is not part of an enclosing
 // scroller's scrollable overflow.
 func (b *Box) ClipsChildren() bool { return b.ClipChildren }
+
+// DamageClip is the clip overflow: hidden puts on the children's painting,
+// for repaint damage (qui.DamageClipper); empty when the box does not clip
+// or lays its children out through a matrix.
+func (b *Box) DamageClip() Rect {
+	if !b.ClipChildren || b.ChildMatrix != nil {
+		return Rect{}
+	}
+	return b.Bounds()
+}
 
 func hasOutsetShadow(st *Style) bool {
 	if !st.Shadow.IsZero() && !st.Shadow.Inset {

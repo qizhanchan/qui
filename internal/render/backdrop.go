@@ -39,6 +39,9 @@ type backdropFilterer interface {
 
 // backdropFilter filters region of the active target in place.
 func (b *CPUBackend) backdropFilter(region image.Rectangle, filter gfx.ImageFilter, mask *image.Alpha) {
+	if g := b.aaBegin(region); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(region)
 	if img == nil {
 		return

@@ -42,8 +42,12 @@ type PageView struct {
 
 	// previews: zoom changes the page has not committed yet
 	// (page_view_zoom.go).
-	previews  []zoomPreview
-	markSeq   uint64
+	previews []zoomPreview
+	markSeq  uint64
+
+	// tiles: per-tile versions of front for GPU compositing
+	// (page_view_tiles.go).
+	tiles pageTiles
 }
 
 // NewPageView returns a view of h. One view per host.
@@ -92,10 +96,12 @@ func (v *PageView) pullFrame() {
 	v.adoptDraws(u)
 	moved := v.adoptLayers(u.Layers)
 	if prev != v.front {
+		v.noteFrontChanged(v.front.Bounds())
 		v.Invalidate()
 		return
 	}
 	if !u.Changed.Empty() {
+		v.noteFrontChanged(u.Changed)
 		v.invalidateDevice(u.Changed)
 	}
 	for _, r := range moved {
@@ -146,8 +152,8 @@ func (v *PageView) Layout(r Rect) {
 
 func (v *PageView) Draw(c Canvas) {
 	b := v.Bounds()
-	c.FillRect(b, ColorWhite)
 	if v.front == nil {
+		c.FillRect(b, ColorWhite)
 		return
 	}
 	s := v.scale
@@ -156,9 +162,24 @@ func (v *PageView) Draw(c Canvas) {
 	}
 	fb := v.front.Bounds()
 	if z := v.previewRatio(); z != 1 {
+		c.FillRect(b, ColorWhite)
 		v.drawPreview(c, z)
 		return
 	}
+	if v.gpuTilesFor(c) {
+		// The page's own under draws (video) go first: the frame's
+		// tiles are composited after them, so the page's pixels —
+		// transparent where it punched a hole for the video — cover
+		// them as in the CPU blend.
+		v.queueDraws(c)
+		v.drawFrontGPU(c)
+		c.Save()
+		c.ClipRect(b)
+		v.drawMovedLayers(c)
+		c.Restore()
+		return
+	}
+	c.FillRect(b, ColorWhite)
 	c.Save()
 	c.ClipRect(b)
 	c.DrawImage(v.front, Rect{X: b.X, Y: b.Y, W: float32(fb.Dx()) / s, H: float32(fb.Dy()) / s})

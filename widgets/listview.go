@@ -663,6 +663,9 @@ func (lv *ListView) drawRowWidgets(canvas Canvas, contentW float32, c RowColors)
 
 // Tick forwards per-frame updates to visible row widgets in
 // widget-row mode.
+// TicksSelf registers ListView with its window's SelfTicker registry.
+func (*ListView) TicksSelf() {}
+
 func (lv *ListView) Tick(now time.Time) Rect {
 	if !lv.useWidgetRows {
 		return Rect{}

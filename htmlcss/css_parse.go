@@ -30,6 +30,7 @@ func parseCSSIn(src string, vp viewportSize) *Stylesheet {
 	ctx.src = ss.Source
 	ctx.rules(ss.Rules, sheet, 0, nil)
 	ctx.rankLayers(sheet)
+	sheet.layered = len(ctx.layerNames) > 0 || ctx.anonLayer > 0
 	return sheet
 }
 

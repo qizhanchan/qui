@@ -35,6 +35,7 @@ var frameworkCSS struct {
 	hasArgKeys                   structKeys
 	hasNonSubject, hasSiblingArg bool
 	hasThenSibling               bool
+	hasEntries                   []hasEntry
 }
 
 // RegisterFrameworkCSS appends css to the framework stylesheet. Call it
@@ -55,6 +56,7 @@ func RegisterFrameworkCSS(css string) {
 	frameworkCSS.hasNonSubject = frameworkCSS.hasNonSubject || sheet.hasNonSubject
 	frameworkCSS.hasSiblingArg = frameworkCSS.hasSiblingArg || sheet.hasSiblingArg
 	frameworkCSS.hasThenSibling = frameworkCSS.hasThenSibling || sheet.hasThenSibling
+	frameworkCSS.hasEntries = append(frameworkCSS.hasEntries, sheet.hasEntries...)
 	for _, rule := range sheet.Rules {
 		for _, sel := range rule.Selectors {
 			h, f, a := sel.stateGates()

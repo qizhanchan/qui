@@ -334,3 +334,37 @@ func TestMarginInsetTransition(t *testing.T) {
 		t.Errorf("final margin-top = %v, want 40", got)
 	}
 }
+
+// A tick that changes nothing drawn damages nothing (Blink invalidates
+// paint only for a visual style difference): a steps() animation between
+// its steps, and an animation of a property qui does not animate (a
+// sprite sheet's background-position on modelscope.cn, ticking a
+// 1708×28 strip 20 times a second for nothing).
+func TestAnimationTickDamagesOnlyOnChange(t *testing.T) {
+	_, res := renderWeb(t, `<!doctype html><html><head><style>
+@keyframes sprite { to { background-position: -1000px 0 } }
+@keyframes blink { to { opacity: 0.2 } }
+#s { animation: sprite 5s steps(60) infinite; width: 100px; height: 20px }
+#b { animation: blink 1s steps(2) infinite; width: 10px; height: 10px }
+</style></head><body><div id=s></div><div id=b></div></body></html>`)
+	s, b := res.ByID["s"].(*El), res.ByID["b"].(*El)
+	if s.anim == nil || b.anim == nil {
+		t.Fatal("animations not started")
+	}
+	tick := func(e *El, at time.Duration) qui.Rect {
+		r, _ := (&elAnimator{e: e}).Tick(e.anim.anims[0].start.Add(at))
+		return r
+	}
+	for _, at := range []time.Duration{10, 50, 90} {
+		if r := tick(s, at*time.Millisecond); !r.IsEmpty() {
+			t.Errorf("background-position sprite at %v damaged %v", at, r)
+		}
+	}
+	tick(b, 10*time.Millisecond) // first value on the box
+	if r := tick(b, 100*time.Millisecond); !r.IsEmpty() {
+		t.Errorf("steps(2) within its first step damaged %v", r)
+	}
+	if r := tick(b, 600*time.Millisecond); r.IsEmpty() {
+		t.Error("steps(2) at its second step did not damage")
+	}
+}

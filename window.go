@@ -13,6 +13,10 @@ import (
 // lives behind the platform seam (see platform.go), so nothing here knows
 // which windowing backend is in use.
 type Window struct {
+	// QUI_DEBUG_DAMAGE bookkeeping (window_damage_debug.go): the second's
+	// sources, and widget-attributed rects not yet seen by InvalidateRect.
+	damageDbg   *damageDebug
+	damageNoted int
 	// damageEpoch advances with every frame and layout; a widget whose
 	// InvalidateLayout already damaged its paint bounds in the current
 	// epoch has nothing new to damage (BaseWidget.InvalidateLayout).
@@ -236,6 +240,12 @@ type Window struct {
 	contentPainted   bool
 	contentDirty     []Rect
 	contentDirtyAll  bool
+	// contentOwners[i] is the retained layer contentDirty[i] belongs to,
+	// contentCarryOwners likewise for contentCarry (see damageOwner);
+	// damageSrc is the widget whose invalidation is being recorded.
+	contentOwners      []damageOwner
+	contentCarryOwners []damageOwner
+	damageSrc          Widget
 	compositeOnlyInv int
 	pixelScrolls     []pixelScroll
 	// inLayoutPass + boundsChanged implement repaint scoping for layout
@@ -277,6 +287,8 @@ type Window struct {
 	// redraw of retained draws). A Tickable that animates by invalidating
 	// rather than returning a rect keeps the walk going through it.
 	frameRasterized bool
+	// selfTickers: mounted SelfTicker widgets (window_tick.go).
+	selfTickers map[SelfTicker]struct{}
 	// frameClock is the animators' frame clock (window_frameclock.go).
 	frameClock frameClock
 	// gpuRedraw is a pending RequestGPURedraw: a frame that only replays
@@ -463,6 +475,12 @@ func newWindowFromConfig(plat platformApp, cfg platformWindowConfig) (*Window, e
 	}
 	w.initUIThreadOwnership()
 	w.isPageWindow = isEmbeddedPlatform(pw)
+	// A window without a display (headless) would paint as fast as damage
+	// arrives — a spinner animation ran 270 frames a second in qb-shot,
+	// starving the page's scripts. Pace it like a page window.
+	if u, ok := platformOptional[contract.Unpaced](pw); ok && u.Unpaced() {
+		w.pacePaints = true
+	}
 	w.renderer = w.preferredRenderer(w.renderer)
 	// Whether the OS window has keyboard focus right now; onFocus tracks
 	// it from here on. Asked, not assumed: a process launched from a

@@ -35,7 +35,7 @@ func (e *El) ComputedValue(cs *ComputedStyle, prop string) string {
 	}
 	prop = strings.ToLower(strings.TrimSpace(prop))
 	if _, set := cs.raw[prop]; !set {
-		if a, ok := cssprops.Aliases()[prop]; ok {
+		if a, ok := cssprops.Alias(prop); ok {
 			if _, aset := cs.raw[a]; aset || !cssprops.Supported(prop) {
 				prop = a
 			}

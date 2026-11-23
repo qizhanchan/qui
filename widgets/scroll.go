@@ -558,6 +558,10 @@ func (s *ScrollView) ChildPaintTransform() Matrix {
 // pixels now.
 func (s *ScrollView) PaintClip() Rect { return s.viewportRect() }
 
+// KeepsOffscreenContent: the tile cache holds content beyond the viewport
+// (tiles prepared around it), so damage there must reach it unclipped.
+func (s *ScrollView) KeepsOffscreenContent() bool { return s.cache != nil && !s.cache.disabled }
+
 // viewportFill returns the color to paint behind the viewport and whether to
 // paint at all. A transparent Style().Background — the NewScrollView default —
 // yields ok=false so a nested scroll host stays transparent and reveals

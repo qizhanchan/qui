@@ -142,6 +142,15 @@ func (w *Window) onFramebufferResize(_, _ int) {
 	wakeIfBlocked()
 }
 
+// onGeometry is onResize + onFramebufferResize + onRefresh as one frame
+// (contract.GeometryHandler).
+func (w *Window) onGeometry(width, height, _, _ int) {
+	w.resizeTo(w.noteWindowSize(width, height))
+	w.Invalidate()
+	w.Step()
+	wakeIfBlocked()
+}
+
 func (w *Window) onRefresh() {
 	w.Invalidate()
 	w.Step()

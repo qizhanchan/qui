@@ -138,3 +138,42 @@ func TestScrollPixelsRepaintsFractionalEdges(t *testing.T) {
 		t.Fatal("edge pixels the move snapped away kept their old content")
 	}
 }
+
+// Past maxContentDirty, content damage is merged (Chromium's
+// InvalidationRegion simplifies to bounds) instead of counting the whole
+// content as damaged: five antd spinners animate 26 small boxes a frame,
+// and "all" re-rasterized every content tile every frame.
+func TestContentDirtyMergesPastLimit(t *testing.T) {
+	w := NewTestWindow(Size{W: 800, H: 600})
+	var want []Rect
+	for i := 0; i < 26; i++ {
+		r := Rect{X: float32(30 * i), Y: float32(10 * (i % 3)), W: 12, H: 12}
+		want = append(want, r)
+		w.noteContentDirty(r)
+	}
+	rects, all := w.ContentDirty()
+	if all {
+		t.Fatal("26 small rects escalated to all-content damage")
+	}
+	if len(rects) > maxContentDirty {
+		t.Fatalf("%d rects kept, cap %d", len(rects), maxContentDirty)
+	}
+	for _, r := range want {
+		covered := false
+		for _, d := range rects {
+			if rectContains(d, r) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			t.Errorf("damage %v not covered by %v", r, rects)
+		}
+	}
+	// A rect inside an earlier one adds nothing.
+	n := len(rects)
+	w.noteContentDirty(Rect{X: 1, Y: 1, W: 2, H: 2})
+	if rects, _ := w.ContentDirty(); len(rects) != n {
+		t.Errorf("contained rect grew the list to %d", len(rects))
+	}
+}

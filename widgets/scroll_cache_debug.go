@@ -27,9 +27,18 @@ type tileDebug struct {
 	waitTime              time.Duration
 	inPlace, staleRasters int
 	tiles                 int
+	// invalid counts why whole caches were invalidated (phase, layers,
+	// window-wide damage, large damage per tile).
+	invalid map[string]int
 }
 
-var tileDbg = tileDebug{bypass: map[string]int{}}
+var tileDbg = tileDebug{bypass: map[string]int{}, invalid: map[string]int{}}
+
+func noteTileInvalid(why string) {
+	if debugTiles {
+		tileDbg.invalid[why]++
+	}
+}
 
 func noteTileBypass(why string) {
 	if debugTiles {
@@ -49,10 +58,10 @@ func flushTileDebug() {
 		return
 	}
 	r := func(x time.Duration) time.Duration { return x.Round(100 * time.Microsecond) }
-	log.Printf("qui/tiles: frames=%d tiles=%d records=%d in %v rasters=%d in %v (workers) waits=%d in %v inplace=%d stale=%d bypass=%s",
+	log.Printf("qui/tiles: frames=%d tiles=%d records=%d in %v rasters=%d in %v (workers) waits=%d in %v inplace=%d stale=%d bypass=%s invalid=%v",
 		d.frames, d.tiles, d.records, r(d.recordTime), d.rasters, r(d.rasterTime), d.waits, r(d.waitTime),
-		d.inPlace, d.staleRasters, fmt.Sprint(d.bypass))
-	*d = tileDebug{start: now, bypass: map[string]int{}}
+		d.inPlace, d.staleRasters, fmt.Sprint(d.bypass), d.invalid)
+	*d = tileDebug{start: now, bypass: map[string]int{}, invalid: map[string]int{}}
 }
 
 var _ = Rect{}

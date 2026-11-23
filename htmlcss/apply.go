@@ -1063,7 +1063,7 @@ func applyTextStyle(lbl *widgets.Label, text string, cs *ComputedStyle, o textLa
 	if layoutChanged {
 		lbl.InvalidateLayout()
 	} else if win := lbl.Window(); win != nil {
-		win.InvalidateRect(qui.PaintBoundsInWindow(lbl))
+		win.InvalidateRect(qui.DamageBoundsInWindow(lbl))
 	}
 }
 

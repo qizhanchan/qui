@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/qizhanchan/qui"
@@ -74,16 +75,28 @@ type StyleEngine struct {
 	scoped    bool
 	viewportW float32 // @media evaluation width (0 = default), kept for SetCSS
 	viewportH float32
-	cssSrc    string            // the stylesheet source, kept for SetViewport
-	opts      Options           // BaseDir (img resolution) + Window (select backing)
-	root      *El               // main-tree root (holds the window for invalidation)
-	roots     map[*El]bool      // every top-level element: main root + portal/dialog roots
-	dirty     map[*El]dirtyKind // elements mutated since the last flush
+	cssSrc    string // the stylesheet source, kept for SetViewport
+	// Sheet parts (sheet_parts.go): set by SetCSSSheets, cleared by SetCSS.
+	partsMode  bool
+	partTexts  []string
+	partSheets []*Stylesheet
+	partCache  sheetPartCache
+	cssJoined  bool              // cssSrc holds the joined part texts
+	opts       Options           // BaseDir (img resolution) + Window (select backing)
+	root       *El               // main-tree root (holds the window for invalidation)
+	roots      map[*El]bool      // every top-level element: main root + portal/dialog roots
+	dirty      map[*El]dirtyKind // elements mutated since the last flush
 	// reflow holds elements whose own style stands but whose arranged
 	// children (inline flow runs) must be rebuilt: their children list
 	// changed, or an inline child folded into their runs did.
 	reflow  map[*El]bool
 	pending bool
+	// detachedPost schedules a coalesced flush while the root is in no
+	// window (SetDetachedScheduler).
+	detachedPost func(fn func())
+	// hasChangeKnown: the attribute change being marked was checked against
+	// :has() arguments with its old and new values (markAttributeDirty).
+	hasChangeKnown bool
 	// inHasAnchors guards markHasAnchors against marking anchors of anchors.
 	inHasAnchors bool
 	// mustApply, during a scoped flush, holds the elements that were
@@ -157,6 +170,11 @@ type StyleEngine struct {
 	// operations or list-item-ness, so counter() content anywhere after it
 	// may change (the walk is redone without invalidation sets).
 	countersChanged bool
+	// contentsFlips: elements a scoped walk turned into display:contents or
+	// back. Their box parent laid out the old children (flatKids), and its
+	// own style is unchanged, so the walk keeps its widgets: it is
+	// re-applied once the walk is done.
+	contentsFlips []*El
 	// styleInputs maps a style computed this flush to the parent styles
 	// its element inherited before and now (parentEquivalent).
 	styleInputs map[*ComputedStyle][2]*ComputedStyle
@@ -257,7 +275,7 @@ func (eng *StyleEngine) viewport() viewportSize {
 
 // CSS returns the stylesheet source the engine was built with (or last
 // given to SetCSS).
-func (eng *StyleEngine) CSS() string { return eng.cssSrc }
+func (eng *StyleEngine) CSS() string { return eng.cssText() }
 
 // SetViewport re-evaluates the stylesheet's @media queries and the
 // viewport units for a new viewport size and restyles every mounted root
@@ -273,7 +291,7 @@ func (eng *StyleEngine) SetViewport(w, h float32) {
 		return
 	}
 	eng.viewportW = w
-	eng.sheet = parseCSSIn(eng.cssSrc, eng.viewport())
+	eng.reparseForViewport()
 	eng.sheet.FontFamilies = eng.opts.FontFamilies
 	eng.applyScriptProperties()
 	eng.shadowSheetDirty = true
@@ -286,10 +304,22 @@ func (eng *StyleEngine) SetViewport(w, h float32) {
 // palette's :root variables — and swap it in place without remounting
 // the element tree.
 func (eng *StyleEngine) SetCSS(css string) {
+	old, oldSheet := eng.cssText(), eng.sheet
+	eng.partsMode, eng.partTexts, eng.partSheets, eng.cssJoined = false, nil, nil, false
+	eng.partCache.reset()
 	eng.cssSrc = css
 	eng.sheet = parseCSSIn(css, eng.viewport())
 	eng.sheet.FontFamilies = eng.opts.FontFamilies
 	eng.applyScriptProperties()
+	// Whole rules added or removed restyle only what they can match
+	// (ruleset_invalidation.go); anything else restyles the document.
+	if eng.invalidateForRuleSetChange(old, css, oldSheet, eng.sheet) {
+		eng.stats.RuleSetInvalidations++
+		if len(eng.dirty) > 0 {
+			eng.schedule()
+		}
+		return
+	}
 	eng.shadowSheetDirty = true
 	eng.Restyle()
 }
@@ -599,7 +629,11 @@ func (e *El) markAttributeDirty(name string, previous ...string) {
 	}
 	if name == "class" || name == "id" || eng.mentionsAttr(name) {
 		if eng.hasAttrInHas(name) || eng.hasIdentityInHas(e, name, previous) {
+			// Checked against the old and new values: the :has() anchors
+			// above e flip whatever e carries now.
+			eng.hasChangeKnown = true
 			e.markDirty()
+			eng.hasChangeKnown = false
 		} else {
 			if p := e.elParent; p != nil {
 				eng.addReflow(p)
@@ -730,7 +764,7 @@ func (eng *StyleEngine) childrenChanged(e *El, changed []*El) {
 		// at most the anchors above it (and their preceding siblings).
 		for _, ke := range changed {
 			if eng.hasArgRelevant(ke.node) {
-				eng.markHasAnchors(e, ke)
+				eng.markHasAnchorsFor(e, ke, true)
 			}
 		}
 	}
@@ -799,7 +833,10 @@ func (eng *StyleEngine) markDirtyKind(e *El, k dirtyKind) {
 	if k >= dirtySelf && !eng.inHasAnchors && eng.hasHasRule() {
 		// A change at e can flip a :has() on an ancestor (or one's
 		// preceding sibling): those anchors restyle, not a whole scope.
-		eng.markHasAnchors(e.elParent, e)
+		// Only the :has() whose argument e's subtree can match, unless an
+		// attribute change was already found to concern one (its old value
+		// is gone from e).
+		eng.markHasAnchorsFor(e.elParent, e, !eng.hasChangeKnown)
 	}
 	eng.schedule()
 }
@@ -830,6 +867,24 @@ func (eng *StyleEngine) recordDirty(e *El, k dirtyKind) {
 // before attach, or test mode).
 func (eng *StyleEngine) schedule() {
 	win := eng.root.Window()
+	if win == nil && eng.detachedPost != nil {
+		// A document whose root is not in a window but lives in a browsing
+		// context (a hidden iframe): coalesce like a live one. Flushing on
+		// every mutation made a script writing styles into it quadratic
+		// (modelscope.cn: thousands of whole-document restyles at startup).
+		// Chromium likewise restyles such a document in its lifecycle
+		// update, or when a script forces it — never per mutation.
+		if !eng.pending {
+			eng.pending = true
+			eng.detachedPost(func() {
+				if eng.pending {
+					eng.pending = false
+					eng.flush()
+				}
+			})
+		}
+		return
+	}
 	if win == nil || win.IsHeadless() {
 		eng.flush()
 		return
@@ -850,6 +905,14 @@ func (eng *StyleEngine) schedule() {
 	// fallback for windows that are not stepping (tests drain jobs).
 	win.BeforeLayout(run)
 	win.PostJob(run)
+}
+
+// SetDetachedScheduler gives a document that may be out of any window (a
+// browsing context's document whose frame is hidden) a way to coalesce
+// restyles: post runs fn later on the document's thread. Without it such a
+// document restyles on every mutation (the test / pre-attach behavior).
+func (eng *StyleEngine) SetDetachedScheduler(post func(fn func())) {
+	eng.detachedPost = post
 }
 
 // FlushPendingStyles applies any coalesced restyle synchronously, now.
@@ -1044,6 +1107,7 @@ func (eng *StyleEngine) flush() {
 		eng.walkPol, eng.walkRoot = nil, nil
 	}()
 	eng.countersChanged = false
+	eng.contentsFlips = eng.contentsFlips[:0]
 	for s := range scopes {
 		var parentCS *ComputedStyle
 		if p := s.inheritParent(); p != nil {
@@ -1073,6 +1137,7 @@ func (eng *StyleEngine) flush() {
 			eng.restyleWalk(s, parentCS)
 		}
 	}
+	eng.rebuildContentsParents()
 	eng.walkPol, eng.walkRoot = nil, nil
 }
 
@@ -1142,8 +1207,9 @@ func (eng *StyleEngine) restyleAttrScope(e *El, parent *ComputedStyle) {
 		isListItemDisplay(prev.Display) != isListItemDisplay(cs.Display)) {
 		eng.countersChanged = true
 	}
+	eng.noteContentsFlip(e, prev, cs)
 	e.applyComputed(cs)
-	if prev != nil && prev != cs && !reflect.DeepEqual(layoutView(prev), layoutView(cs)) {
+	if prev != nil && prev != cs && !layoutEqual(prev, cs, true) {
 		e.invalidateStyledLayout()
 	}
 	if prev != nil && (eng.childrenUnaffected(prev, cs) || reflect.DeepEqual(inheritView(prev), inheritView(cs))) {
@@ -1354,6 +1420,7 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 	}
 	eng.applied++
 	eng.stats.Applied++
+	eng.noteContentsFlip(e, prev, cs)
 	e.applyComputed(cs)
 	// applyComputed rebuilds widget state straight from cs, partly through
 	// plain fields (layout engines, paragraph flags) that don't invalidate
@@ -1361,7 +1428,7 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 	// one must drop the cached measurements of what it really changed —
 	// but only for a change that can move something: a hover color swap
 	// stays a repaint.
-	if eng.scoped && prev != nil && prev != cs && !reflect.DeepEqual(layoutView(prev), layoutView(cs)) {
+	if eng.scoped && prev != nil && prev != cs && !layoutEqual(prev, cs, true) {
 		e.invalidateStyledLayout()
 	}
 	kidPol := eng.childPolicy(e, pol, e == eng.walkRoot)
@@ -1372,6 +1439,32 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 	if e.inlineSVG != nil {
 		e.RefreshInlineSVG()
 	}
+}
+
+// noteContentsFlip records e when a scoped restyle turns it into
+// display:contents or back (see contentsFlips).
+func (eng *StyleEngine) noteContentsFlip(e *El, prev, cs *ComputedStyle) {
+	if eng.scoped && prev != nil && cs != nil && (prev.Display == "contents") != (cs.Display == "contents") {
+		eng.contentsFlips = append(eng.contentsFlips, e)
+	}
+}
+
+// rebuildContentsParents re-applies the box parent of each element in
+// contentsFlips, so its layout takes the children flatKids now yields.
+func (eng *StyleEngine) rebuildContentsParents() {
+	done := map[*El]bool{}
+	for _, e := range eng.contentsFlips {
+		bp := e.boxParent()
+		if bp == nil || bp.lastCS == nil || done[bp] {
+			continue
+		}
+		done[bp] = true
+		eng.applied++
+		eng.stats.Applied++
+		bp.applyComputed(bp.lastCS)
+		bp.invalidateStyledLayout()
+	}
+	eng.contentsFlips = eng.contentsFlips[:0]
 }
 
 // pseudoBoxesUnchanged reports whether e's ::before / ::after would come
@@ -1608,6 +1701,9 @@ type RestyleStats struct {
 	Cascades  int
 	Applied   int
 	Relayouts int
+	// RuleSetInvalidations counts stylesheet changes handled by
+	// restyling only what the changed rules can match.
+	RuleSetInvalidations int
 }
 
 // Sub returns s - o, field by field.
@@ -1695,15 +1791,44 @@ func (e *El) invalidateStyledLayout() {
 	}
 }
 
-// layoutView returns cs with every property that only affects painting
-// cleared, so two styles compare equal exactly when they lay out the same.
-// The list names paint-only properties rather than layout ones: a property
-// missing from it costs a needless relayout, never a stale size.
-func layoutView(cs *ComputedStyle) *ComputedStyle {
-	if cs == nil {
-		return nil
+// layoutEqual reports whether a and b lay out the same: equal once every
+// property that only affects painting is cleared (layoutViewInto), and
+// likewise for each pair of state variants. The list names paint-only
+// properties rather than layout ones: a property missing from it costs a
+// needless relayout, never a stale size.
+//
+// It runs for every restyled element and for each ancestor-state variant,
+// so it compares in two reused scratch styles instead of copying: the
+// recursive copy it replaced allocated 4.6 GB while modelscope.cn booted
+// (23% of all allocation), most of it variant copies thrown away unread.
+func layoutEqual(a, b *ComputedStyle, variants bool) bool {
+	if a == nil || b == nil {
+		return a == b
 	}
-	v := *cs
+	if a == b {
+		return true
+	}
+	sc := layoutScratch.Get().(*[2]ComputedStyle)
+	layoutViewInto(&sc[0], a)
+	layoutViewInto(&sc[1], b)
+	eq := reflect.DeepEqual(&sc[0], &sc[1])
+	sc[0], sc[1] = ComputedStyle{}, ComputedStyle{} // drop references
+	layoutScratch.Put(sc)
+	if !eq || !variants {
+		return eq
+	}
+	return layoutEqual(a.Hover, b.Hover, true) && layoutEqual(a.Focus, b.Focus, true) &&
+		layoutEqual(a.Active, b.Active, true) && layoutEqual(a.FocusVisible, b.FocusVisible, true) &&
+		layoutEqual(a.AncestorHover, b.AncestorHover, true) && layoutEqual(a.AncestorFocus, b.AncestorFocus, true) &&
+		layoutEqual(a.AncestorActive, b.AncestorActive, true)
+}
+
+var layoutScratch = sync.Pool{New: func() any { return new([2]ComputedStyle) }}
+
+// layoutViewInto writes into v the layout-relevant part of cs: cs with the
+// paint-only properties and the state variants cleared.
+func layoutViewInto(v, cs *ComputedStyle) {
+	*v = *cs
 	v.Hidden = false // visibility:hidden keeps its box
 	v.Color, v.HasColor, v.ColorOwn = qui.Color{}, false, false
 	v.AccentColor, v.HasAccentColor = qui.Color{}, false
@@ -1729,9 +1854,8 @@ func layoutView(cs *ComputedStyle) *ComputedStyle {
 	// The declarations and custom properties are already resolved into the
 	// fields above.
 	v.raw, v.customProps, v.customPropsID = nil, nil, nil
-	v.Hover, v.Focus, v.Active, v.FocusVisible = layoutView(cs.Hover), layoutView(cs.Focus), layoutView(cs.Active), layoutView(cs.FocusVisible)
-	v.AncestorHover, v.AncestorFocus, v.AncestorActive = layoutView(cs.AncestorHover), layoutView(cs.AncestorFocus), layoutView(cs.AncestorActive)
-	return &v
+	v.Hover, v.Focus, v.Active, v.FocusVisible = nil, nil, nil, nil
+	v.AncestorHover, v.AncestorFocus, v.AncestorActive = nil, nil, nil
 }
 
 // Web reports the engine's web-compatibility mode.

@@ -24,7 +24,11 @@ import (
 // invSet is the subject side of one descendant invalidation set: the
 // elements a feature change above them can restyle.
 type invSet struct {
-	classes, ids, tags map[string]bool
+	// attrs: subjects keyed by an attribute they require ([data-x],
+	// [href^=…]) — Blink's InvalidationSet keeps attributes alongside
+	// classes, ids and tag names. Without them `body:has(.x) [attr]` named
+	// every element below the anchor.
+	classes, ids, tags, attrs map[string]bool
 	universal          bool // some selector's subject names none of these
 	// parent keys the children of the elements it hits: a subject with no
 	// key of its own under a keyed parent (`.x > *`, Tailwind's `*:`
@@ -33,12 +37,12 @@ type invSet struct {
 }
 
 func newInvSet() *invSet {
-	return &invSet{classes: map[string]bool{}, ids: map[string]bool{}, tags: map[string]bool{}}
+	return &invSet{classes: map[string]bool{}, ids: map[string]bool{}, tags: map[string]bool{}, attrs: map[string]bool{}}
 }
 
-// ownKeyed reports a compound with a class, id or tag.
+// ownKeyed reports a compound with a class, id, tag or attribute.
 func ownKeyed(sel simpleSelector) bool {
-	return len(sel.classes) > 0 || sel.id != "" || sel.tag != "" && sel.tag != "*"
+	return len(sel.classes) > 0 || sel.id != "" || sel.tag != "" && sel.tag != "*" || len(sel.attrs) > 0
 }
 
 // compoundKeyed reports a compound keyed itself or through the tails of
@@ -126,6 +130,11 @@ func (s *invSet) add(sub simpleSelector, parentKeys bool) {
 	if sub.tag != "" && sub.tag != "*" {
 		s.tags[strings.ToLower(sub.tag)] = true
 	}
+	// One key per compound is enough (an element the compound matches has
+	// all of its keys): an attribute only when nothing narrower is there.
+	if len(sub.classes) == 0 && sub.id == "" && (sub.tag == "" || sub.tag == "*") {
+		s.attrs[strings.ToLower(sub.attrs[0].name)] = true
+	}
 }
 
 // hits reports whether n is an element s can restyle.
@@ -148,6 +157,13 @@ func (s *invSet) hits(n *Node) bool {
 	for _, c := range n.Classes() {
 		if s.classes[strings.ToLower(c)] {
 			return true
+		}
+	}
+	if len(s.attrs) > 0 {
+		for a := range n.Attrs {
+			if s.attrs[strings.ToLower(a)] {
+				return true
+			}
 		}
 	}
 	return false

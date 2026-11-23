@@ -104,6 +104,9 @@ func (w *mediaWidget) HitTest(p qui.Point) qui.Widget {
 	return w
 }
 
+// TicksSelf registers mediaWidget with its window's SelfTicker registry.
+func (*mediaWidget) TicksSelf() {}
+
 func (w *mediaWidget) Tick(now time.Time) qui.Rect {
 	dirty := w.Container.Tick(now)
 	w.m.tick(now)

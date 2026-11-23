@@ -31,6 +31,12 @@ type CPUBackend struct {
 	base   *image.RGBA
 	layers *layerStack
 
+	// aa is the antialiased clip every draw goes through (clip_rrect.go),
+	// set by the canvas frontend from its current state frame; inAA marks
+	// a draw already under it.
+	aa   *gfx.AAClip
+	inAA bool
+
 	// Deferred opaque fills (backend_cpu_defer.go).
 	deferFills bool
 	pending    []pendingFill
@@ -65,6 +71,7 @@ func (b *CPUBackend) flushAll() {
 // hands us a fresh pointer via SetBase on resize).
 func (b *CPUBackend) Begin(_ gfx.Size) {
 	b.flushAll()
+	b.aa, b.inAA = nil, false
 	if b.layers == nil {
 		b.layers = newLayerStack()
 		return
@@ -131,6 +138,11 @@ func (b *CPUBackend) PopLayer(mask *image.Alpha) {
 	if f.outer == nil || f.img == nil {
 		return
 	}
+	// The composite is a draw onto the parent, under the AA clip in force
+	// where the layer was saved (the frontend set b.aa to it).
+	if g := b.aaBeginOn(f.outer, f.clip); g != nil {
+		defer b.aaEnd(g)
+	}
 	src := f.img
 	// The layer image (and a filter's output) is per-frame scratch: back
 	// to the pool once composited.
@@ -167,6 +179,9 @@ func (b *CPUBackend) PopLayer(mask *image.Alpha) {
 // Clear sets the entire active target to `color`. Ignores clip —
 // matches the old Canvas.Clear semantics (the ENTIRE current target).
 func (b *CPUBackend) Clear(color gfx.Color) {
+	if g := b.aaBegin(b.activeBounds()); g != nil {
+		defer b.aaEnd(g)
+	}
 	if b.replaceTarget() {
 		if c, ok := opaqueRGBA(color); ok {
 			b.deferReplace(b.base.Bounds(), c)
@@ -186,6 +201,9 @@ func (b *CPUBackend) Clear(color gfx.Color) {
 
 // ClearRect makes dst transparent.
 func (b *CPUBackend) ClearRect(dst image.Rectangle) {
+	if g := b.aaBegin(dst); g != nil {
+		defer b.aaEnd(g)
+	}
 	if b.replaceTarget() {
 		b.deferReplace(dst, colorTransparent)
 		return
@@ -253,6 +271,9 @@ func eraseUnderMask(dst *image.RGBA, r image.Rectangle, mask *image.Alpha) {
 // FillRect writes color into dst (already clipped by the frontend to
 // the intersection of physical rect, physical clip, and target bounds).
 func (b *CPUBackend) FillRect(dst image.Rectangle, color gfx.Color) {
+	if g := b.aaBegin(dst); g != nil {
+		defer b.aaEnd(g)
+	}
 	if dst.Empty() {
 		return
 	}
@@ -275,6 +296,9 @@ func (b *CPUBackend) FillRect(dst image.Rectangle, color gfx.Color) {
 
 // FillRoundedRect emits an AA rounded fill. Physical coordinates.
 func (b *CPUBackend) FillRoundedRect(rect gfx.Rect, radius float32, clip gfx.Rect, color gfx.Color) {
+	if g := b.aaBegin(outPix(rect).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(outPix(rect).Intersect(outPix(clip)))
 	if img == nil {
 		return
@@ -350,6 +374,9 @@ func (b *CPUBackend) FillRoundedRect(rect gfx.Rect, radius float32, clip gfx.Rec
 
 // StrokeRect paints a hollow rectangle outline.
 func (b *CPUBackend) StrokeRect(rect gfx.Rect, clip gfx.Rect, color gfx.Color, width float32) {
+	if g := b.aaBegin(outPix(gfx.Rect{X: rect.X - width, Y: rect.Y - width, W: rect.W + 2*width, H: rect.H + 2*width}).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(outPix(gfx.Rect{X: rect.X - width, Y: rect.Y - width, W: rect.W + 2*width, H: rect.H + 2*width}).Intersect(outPix(clip)))
 	if img == nil || width <= 0 {
 		return
@@ -371,6 +398,9 @@ func (b *CPUBackend) StrokeRect(rect gfx.Rect, clip gfx.Rect, color gfx.Color, w
 
 // StrokeRoundedRect paints an outlined rounded rectangle.
 func (b *CPUBackend) StrokeRoundedRect(rect gfx.Rect, radius float32, clip gfx.Rect, color gfx.Color, width float32) {
+	if g := b.aaBegin(outPix(gfx.Rect{X: rect.X - width, Y: rect.Y - width, W: rect.W + 2*width, H: rect.H + 2*width}).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(outPix(gfx.Rect{X: rect.X - width, Y: rect.Y - width, W: rect.W + 2*width, H: rect.H + 2*width}).Intersect(outPix(clip)))
 	if img == nil || width <= 0 {
 		return
@@ -470,6 +500,9 @@ func (b *CPUBackend) strokeThickRoundedRect(rect gfx.Rect, radius float32, clipP
 // physical → logical so shader sampling stays in the original coord
 // space; consumed only when paint.Shader != nil.
 func (b *CPUBackend) FillPath(subs [][]gfx.Point, clip image.Rectangle, paint gfx.Paint, invMatrix gfx.Matrix) {
+	if g := b.aaBegin(pointsBounds(subs, 1).Intersect(clip)); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(pointsBounds(subs, 0).Intersect(clip))
 	if img == nil {
 		return
@@ -485,6 +518,9 @@ func (b *CPUBackend) FillPath(subs [][]gfx.Point, clip image.Rectangle, paint gf
 // already in physical coords, so the transform passed to StrokePolyline
 // is identity.
 func (b *CPUBackend) StrokePath(subs [][]gfx.Point, closedFlags []bool, clip image.Rectangle, width float32, paint gfx.Paint) {
+	if g := b.aaBegin(pointsBounds(subs, width*2+paint.MiterLimit*width).Intersect(clip)); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(pointsBounds(subs, width*2+paint.MiterLimit*width).Intersect(clip))
 	if img == nil {
 		return
@@ -509,6 +545,9 @@ func (b *CPUBackend) StrokePath(subs [][]gfx.Point, closedFlags []bool, clip ima
 
 // DrawLine paints a single straight-line segment.
 func (b *CPUBackend) DrawLine(p1, p2 gfx.Point, clip gfx.Rect, color gfx.Color, width float32, cap gfx.StrokeCap) {
+	if g := b.aaBegin(pointsBounds([][]gfx.Point{{p1, p2}}, width*2).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(pointsBounds([][]gfx.Point{{p1, p2}}, width*2).Intersect(outPix(clip)))
 	if img == nil {
 		return
@@ -518,6 +557,9 @@ func (b *CPUBackend) DrawLine(p1, p2 gfx.Point, clip gfx.Rect, color gfx.Color, 
 
 // DrawPolyline paints an open polyline using round caps by default.
 func (b *CPUBackend) DrawPolyline(pts []gfx.Point, clip gfx.Rect, color gfx.Color, width float32) {
+	if g := b.aaBegin(pointsBounds([][]gfx.Point{pts}, width*2).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(pointsBounds([][]gfx.Point{pts}, width*2).Intersect(outPix(clip)))
 	if img == nil || len(pts) < 2 {
 		return
@@ -535,6 +577,9 @@ func (b *CPUBackend) DrawPolyline(pts []gfx.Point, clip gfx.Rect, color gfx.Colo
 // DrawShadow projects elevation drop shadows via
 // separable box blur on an alpha buffer, then composites tinted.
 func (b *CPUBackend) DrawShadow(rect gfx.Rect, radius float32, spec gfx.ElevationSpec, shadowColor gfx.Color, clip gfx.Rect) {
+	if g := b.aaBegin(outPix(clip)); g != nil {
+		defer b.aaEnd(g)
+	}
 	// Reuse the existing implementation attached to ImageCanvas. The
 	// image target argument is our active buffer.
 	img := b.target(outPix(clip))
@@ -547,6 +592,9 @@ func (b *CPUBackend) DrawShadow(rect gfx.Rect, radius float32, spec gfx.Elevatio
 // DrawText renders `text` inside `rect`, clipped to `clip`. Uses the
 // same clip-then-SubImage trick the pre-refactor drawTextClipped did.
 func (b *CPUBackend) DrawText(text string, rect gfx.Rect, clip gfx.Rect, color gfx.Color, fontSpec gfx.Font) {
+	if g := b.aaBegin(outPix(gfx.Rect{X: rect.X - rect.H, Y: rect.Y - rect.H, W: rect.W + 2*rect.H, H: 3 * rect.H}).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(outPix(clip))
 	if img == nil || text == "" {
 		return
@@ -567,6 +615,9 @@ func (b *CPUBackend) DrawText(text string, rect gfx.Rect, clip gfx.Rect, color g
 
 // DrawImage blits `img` into `dst` with bilinear resample.
 func (b *CPUBackend) DrawImage(img image.Image, dst gfx.Rect, clip gfx.Rect) {
+	if g := b.aaBegin(outPix(dst).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	target := b.target(outPix(dst).Intersect(outPix(clip)))
 	if target == nil || img == nil || dst.W <= 0 || dst.H <= 0 {
 		return
@@ -581,6 +632,14 @@ func (b *CPUBackend) DrawImage(img image.Image, dst gfx.Rect, clip gfx.Rect) {
 	src := img.Bounds()
 	if src.Empty() {
 		return
+	}
+	// Decoded on demand: sample the decode cache's copy near the drawing
+	// scale, never the original (image_scale_cache.go).
+	if _, deferred := img.(gfx.DeferredImage); deferred {
+		if scaled, _ := scaledForDraw(img, gfx.ScaleMatrix(dst.W/float32(src.Dx()), dst.H/float32(src.Dy()))); scaled != nil {
+			img = scaled
+			src = img.Bounds()
+		}
 	}
 	// An image that lands pixel for pixel (a retained layer composited at
 	// device scale) is a plain source-over copy, not a resample.
@@ -621,6 +680,9 @@ func (b *CPUBackend) DrawImage(img image.Image, dst gfx.Rect, clip gfx.Rect) {
 // inverse is affine, one destination pixel always maps to the same
 // parallelogram in source space, so its half-extent is a constant.
 func (b *CPUBackend) DrawImageTransformed(img image.Image, m gfx.Matrix, clip gfx.Rect) {
+	if g := b.aaBegin(transformedImageBounds(img, m).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	target := b.target(outPix(clip))
 	if target == nil || img == nil {
 		return
@@ -819,6 +881,9 @@ func rectToPixelRectOut(r gfx.Rect) image.Rectangle {
 
 // DrawVector rasterizes `src` at `dst`'s physical size then blits.
 func (b *CPUBackend) DrawVector(src gfx.VectorSource, dst gfx.Rect, clip gfx.Rect, tint gfx.Color) {
+	if g := b.aaBegin(outPix(dst).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	target := b.target(outPix(dst).Intersect(outPix(clip)))
 	if target == nil || src == nil {
 		return

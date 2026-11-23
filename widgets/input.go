@@ -1059,6 +1059,9 @@ func (t *Input) WidgetCursor() (CursorShape, bool) {
 }
 
 // Tick drives cursor blink (see textEditor.tick).
+// TicksSelf registers Input with its window's SelfTicker registry.
+func (*Input) TicksSelf() {}
+
 func (t *Input) Tick(now time.Time) Rect { return t.ed.tick(t, t.focused, now) }
 
 // ----------------------------------------------------------------------

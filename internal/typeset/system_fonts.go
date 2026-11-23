@@ -234,13 +234,19 @@ func loadSystemFace(path string, index int) *opentype.Font {
 		return nil
 	}
 	if len(data) >= 4 && string(data[0:4]) == "ttcf" {
-		face := ExtractFace(data, index)
+		face, mapped := mappedCollectionFace(path, data, index)
+		if !mapped {
+			face = ExtractFace(data, index)
+		}
 		unmapFontFile(data)
 		if len(face) == 0 {
 			return nil
 		}
 		f, usable := parseSystemFontBytes(face)
 		if f == nil {
+			if mapped {
+				unmapFontFile(face)
+			}
 			return nil
 		}
 		rememberRawFontBytes(f, usable)

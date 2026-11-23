@@ -41,6 +41,8 @@ type (
 	// (webview's GL scissor, ScrollView dirty-region short-circuit) use it
 	// as a capability probe — every qui Canvas satisfies it.
 	ClipAware = gfx.ClipAware
+	// RoundRectClipper clips to a rounded rectangle without a layer.
+	RoundRectClipper = gfx.RoundRectClipper
 
 	// Color is a simple RGBA color definition.
 	Color = gfx.Color

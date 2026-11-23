@@ -1,6 +1,7 @@
 package qui
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"os"
@@ -85,6 +86,10 @@ const longTaskThreshold = 50 * time.Millisecond
 // runJob runs one queued job, and under QUI_DEBUG_IDLE names any that
 // held the UI thread past longTaskThreshold.
 func runJob(fn func()) {
+	if debugHang {
+		stop := watchHang(fn)
+		defer stop()
+	}
 	if !debugIdle {
 		fn()
 		return
@@ -196,3 +201,41 @@ type stepPhases struct {
 }
 
 var stepPhase stepPhases
+
+// debugHang (QUI_DEBUG_HANG=1) is a hang watcher in the spirit of
+// Chromium's HangWatcher: a job still running after hangThreshold has the
+// UI goroutine's stack printed (and again every hangThreshold), so a slow
+// task shows where it spends its wall time — including time blocked
+// (waiting on a lock, a channel, a GC assist) that a CPU profile misses.
+var debugHang = os.Getenv("QUI_DEBUG_HANG") == "1"
+
+const hangThreshold = time.Second
+
+func watchHang(fn func()) (stop func()) {
+	done := make(chan struct{})
+	name := jobName(fn)
+	t0 := time.Now()
+	go func() {
+		tk := time.NewTicker(hangThreshold)
+		defer tk.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tk.C:
+				buf := make([]byte, 1<<20)
+				buf = buf[:runtime.Stack(buf, true)]
+				// The UI goroutine is goroutine 1 (locked to the main thread).
+				g1 := buf
+				if i := bytes.Index(buf, []byte("goroutine 1 ")); i >= 0 {
+					g1 = buf[i:]
+					if j := bytes.Index(g1, []byte("\n\n")); j >= 0 {
+						g1 = g1[:j]
+					}
+				}
+				log.Printf("qui/hang job=%s running %v:\n%s", name, time.Since(t0).Round(time.Millisecond), g1)
+			}
+		}
+	}()
+	return func() { close(done) }
+}

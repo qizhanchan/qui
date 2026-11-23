@@ -1397,6 +1397,9 @@ func (t *TextArea) CaretRect() Rect {
 // Tick drives cursor blink (see textEditor.tick). The dirty region is the
 // whole field: the caret rect is expensive to compute outside Draw, and a
 // partial repaint of one field is cheap.
+// TicksSelf registers TextArea with its window's SelfTicker registry.
+func (*TextArea) TicksSelf() {}
+
 func (t *TextArea) Tick(now time.Time) Rect { return t.ed.tick(t, t.focused, now) }
 
 // ----------------------------------------------------------------------

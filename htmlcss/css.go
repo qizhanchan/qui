@@ -304,6 +304,11 @@ type Stylesheet struct {
 	// hasThenSibling: a compound after a :has() one joins by + or ~, so an
 	// anchor's flip restyles its following siblings too.
 	hasThenSibling bool
+	// hasEntries is the same bookkeeping per :has() compound, so an
+	// inserted subtree flips only the anchors of the :has() whose argument
+	// it can match, and each anchor restyles only as far as its own rule
+	// needs (Blink tracks :has() effects per element the same way).
+	hasEntries []hasEntry
 	// HasHover / HasFocus / HasActive are true when any rule is gated on the
 	// matching interactive pseudo, so style resolution knows to compute the
 	// corresponding per-element state variant.
@@ -328,6 +333,10 @@ type Stylesheet struct {
 	// preceding siblings, not just ancestors.
 	stateSels          []stateSel
 	hasSiblingStateSel bool
+	// layered: the source declares cascade layers. Their ranks are
+	// document-wide, so such a sheet cannot be merged from separately
+	// parsed parts (sheet_parts.go).
+	layered bool
 }
 
 // stateTriggersFor reports which of cand's interactive states activate a
@@ -476,14 +485,21 @@ func (sheet *Stylesheet) addRule(rule Rule) {
 			for i, part := range sel.parts {
 				if simpleHasPseudo(part.sel, pseudoHas) {
 					addHasSubject(&sheet.hasKeys, &sheet.hasCtxKeys, sel.parts, i)
+					var en hasEntry
+					addHasSubject(&en.subject, &en.ctx, sel.parts, i)
+					var ignore bool
+					sel.addHasArgKeys(&en.args, &en.siblingArg, &ignore)
 					if i != len(sel.parts)-1 {
 						sheet.hasNonSubject = true
+						en.nonSubject = true
 					}
 					for _, q := range sel.parts[i+1:] {
 						if q.comb == combAdjacent || q.comb == combSibling {
 							sheet.hasThenSibling = true
+							en.thenSibling = true
 						}
 					}
+					sheet.hasEntries = append(sheet.hasEntries, en)
 				}
 			}
 			sel.addHasArgKeys(&sheet.hasArgKeys, &sheet.hasSiblingArg, &sheet.hasNonSubject)
@@ -522,6 +538,16 @@ func (sheet *Stylesheet) addRule(rule Rule) {
 // tags can neither be matched nor un-matched by a change of its siblings'
 // positions or attributes. any = some such compound has no key at all
 // (":first-child", "* + *"): every element counts.
+// hasEntry is one :has() compound of a selector: the keys of the
+// elements it can anchor on (subject, or ctx on the anchor's parent),
+// the features its argument names, and how far an anchor's flip reaches.
+type hasEntry struct {
+	subject, ctx, args structKeys
+	siblingArg         bool // the argument starts with + / ~
+	nonSubject         bool // a compound follows: the anchor's subtree
+	thenSibling        bool // + / ~ follows: the anchor's following siblings
+}
+
 type structKeys struct {
 	any                bool
 	classes, ids, tags map[string]bool

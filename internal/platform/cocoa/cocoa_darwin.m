@@ -395,9 +395,8 @@ static void quiCocoaNotifyGeometry(QuiWindowBox* box, uintptr_t handle) {
     NSRect bounds = [box.view bounds];
     NSRect backing = [box.view convertRectToBacking:bounds];
     if (box.cpuMode || box.metalMode) quiCocoaSyncLayerGeometry(box);
-    quiCocoaOnResize(handle, (int)bounds.size.width, (int)bounds.size.height);
-    quiCocoaOnFramebufferResize(handle, (int)backing.size.width, (int)backing.size.height);
-    quiCocoaOnRefresh(handle);
+    quiCocoaOnGeometry(handle, (int)bounds.size.width, (int)bounds.size.height,
+                       (int)backing.size.width, (int)backing.size.height);
 }
 
 @implementation QuiWindowDelegate

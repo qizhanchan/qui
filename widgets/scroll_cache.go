@@ -283,21 +283,40 @@ func (s *ScrollView) drawCached(canvas Canvas, effClip, vp Rect) bool {
 		// A scroll by a fraction of a device pixel: the tiles hold the
 		// content at another phase.
 		c.phase = phase
+		noteTileInvalid("phase")
 		c.invalidateAll()
 	}
 	if sig := layerSignature(layers); !slices.Equal(sig, c.layers) {
 		// A box that joined or left the layers is missing from (or still
 		// in) the cached pixels.
 		c.layers = sig
+		noteTileInvalid("layers")
 		c.invalidateAll()
+	}
+	// What this frame can need: the viewport as far as it is visible in
+	// the window, plus whatever the canvas is drawing now (an outer cache
+	// recording an area around its own view). A nested scroller taller
+	// than the window (modelscope.cn's sidebar, 1924px inside a 657px
+	// main view) otherwise counts content far below the window as "in
+	// view" and re-rasterizes it on every frame an animation there ticks
+	// (cc rasterizes against the visible layer rect computed through the
+	// clip tree, not a layer's own bounds).
+	need := phys
+	if vis, ok := s.visibleDevice(win, m, vp, ca); ok {
+		if n := phys.Intersect(vis); !n.Empty() {
+			need = n
+		}
 	}
 	seq := win.PaintSeq()
 	// The damage is the frame's: a frame paints its clip rectangles one by
 	// one, so apply it once.
 	if !c.seqSet || c.seq != seq {
 		c.seq, c.seqSet = seq, true
-		rects, all := win.ContentDirty()
+		rects, all := win.ContentDirtyFor(s)
 		if !c.valid || all {
+			if debugTiles {
+				noteTileInvalid(fmt.Sprintf("all(valid=%v)", c.valid))
+			}
 			c.invalidateAll()
 		} else if len(rects) > 0 {
 			vpWin := RectInWindow(s, vp)
@@ -314,7 +333,7 @@ func (s *ScrollView) drawCached(canvas Canvas, effClip, vp Rect) bool {
 					int(math.Ceil(float64(dr.X+dr.W))), int(math.Ceil(float64(dr.Y+dr.H)))).Add(off)
 				dev = append(dev, d)
 			}
-			if s.repaintDamage(canvas, m, off, phys.Add(off), dev, layers) {
+			if s.repaintDamage(canvas, m, off, need.Add(off), dev, layers) {
 				c.disabled = true
 				s.dropCache()
 				s.dropGPULayers()
@@ -325,7 +344,7 @@ func (s *ScrollView) drawCached(canvas Canvas, effClip, vp Rect) bool {
 	}
 
 	// The tiles this frame shows, and the ones kept ready around them.
-	view := phys.Add(off)
+	view := need.Add(off)
 	ready := s.readyArea(view, mc, off)
 	if s.prepareTiles(canvas, m, off, view, ready, layers, seq) {
 		c.disabled = true
@@ -384,6 +403,34 @@ func (s *ScrollView) drawCached(canvas Canvas, effClip, vp Rect) bool {
 		s.noteCacheMem()
 	}
 	return true
+}
+
+// visibleDevice is the device rectangle (in canvas device space, like
+// phys) of the viewport vp that is visible in the window through every
+// ancestor clip, united with the canvas's current clip. False when it
+// cannot be worked out.
+func (s *ScrollView) visibleDevice(win *Window, m Matrix, vp Rect, ca ClipAware) (image.Rectangle, bool) {
+	vpWin := RectInWindow(s, vp)
+	if vpWin.IsEmpty() {
+		return image.Rectangle{}, false
+	}
+	b := win.Bounds()
+	visWin := vpWin.Intersect(Rect{W: b.W, H: b.H})
+	if visWin.IsEmpty() {
+		return image.Rectangle{}, false
+	}
+	full := UnclippedRectInWindow(s, vp)
+	local := Rect{X: vp.X + (visWin.X - full.X), Y: vp.Y + (visWin.Y - full.Y), W: visWin.W, H: visWin.H}
+	toDev := func(r Rect) image.Rectangle {
+		d := m.TransformRect(r)
+		return image.Rect(int(math.Floor(float64(d.X))), int(math.Floor(float64(d.Y))),
+			int(math.Ceil(float64(d.X+d.W))), int(math.Ceil(float64(d.Y+d.H))))
+	}
+	vis := toDev(local)
+	cb := ca.ClipBounds()
+	clip := image.Rect(int(math.Floor(float64(cb.X))), int(math.Floor(float64(cb.Y))),
+		int(math.Ceil(float64(cb.X+cb.W))), int(math.Ceil(float64(cb.Y+cb.H))))
+	return vis.Union(clip), true
 }
 
 // noteCacheMem publishes the cache's bytes to the QUI_DEBUG_MEM report.
@@ -666,6 +713,11 @@ func (s *ScrollView) drawContentInto(window, cc Canvas, m Matrix, off image.Poin
 func (s *ScrollView) repaintDamage(window Canvas, m Matrix, off image.Point, view image.Rectangle, dev []image.Rectangle, layers []cacheLayer) bool {
 	c := s.cache
 	c.pic = nil // recorded before the damage
+	// Overlapping damage is rasterized once (cc unions a tile's
+	// invalidations into one rect before its partial raster): an antd
+	// spinner reports its box and four dots inside it, each padded for
+	// filters — five rasters of the same pixels.
+	dev = coalesceDamage(dev, filterPad)
 	share := map[image.Point]int{}
 	for _, d := range dev {
 		for _, k := range tilesIn(d) {
@@ -698,6 +750,7 @@ func (s *ScrollView) repaintDamage(window Canvas, m Matrix, off image.Point, vie
 			t.stale = t.img != nil
 		case t.img == nil || t.stale:
 		case area*2 > contentTileSize*contentTileSize:
+			noteTileInvalid("large damage")
 			t.stale = true
 		default:
 			inPlace[k] = true
@@ -755,6 +808,26 @@ func (s *ScrollView) repaintDamage(window Canvas, m Matrix, off image.Point, vie
 		PutPooledRGBA(scratch)
 	}
 	return false
+}
+
+// coalesceDamage merges rectangles that overlap or lie within pad of each
+// other (each is drawn grown by pad) until none do.
+func coalesceDamage(dev []image.Rectangle, pad int) []image.Rectangle {
+	out := append([]image.Rectangle(nil), dev...)
+	for merged := true; merged; {
+		merged = false
+		for i := 0; i < len(out); i++ {
+			for j := i + 1; j < len(out); j++ {
+				if out[i].Inset(-pad).Overlaps(out[j]) {
+					out[i] = out[i].Union(out[j])
+					out = append(out[:j], out[j+1:]...)
+					merged = true
+					j--
+				}
+			}
+		}
+	}
+	return out
 }
 
 // invalidateAll marks every tile stale (kept on screen until re-rastered

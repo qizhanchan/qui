@@ -115,6 +115,16 @@ type PaintClipper interface {
 	PaintClip() Rect
 }
 
+// DamageClipper is a container that clips its children's painting
+// (overflow: hidden) without being a PaintClipper for geometry: repaint
+// damage from inside it is cut to DamageClip (in the same space as
+// PaintClip), as Blink maps a visual rect through ancestor overflow clips
+// (MapToVisualRectInAncestorSpace). A sprite strip sliding behind a small
+// clipped window damages the window, not the whole strip.
+type DamageClipper interface {
+	DamageClip() Rect
+}
+
 // PaintBoundsOf returns the visual extent of w — PaintBounds() if
 // implemented, otherwise Bounds(). Use this from any code that needs
 // to test "does w's painted pixels reach into this rect", e.g.
@@ -227,9 +237,62 @@ func RectInWindow(w Widget, r Rect) Rect {
 	return ancestorsToWindow(w, r)
 }
 
+// DamageBoundsInWindow is PaintBoundsInWindow for repaint damage: a
+// scroll view that keeps content pixels beyond its viewport (tile cache —
+// OffscreenContentKeeper) does not clip it, so damage to content outside
+// the viewport still reaches the cache. Chromium records raster
+// invalidations the same way: in the layer's own space, unclipped by the
+// scroller's viewport (blink RasterInvalidator → cc InvalidationRegion).
+// For anything but damage (geometry, hit tests) use PaintBoundsInWindow.
+func DamageBoundsInWindow(w Widget) Rect {
+	if w == nil {
+		return Rect{}
+	}
+	return mapToWindow(w, PaintBoundsOf(w), true)
+}
+
+// DamageRectInWindow is RectInWindow for repaint damage (see
+// DamageBoundsInWindow).
+func DamageRectInWindow(w Widget, r Rect) Rect {
+	if w == nil {
+		return Rect{}
+	}
+	if t, ok := w.(PaintTransformer); ok {
+		r = t.PaintTransform().TransformRect(r)
+	}
+	return mapToWindow(w, r, true)
+}
+
+// OffscreenContentKeeper is a clipping container that keeps pixels of its
+// content outside its clip (a tile-cached scroll view): damage there must
+// not be clipped away.
+type OffscreenContentKeeper interface {
+	KeepsOffscreenContent() bool
+}
+
 // ancestorsToWindow carries r, already in w's parent-facing paint space,
 // up through w's ancestors to window coordinates.
-func ancestorsToWindow(w Widget, r Rect) Rect {
+func ancestorsToWindow(w Widget, r Rect) Rect { return mapToWindow(w, r, false) }
+
+// mapToWindow is ancestorsToWindow; damage keeps what an
+// OffscreenContentKeeper's clip would cut.
+func mapToWindow(w Widget, r Rect, damage bool) Rect {
+	return mapToWindowClip(w, r, damage, true)
+}
+
+// UnclippedRectInWindow is RectInWindow without any ancestor's clip: where
+// r would be in the window, visible or not.
+func UnclippedRectInWindow(w Widget, r Rect) Rect {
+	if w == nil {
+		return Rect{}
+	}
+	if t, ok := w.(PaintTransformer); ok {
+		r = t.PaintTransform().TransformRect(r)
+	}
+	return mapToWindowClip(w, r, false, false)
+}
+
+func mapToWindowClip(w Widget, r Rect, damage, clip bool) Rect {
 	for cur := w; cur != nil; cur = cur.Parent() {
 		parent := cur.Parent()
 		if parent == nil {
@@ -241,9 +304,16 @@ func ancestorsToWindow(w Widget, r Rect) Rect {
 		if ct, ok := parent.(ChildPaintTransformer); ok {
 			r = ct.ChildPaintTransform().TransformRect(r)
 		}
-		if clipper, ok := parent.(PaintClipper); ok {
+		if clipper, ok := parent.(PaintClipper); ok && clip && !(damage && keepsOffscreen(parent)) {
 			if clip := clipper.PaintClip(); !clip.IsEmpty() {
 				if r = r.Intersect(clip); r.IsEmpty() {
+					return Rect{}
+				}
+			}
+		}
+		if dc, ok := parent.(DamageClipper); ok && damage && clip {
+			if c := dc.DamageClip(); !c.IsEmpty() {
+				if r = r.Intersect(c); r.IsEmpty() {
 					return Rect{}
 				}
 			}
@@ -253,6 +323,11 @@ func ancestorsToWindow(w Widget, r Rect) Rect {
 		}
 	}
 	return r
+}
+
+func keepsOffscreen(w Widget) bool {
+	k, ok := w.(OffscreenContentKeeper)
+	return ok && k.KeepsOffscreenContent()
 }
 
 // BaseWidget provides default behavior for widgets.
@@ -335,9 +410,9 @@ func (b *BaseWidget) Layout(rect Rect) {
 	if b.self != nil {
 		self = b.self
 	}
-	oldPaint := PaintBoundsInWindow(self)
+	oldPaint := DamageBoundsInWindow(self)
 	b.rect = rect
-	b.window.noteBoundsChange(self, oldPaint, PaintBoundsInWindow(self))
+	b.window.noteBoundsChange(self, oldPaint, DamageBoundsInWindow(self))
 }
 func (b *BaseWidget) Draw(Canvas)       {}
 func (b *BaseWidget) Handle(Event) bool { return false }
@@ -359,7 +434,7 @@ func (b *BaseWidget) SetStyle(style Style) {
 	if b.self != nil {
 		self = b.self
 	}
-	oldPaint := PaintBoundsInWindow(self)
+	oldPaint := DamageBoundsInWindow(self)
 	layoutEqual := styleLayoutEqual(b.style, next)
 	b.style = next
 	if !layoutEqual {
@@ -370,7 +445,7 @@ func (b *BaseWidget) SetStyle(style Style) {
 		return
 	}
 	if b.window != nil {
-		b.window.InvalidateRect(oldPaint.Union(PaintBoundsInWindow(self)))
+		b.window.InvalidateRect(oldPaint.Union(DamageBoundsInWindow(self)))
 	}
 }
 
@@ -530,7 +605,13 @@ func (b *BaseWidget) Invalidate() {
 	if b.self != nil {
 		self = b.self
 	}
-	b.window.InvalidateRect(PaintBoundsInWindow(self))
+	r := DamageBoundsInWindow(self)
+	if debugDamage {
+		b.window.noteDamage(damageLabel(self)+"←"+damageCallerAt(2), r)
+		b.window.damageNoted++
+	}
+	win := b.window
+	win.withDamageSource(self, func() { win.InvalidateRect(r) })
 }
 
 // InvalidateRect marks a widget-local sub-region as dirty: r is in the
@@ -544,7 +625,13 @@ func (b *BaseWidget) InvalidateRect(r Rect) {
 	if b.self != nil {
 		self = b.self
 	}
-	b.window.InvalidateRect(RectInWindow(self, r))
+	wr := DamageRectInWindow(self, r)
+	if debugDamage {
+		b.window.noteDamage(damageLabel(self)+"←"+damageCallerAt(2), wr)
+		b.window.damageNoted++
+	}
+	win := b.window
+	win.withDamageSource(self, func() { win.InvalidateRect(wr) })
 }
 
 // Self returns the outer embedding widget if one has been registered
@@ -1047,7 +1134,7 @@ func (b *BaseWidget) InvalidateLayout() {
 			if b.self != nil {
 				self = b.self
 			}
-			b.window.InvalidateRect(PaintBoundsInWindow(self))
+			b.window.InvalidateRect(DamageBoundsInWindow(self))
 		}
 	}
 	b.markLayoutDirty()
@@ -1128,6 +1215,13 @@ func AttachWindowTree(widget Widget, w *Window) {
 
 func attachWindowTree(widget Widget, w *Window) {
 	if aw, ok := widget.(windowAware); ok {
+		if _, st := widget.(SelfTicker); st {
+			var old *Window
+			if o, ok := widget.(interface{ Window() *Window }); ok {
+				old = o.Window()
+			}
+			noteSelfTicker(widget, old, w)
+		}
 		aw.SetWindow(w)
 	}
 	if children, ok := widget.(childLister); ok {

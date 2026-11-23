@@ -293,6 +293,16 @@ type SurfaceTarget struct {
 	XWindow    uint64
 }
 
+// GeometryHandler is an optional Handler capability: one callback for a
+// window geometry change that moves the logical and physical size
+// together (an interactive resize, a zoom). The engine records both and
+// paints ONE frame, where the three separate callbacks would each paint
+// one — during a macOS live resize, synchronously, inside AppKit's
+// tracking loop, so every resize event cost three full frames.
+type GeometryHandler interface {
+	OnGeometry(w, h, fbW, fbH int)
+}
+
 // Handler receives everything a platform window produces. The
 // engine's *Window implements it (qui/window_handler.go); backends only
 // ever see this interface, never Window's internals.

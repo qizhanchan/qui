@@ -149,21 +149,55 @@ func (eng *StyleEngine) hasArgRelevant(n *Node) bool {
 // its subtree.
 var hasStateFeats = []string{"p:has"}
 
-func (eng *StyleEngine) markHasAnchors(parent, x *El) {
+func (eng *StyleEngine) markHasAnchors(parent, x *El) { eng.markHasAnchorsFor(parent, x, false) }
+
+// markHasAnchorsFor is markHasAnchors; inserted marks x as a subtree just
+// inserted or removed, whose features are what it carries now: then only
+// the :has() whose argument it can match flip (Blink checks the inserted
+// element against each :has()'s features). An attribute change was already
+// checked against its old and new values (hasIdentityInHas).
+func (eng *StyleEngine) markHasAnchorsFor(parent, x *El, inserted bool) {
 	if parent == nil {
 		return
 	}
-	keys, ctx, _, nonSubject, sibling, thenSibling := eng.hasSets()
-	kind := dirtyStyleAttr
-	switch {
-	case thenSibling:
-		kind = dirtyParent // the anchor's following siblings too
-	case nonSubject:
-		kind = dirtySelf
+	var entries []*hasEntry
+	for _, en := range eng.hasEntryList() {
+		if !inserted || x == nil || x.node == nil || subtreeRelevant(&en.args, x.node) {
+			entries = append(entries, en)
+		}
+	}
+	if len(entries) == 0 {
+		return
 	}
 	eng.inHasAnchors = true
 	defer func() { eng.inHasAnchors = false }()
-	mark := func(a *El) {
+	// reach is how far a's flip restyles. A + / ~ after the :has() reaches
+	// the anchor's following siblings only for the anchors of such a
+	// :has(); a non-subject :has() anywhere keeps every anchor's subtree
+	// (the "p:has" set below it is not yet precise enough per rule).
+	base := dirtyStyleAttr
+	for _, en := range eng.hasEntryList() {
+		if en.nonSubject {
+			base = dirtySelf
+			break
+		}
+	}
+	reach := func(a *El, sib bool) (dirtyKind, bool) {
+		kind, ok := base, false
+		for _, en := range entries {
+			if sib && !en.siblingArg {
+				continue
+			}
+			if matchKeys([]*structKeys{&en.subject}, a) || matchKeys([]*structKeys{&en.ctx}, a.elParent) {
+				ok = true
+				if en.thenSibling {
+					kind = max(kind, dirtyParent)
+				}
+			}
+		}
+		return kind, ok
+	}
+	mark := func(a *El, kind dirtyKind) {
 		if a.lastCS != nil {
 			// A known change: a's :has() state may flip. Below a, only the
 			// subjects of selectors with a non-subject :has() can restyle
@@ -174,30 +208,57 @@ func (eng *StyleEngine) markHasAnchors(parent, x *El) {
 	}
 	child := x
 	for a := parent; a != nil; child, a = a, a.elParent {
-		if matchKeys(keys, a) || matchKeys(ctx, a.elParent) {
-			mark(a)
+		if kind, ok := reach(a, false); ok {
+			mark(a, kind)
 		}
-		if sibling && child != nil {
-			for _, w := range a.elementKids {
-				s, ok := w.(*El)
-				if !ok {
-					continue
-				}
-				if s == child {
-					break // only preceding siblings look forward
-				}
-				if matchKeys(keys, s) {
-					mark(s)
-				}
+		if child == nil {
+			continue
+		}
+		removed := child.elParent != a // any sibling may have preceded it
+		for _, w := range a.elementKids {
+			s, ok := w.(*El)
+			if !ok {
+				continue
 			}
-			if child.elParent != a {
-				// child was removed: any sibling may have preceded it.
-				for _, w := range a.elementKids {
-					if s, ok := w.(*El); ok && matchKeys(keys, s) {
-						mark(s)
-					}
-				}
+			if s == child && !removed {
+				break // only preceding siblings look forward
+			}
+			if kind, ok := reach(s, true); ok {
+				mark(s, kind)
 			}
 		}
 	}
+}
+
+// hasEntryList is the author and framework :has() entries.
+func (eng *StyleEngine) hasEntryList() []*hasEntry {
+	var out []*hasEntry
+	if eng.sheet != nil {
+		for i := range eng.sheet.hasEntries {
+			out = append(out, &eng.sheet.hasEntries[i])
+		}
+	}
+	frameworkCSS.mu.RLock()
+	for i := range frameworkCSS.hasEntries {
+		out = append(out, &frameworkCSS.hasEntries[i])
+	}
+	frameworkCSS.mu.RUnlock()
+	return out
+}
+
+// subtreeRelevant reports whether n's subtree holds an element carrying
+// one of k's features.
+func subtreeRelevant(k *structKeys, n *Node) bool {
+	if n == nil {
+		return false
+	}
+	if k.relevant(n) {
+		return true
+	}
+	for _, c := range n.Children {
+		if subtreeRelevant(k, c) {
+			return true
+		}
+	}
+	return false
 }

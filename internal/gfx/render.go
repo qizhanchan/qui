@@ -121,6 +121,28 @@ type Canvas interface {
 	DrawVector(src VectorSource, rect Rect, tint Color)
 }
 
+// RoundRectClipper is an optional Canvas capability: clip to a rounded
+// rectangle without the offscreen layer ClipPath needs.
+//
+// ClipPath has to push a layer the size of the clipped box, rasterize a
+// mask over all of it and composite it back — three passes over every
+// pixel of the box, every frame. For a rounded rectangle only the corners
+// need a mask: inside the corner boxes' complement the shape covers its
+// bounds exactly. A rasterizing canvas therefore draws the content
+// straight into its target under a rectangular clip and afterwards blends
+// just the corner pixels back toward what was underneath (Skia's
+// clipRRect, which needs no layer either). Overflow clipping doesn't
+// isolate its content in CSS, so this is also the correct composition.
+//
+// path must be bounds with its corners rounded by the elliptical radii
+// rx, ry (TL, TR, BR, BL; already overlap-scaled): the curve of each
+// corner stays inside its rx×ry box. Like ClipPath, wrap the call in
+// Save/RestoreTo. Canvases that can't take the fast path fall back to
+// ClipPath(path).
+type RoundRectClipper interface {
+	ClipRoundRect(path *Path, bounds Rect, rx, ry [4]float32)
+}
+
 // ClipAware is implemented by Canvas (the state stack carries the
 // current clip). The interface stays exported because external widgets
 // (webview's GL scissor, ScrollView dirty-region short-circuit) use it

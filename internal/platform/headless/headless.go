@@ -138,6 +138,11 @@ type headlessWindow struct {
 
 func (w *headlessWindow) SetHandler(h contract.Handler) { w.handler = h }
 
+// Unpaced: no display to wait on — with QUI_HEADLESS_PACED=1 (a headless
+// browser run, qb-shot) the engine paces paints to 60 Hz. Tests keep
+// painting on every Step, as Chromium's tests control BeginFrames.
+func (w *headlessWindow) Unpaced() bool { return os.Getenv("QUI_HEADLESS_PACED") == "1" }
+
 func (w *headlessWindow) Caps() contract.Caps {
 	return contract.Caps{
 		AbsolutePosition: true,

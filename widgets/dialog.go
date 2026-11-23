@@ -481,6 +481,9 @@ func (d *Dialog) activateDefault() bool {
 // TickWidget recurses through children that aren't Tickable themselves
 // (a ScrollView wrapping a form), so a caret or hover transition deep in
 // the content still advances.
+// TicksSelf registers Dialog with its window's SelfTicker registry.
+func (*Dialog) TicksSelf() {}
+
 func (d *Dialog) Tick(now time.Time) Rect {
 	var dirty Rect
 	for _, w := range d.ChildList() {

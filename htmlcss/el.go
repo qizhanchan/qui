@@ -9,7 +9,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -3298,12 +3297,12 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	if prev != nil && cs != nil && transformChanged(prev, cs) {
 		if b := e.Bounds(); (b.W > 0 || b.H > 0) && e.Window() != nil {
 			w := e.Window()
-			w.InvalidateRect(qui.PaintBoundsInWindow(e))
+			w.InvalidateRect(qui.DamageBoundsInWindow(e))
 			// Where it paints now is known once laid out: container query
 			// units and percentages in the transform resolve there.
 			w.AfterLayout(func() {
 				if w := e.Window(); w != nil {
-					w.InvalidateRect(qui.PaintBoundsInWindow(e))
+					w.InvalidateRect(qui.DamageBoundsInWindow(e))
 				}
 			})
 		}
@@ -5885,7 +5884,39 @@ func (e *El) MaxContentOverride() (float32, bool) {
 	if e.web() && e.overflowScroll && e.scrollInner != nil {
 		return qui.MaxContentWidth(e.scrollInner) + e.Style().ContentInsets().Horizontal(), true
 	}
+	if w, ok := e.replacedPctMaxContent(); ok {
+		return w, true
+	}
 	return e.replacedIntrinsicWidth()
+}
+
+// replacedPctMaxContent is the max-content contribution of a replaced
+// element whose width or max-width is a percentage (Blink
+// ComputeMinAndMaxContentContributionForReplaced, length_utils.cc): while
+// the containing block's width is being computed the percentage has no
+// basis, so it behaves as auto — the width comes from a definite height
+// through the ratio, else the natural size (300px for a ratio-only
+// picture) — and a percentage max-width does not clamp it. Without this a
+// shrink-to-fit ancestor (a justify-center flex item, a float) of a
+// `width: 100%` picture collapsed to 0 (react.dev's community marquee).
+func (e *El) replacedPctMaxContent() (float32, bool) {
+	cs := e.lastCS
+	if !e.web() || cs == nil || e.iconSrc != nil || cs.HasWidth || cs.WidthPct <= 0 && cs.MaxWidthPct <= 0 {
+		return 0, false
+	}
+	if cs.space.vertical() {
+		// Width / max-width are logical here (the inline axis runs along
+		// y); the physical max-content width is the block size.
+		return 0, false
+	}
+	if !e.ratioReplaced() || !e.compressibleReplaced() && !e.plainCanvas() {
+		return 0, false
+	}
+	saved := e.cbWidth
+	e.cbWidth = 0
+	sz, ok := e.replacedSize(qui.Size{})
+	e.cbWidth = saved
+	return sz.W, ok
 }
 
 func (e *El) replacedIntrinsicWidth() (float32, bool) {
@@ -6358,12 +6389,7 @@ func stateLayoutDiffers(base, v *ComputedStyle) bool {
 	if base == nil || v == nil {
 		return false
 	}
-	a, b := layoutView(base), layoutView(v)
-	for _, x := range []*ComputedStyle{a, b} {
-		x.Hover, x.Focus, x.Active, x.FocusVisible = nil, nil, nil, nil
-		x.AncestorHover, x.AncestorFocus, x.AncestorActive = nil, nil, nil
-	}
-	return !reflect.DeepEqual(a, b)
+	return !layoutEqual(base, v, false)
 }
 
 // layoutStateVariant is the style a restyle applies to an element whose
@@ -8280,4 +8306,19 @@ func transformChanged(a, b *ComputedStyle) bool {
 		}
 	}
 	return false
+}
+
+// DamageLabel names the element in QUI_DEBUG_DAMAGE output: tag.class#id.
+func (e *El) DamageLabel() string {
+	s := e.tag
+	if c := e.attrs["class"]; c != "" {
+		if len(c) > 40 {
+			c = c[:40]
+		}
+		s += "." + strings.ReplaceAll(strings.TrimSpace(c), " ", ".")
+	}
+	if id := e.attrs["id"]; id != "" {
+		s += "#" + id
+	}
+	return s
 }

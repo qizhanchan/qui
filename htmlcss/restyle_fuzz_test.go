@@ -34,6 +34,10 @@ var fuzzSheets = []fuzzSheet{
 		.b:not(:first-child) { font-size: 18px } :nth-last-child(2) { border: 1px solid #000000 } #y + * { padding: 2px }`},
 	{name: "has", css: `.a:has(> .b) { padding: 4px } div:has(.c) > p { color: #ff0000 } :has(+ .a) { margin: 2px }
 		section:has([data-k]) li { font-size: 18px } li:has(:empty) { color: #00ff00 } .b:has(~ #x) { padding: 6px }`},
+	// modelscope.cn: non-subject :has() whose subjects are keyed only by
+	// an attribute (the "p:has" set's attribute keys).
+	{name: "has-attr", css: `div:has(.c) [data-k] { color: #ff0000 } section:has(> .a) [title] { padding: 3px }
+		:has(.b) > [data-k="2"] { margin: 2px } .a:has(#x) [data-k] span { font-size: 18px }`},
 	{name: "state-paint", known: "H11: inherited colors under a dependent of a trigger that starts to match while hovered come from the wrong state variant",
 		css: `.a:hover { color: #ff0000 } .a:hover .b { color: #00ff00 } .b:hover + * { background: #0000ff }
 		.c:hover { opacity: .5 } .c { padding: 2px }`},

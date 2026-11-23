@@ -457,7 +457,7 @@ func (e *El) applyBackgroundImage(cs *ComputedStyle) {
 				out.base = cs.Background
 			}
 			if r.img != nil {
-				p.shader = qui.ImageShader(r.img.img, tile, qui.ImageStretch)
+				p.shader = qui.ImageShader(e.backgroundSample(r.img.img, tile), tile, qui.ImageStretch)
 			} else {
 				p.shader = l.grad.shaderFor(tile)
 			}
@@ -532,4 +532,28 @@ func (e *El) setPaintsWithScroll(sv *widgets.ScrollView) {
 	if sv != nil {
 		sv.SetPaintsWithScroll(e, true)
 	}
+}
+
+// backgroundSample is the image a background layer samples for a tile:
+// the image decode cache's copy near the tile's device scale when the
+// image is much larger than the tile or decoded on demand
+// (qui.DeferredImage), so a 5000×5000 decoration drawn at 94×74 is neither
+// sampled nor kept at full size (Chromium decodes to the scale a raster
+// needs). An image drawn near its size is sampled as is.
+func (e *El) backgroundSample(img image.Image, tile qui.Rect) image.Image {
+	b := img.Bounds()
+	if b.Dx() <= 0 || b.Dy() <= 0 || tile.W <= 0 || tile.H <= 0 {
+		return img
+	}
+	ds := float32(1)
+	if w := e.Window(); w != nil {
+		if cs := w.ContentScale(); cs.X > 0 {
+			ds = max(cs.X, cs.Y)
+		}
+	}
+	scale := max(tile.W*ds/float32(b.Dx()), tile.H*ds/float32(b.Dy()))
+	if _, deferred := img.(qui.DeferredImage); !deferred && scale >= 0.5 {
+		return img
+	}
+	return qui.ScaledImage(img, min(scale, 1))
 }

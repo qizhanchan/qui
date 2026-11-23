@@ -787,6 +787,108 @@ type runAnimation struct {
 	iterSent  int
 	startSent bool
 	ended     bool
+	// compiled holds the keyframes' parsed values (compileFrames).
+	compiled *compiledFrames
+}
+
+// compiledFrames is a keyframe list parsed once for sampling, the way
+// Blink keeps a KeyframeEffect's PropertySpecificKeyframes with parsed
+// interpolable values instead of re-reading declaration text every frame:
+// the properties the frames set, each frame's value per property, and
+// each frame's own timing function. Valid for one frames slice and font
+// size; UI thread only.
+type compiledFrames struct {
+	first *keyframe
+	n     int
+	fs    float32
+	props []string
+	vals  [][]animVal // [frame][prop]
+	has   [][]bool    // [frame][prop]: the frame declares prop
+	eases []easing    // [frame]: animation-timing-function inside it, or nil
+}
+
+// compileFrames returns a's compiled keyframes, rebuilding them when the
+// frames (a keyframes rule change) or the font size changed.
+func (a *runAnimation) compileFrames(fs float32) *compiledFrames {
+	fr := a.frames
+	if c := a.compiled; c != nil && c.fs == fs && c.n == len(fr) && (len(fr) == 0 || c.first == &fr[0]) {
+		return c
+	}
+	c := &compiledFrames{n: len(fr), fs: fs}
+	if len(fr) > 0 {
+		c.first = &fr[0]
+	}
+	for _, prop := range animatedProps {
+		for i := range fr {
+			if _, ok := fr[i].decls[prop]; ok {
+				c.props = append(c.props, prop)
+				break
+			}
+		}
+	}
+	c.vals = make([][]animVal, len(fr))
+	c.has = make([][]bool, len(fr))
+	c.eases = make([]easing, len(fr))
+	for i := range fr {
+		c.vals[i] = make([]animVal, len(c.props))
+		c.has[i] = make([]bool, len(c.props))
+		for j, prop := range c.props {
+			if _, ok := fr[i].decls[prop]; ok {
+				c.vals[i][j], _ = valueFromDecl(prop, fr[i].decls, fs)
+				c.has[i][j] = true
+			}
+		}
+		if v, ok := fr[i].decls["animation-timing-function"]; ok {
+			c.eases[i] = parseEasing(v)
+		}
+	}
+	a.compiled = c
+	return c
+}
+
+// sample interpolates the compiled frames at progress p, like
+// keyframeValue for every property the frames set.
+func (c *compiledFrames) sample(frames []keyframe, p float64, sp animSpec, cs *ComputedStyle) map[string]animVal {
+	out := make(map[string]animVal, len(c.props))
+	for j, prop := range c.props {
+		lo, hi := -1, -1
+		for i := range frames {
+			if !c.has[i][j] {
+				continue
+			}
+			if float64(frames[i].offset) <= p {
+				lo = i
+			}
+			if float64(frames[i].offset) >= p && hi < 0 {
+				hi = i
+			}
+		}
+		if lo < 0 && hi < 0 {
+			continue
+		}
+		var loV, hiV animVal
+		loOff, hiOff := float32(0), float32(1)
+		if lo < 0 || hi < 0 {
+			base := valueOf(prop, cs)
+			loV, hiV = base, base
+		}
+		if lo >= 0 {
+			loV, loOff = c.vals[lo][j], frames[lo].offset
+		}
+		if hi >= 0 {
+			hiV, hiOff = c.vals[hi][j], frames[hi].offset
+		}
+		t := 1.0
+		if hiOff > loOff {
+			t = (p - float64(loOff)) / float64(hiOff-loOff)
+		}
+		ease := sp.ease
+		if lo >= 0 && c.eases[lo] != nil {
+			ease = c.eases[lo]
+		}
+		out[prop] = lerpVal(prop, loV, hiV, ease(t))
+	}
+	return out
 }
 
 // setSpec takes a restyled spec for a running animation. A play-state
@@ -807,6 +909,7 @@ type elAnimations struct {
 	anims      []*runAnimation
 	registered bool
 	cur        map[string]animVal // what is on screen for animated props
+	changed    bool               // the last tick changed cur (Tick damages only then)
 	// sized marks width / height the animations have written a length
 	// to (and must put back when they let go).
 	sized     map[string]bool
@@ -1037,7 +1140,12 @@ func (e *El) cancelAnimations() {
 }
 
 // elAnimator ticks one element's animations on its window.
-type elAnimator struct{ e *El }
+type elAnimator struct {
+	e *El
+	// inLayer: this tick's change was inside an active animated layer's
+	// subtree and was handed to that layer (see Tick).
+	inLayer bool
+}
 
 func (a *elAnimator) Tick(now time.Time) (qui.Rect, bool) {
 	e := a.e
@@ -1048,11 +1156,14 @@ func (a *elAnimator) Tick(now time.Time) (qui.Rect, bool) {
 	if done {
 		e.anim.registered = false
 	}
+	if !e.anim.changed {
+		return qui.Rect{}, done // nothing drawn differs this tick
+	}
 	// The window wants the dirty rect in window space: inside a scrolled
 	// view the element's own bounds are content coordinates, and repainting
 	// there leaves the animated element stale on screen. The old place is
 	// damaged too: a moving transform leaves it.
-	r := qui.PaintBoundsInWindow(e)
+	r := qui.DamageBoundsInWindow(e)
 	if e.anim.layer && e.Box.GPULayerFollows() {
 		// The GPU draw follows the box (applyAnimated asked for it).
 		e.anim.lastDirty = r
@@ -1060,16 +1171,38 @@ func (a *elAnimator) Tick(now time.Time) (qui.Rect, bool) {
 	}
 	dirty := r.Union(e.anim.lastDirty)
 	e.anim.lastDirty = r
+	// Inside an animated layer (an antd spinner's dots fading inside the
+	// rotating dot box): the change is the layer's own raster
+	// invalidation, as in Chromium, where it never touches the content
+	// layer under it. The layer redraws the changed child; the content
+	// cache only recomposites.
+	a.inLayer = false
+	if owner := e.layerOwner(); owner != nil {
+		a.inLayer = owner.Box.InvalidateLayerDescendant(e)
+	}
 	return dirty, done
+}
+
+// layerOwner is the nearest ancestor drawn as an active animated layer.
+func (e *El) layerOwner() *El {
+	for p := e.Parent(); p != nil; p = p.Parent() {
+		if pe, ok := p.(*El); ok && pe.anim != nil && pe.anim.layer && pe.Box.CompositeLayerActive() {
+			return pe
+		}
+	}
+	return nil
 }
 
 // CompositeOnlyDamage: drawn as an animated layer over a content cache,
 // the element's movement is a recomposition (qui.CompositeAnimator).
 func (a *elAnimator) CompositeOnlyDamage() bool {
-	return a.e.anim != nil && a.e.anim.layer && a.e.Box.CompositeLayerActive()
+	return a.inLayer || a.e.anim != nil && a.e.anim.layer && a.e.Box.CompositeLayerActive()
 }
 
 func (a *elAnimator) Stop() {}
+
+// AnimatedWidget is the element (qui.WidgetAnimator).
+func (a *elAnimator) AnimatedWidget() qui.Widget { return a.e }
 
 func (e *El) ensureAnimator() {
 	if e.anim == nil || e.anim.registered {
@@ -1170,7 +1303,7 @@ func (e *El) sampleAnimation(a *runAnimation, now time.Time, fs float32) (map[st
 	}
 	if el < 0 {
 		if sp.fill == "backwards" || sp.fill == "both" {
-			return e.frameValues(a.frames, 0, sp, fs), false, false
+			return a.compileFrames(fs).sample(a.frames, 0, sp, e.lastCS), false, false
 		}
 		return nil, false, false
 	}
@@ -1191,7 +1324,7 @@ func (e *El) sampleAnimation(a *runAnimation, now time.Time, fs float32) (map[st
 		}
 		if sp.fill == "forwards" || sp.fill == "both" {
 			iter := math.Max(sp.iterations, 1)
-			return e.frameValues(a.frames, progressAt(1, iter-1, sp.direction), sp, fs), false, true
+			return a.compileFrames(fs).sample(a.frames, progressAt(1, iter-1, sp.direction), sp, e.lastCS), false, true
 		}
 		return nil, false, true
 	}
@@ -1202,7 +1335,7 @@ func (e *El) sampleAnimation(a *runAnimation, now time.Time, fs float32) (map[st
 		e.animEvent("animationiteration", sp.name, iter*dur.Seconds())
 	}
 	p := progressAt(iterF-iter, iter, sp.direction)
-	return e.frameValues(a.frames, p, sp, fs), true, false
+	return a.compileFrames(fs).sample(a.frames, p, sp, e.lastCS), true, false
 }
 
 // progressAt maps an iteration's local progress through the direction.
@@ -1221,18 +1354,6 @@ func progressAt(p, iter float64, dir string) float64 {
 		}
 	}
 	return p
-}
-
-// frameValues interpolates the keyframes at progress p.
-func (e *El) frameValues(frames []keyframe, p float64, sp animSpec, fs float32) map[string]animVal {
-	out := map[string]animVal{}
-	cs := e.lastCS
-	for _, prop := range animatedProps {
-		if v, ok := keyframeValue(prop, frames, p, sp, fs, valueOf(prop, cs)); ok {
-			out[prop] = v
-		}
-	}
-	return out
 }
 
 // keyframeValue interpolates prop's keyframes at progress p; base (the
@@ -1383,17 +1504,22 @@ func (e *El) applyAnimated(over map[string]animVal) {
 	if st == nil || cs == nil {
 		return
 	}
+	changed := false
 	insetsTouched := false
 	for _, prop := range animatedProps {
 		v, animated := over[prop]
-		_, was := st.cur[prop]
+		old, was := st.cur[prop]
 		if !animated && !was {
 			continue
 		}
 		if !animated {
 			v = valueOf(prop, cs)
 			delete(st.cur, prop)
+			changed = true
 		} else {
+			if !was || !reflect.DeepEqual(old, v) {
+				changed = true
+			}
 			st.cur[prop] = v
 		}
 		switch prop {
@@ -1525,6 +1651,15 @@ func (e *El) applyAnimated(over map[string]animVal) {
 		}
 		applyPositioning(&e.Box, &pos, e.isStyleRoot())
 		e.InvalidateLayout()
+	}
+	// Only a change of what is drawn damages the element (Blink invalidates
+	// paint when the animated ComputedStyle differs visually): a steps()
+	// animation holds each value for many frames, and one of a property
+	// qui does not animate (a sprite's background-position) changes
+	// nothing at all.
+	st.changed = changed
+	if !st.changed {
+		return
 	}
 	// Composited on the GPU, the element moves by replaying its overlay
 	// draw at the new offset: no repaint at all (widgets/anim_layer_gpu.go).

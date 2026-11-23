@@ -190,6 +190,14 @@ func Aliases() map[string]string {
 	return out
 }
 
+// Alias is the property alias name stands for, without copying the table
+// (getComputedStyle reads it per property: Aliases' copy was 28 MB/s on
+// modelscope.cn).
+func Alias(name string) (string, bool) {
+	v, ok := defaultRegistry().alias[name]
+	return v, ok
+}
+
 // Grammar returns the parsed value grammar of a property.
 func Grammar(name string) (*Node, error) {
 	r := defaultRegistry()

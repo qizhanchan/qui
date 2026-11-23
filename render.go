@@ -130,3 +130,10 @@ func ScheduleRaster(pic *Picture, rect image.Rectangle, prio int, onDone func(*R
 func RegisterMemSource(name string, f func() (bytes int64, entries int)) {
 	render.RegisterMemSource(name, f)
 }
+
+// DeferredImage is an image decoded on demand (see gfx.DeferredImage).
+type DeferredImage = gfx.DeferredImage
+
+// ScaledImage is img as sampled at scale, from the image decode cache
+// (render.ScaledImage).
+func ScaledImage(img image.Image, scale float32) image.Image { return render.ScaledImage(img, scale) }

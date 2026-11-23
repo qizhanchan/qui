@@ -166,11 +166,19 @@ func scaledForDraw(img image.Image, m gfx.Matrix) (image.Image, gfx.Matrix) {
 	}
 	c.Unlock()
 
+	// A deferred image is decoded for this copy only: the cache keeps the
+	// copy at drawing scale, not the full decode (gfx.DeferredImage).
+	src := img
+	if d, ok := img.(gfx.DeferredImage); ok {
+		if full := d.DecodeFull(); full != nil {
+			src = full
+		}
+	}
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
-	if w == b.Dx() && h == b.Dy() {
-		xdraw.Draw(out, out.Rect, img, b.Min, xdraw.Src)
+	if w == src.Bounds().Dx() && h == src.Bounds().Dy() {
+		xdraw.Draw(out, out.Rect, src, src.Bounds().Min, xdraw.Src)
 	} else {
-		xdraw.BiLinear.Scale(out, out.Rect, img, b, xdraw.Src, nil)
+		xdraw.BiLinear.Scale(out, out.Rect, src, src.Bounds(), xdraw.Src, nil)
 	}
 
 	c.Lock()
@@ -187,4 +195,16 @@ func scaledForDraw(img image.Image, m gfx.Matrix) (image.Image, gfx.Matrix) {
 	}
 	c.Unlock()
 	return out, m.Concat(gfx.ScaleMatrix(float32(b.Dx())/float32(w), float32(b.Dy())/float32(h)))
+}
+
+// ScaledImage is img as sampled at scale (image pixels to device pixels):
+// a cached copy near that scale (see scaledForDraw), or img itself when
+// it is drawn near full size. Shaders that sample an image per device
+// pixel (CSS background layers) use it instead of the original.
+func ScaledImage(img image.Image, scale float32) image.Image {
+	if img == nil || scale <= 0 {
+		return img
+	}
+	out, _ := scaledForDraw(img, gfx.ScaleMatrix(scale, scale))
+	return out
 }

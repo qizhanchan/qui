@@ -221,6 +221,9 @@ func (s *Slider) Draw(canvas Canvas) {
 	canvas.FillRoundedRect(handleRect, handleRadius, handleColor)
 }
 
+// TicksSelf registers Slider with its window's SelfTicker registry.
+func (*Slider) TicksSelf() {}
+
 func (s *Slider) Tick(now time.Time) Rect {
 	if s.hoverTrans.Active(now) {
 		return PaintBoundsInWindow(s)

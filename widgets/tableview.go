@@ -1086,6 +1086,9 @@ func (tv *TableView) HitTest(p Point) Widget {
 	return tv
 }
 
+// TicksSelf registers TableView with its window's SelfTicker registry.
+func (*TableView) TicksSelf() {}
+
 func (tv *TableView) Tick(now time.Time) Rect {
 	if !tv.useWidgetRows {
 		return Rect{}

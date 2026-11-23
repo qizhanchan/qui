@@ -61,6 +61,51 @@ func tickWidget(w Widget, now time.Time) Rect {
 	return Rect{}
 }
 
+// SelfTicker marks a Tickable whose own Tick does work (a caret blink, a
+// hover fade, a smooth scroll) rather than only forwarding to children
+// the way Container's does. A window keeps the SelfTickers mounted in it
+// in a registry (like Blink's AnimationTimeline, which services only the
+// animations that need an update and never walks the DOM): a Step that
+// only painted — an animation frame of a web page with tens of thousands
+// of boxes — ticks the registry instead of walking the whole tree. The
+// full walk still runs for input, jobs that set tickWanted, layout,
+// RequestTickAt deadlines and the one-second safety net, so a Tickable
+// that does not declare itself keeps working, only less often.
+type SelfTicker interface {
+	Tickable
+	TicksSelf()
+}
+
+// noteSelfTicker moves a mounted widget's registry entry from old to w.
+func noteSelfTicker(widget Widget, old, w *Window) {
+	st, ok := widget.(SelfTicker)
+	if !ok || old == w {
+		return
+	}
+	if old != nil {
+		delete(old.selfTickers, st)
+	}
+	if w != nil {
+		if w.selfTickers == nil {
+			w.selfTickers = map[SelfTicker]struct{}{}
+		}
+		w.selfTickers[st] = struct{}{}
+	}
+}
+
+// tickSelfTickers ticks the registered SelfTickers (skipping collapsed
+// ones) and reports the union of their dirty rects.
+func (w *Window) tickSelfTickers(now time.Time) Rect {
+	var dirty Rect
+	for st := range w.selfTickers {
+		if wd, ok := st.(Widget); ok && isCollapsed(wd) {
+			continue
+		}
+		dirty = dirty.Union(st.Tick(now))
+	}
+	return dirty
+}
+
 // treeTickSafetyNet bounds how long the tree walk may be skipped, for
 // Tickables that poll state without asking for a tick (see Tickable).
 const treeTickSafetyNet = time.Second
@@ -72,13 +117,13 @@ const treeTickSafetyNet = time.Second
 // would pay a full tree walk sixty times a second. Like a browser that
 // runs its animation/lifecycle steps only when a frame was requested,
 // the walk runs when something could have started or continued an
-// animation: the last walk reported a change, the last Step rasterized
-// widgets (GPU-only redraws of retained draws do not count),
-// a RequestTickAt deadline arrived,
-// input was dispatched, or this Step has dirty paint or layout (a job
-// changed something). Otherwise only the safety net keeps it going.
+// animation: the last walk reported a change, a RequestTickAt deadline
+// arrived, input was dispatched (tickWanted), or layout is dirty.
+// Otherwise only the safety net keeps it going. Steps that merely paint
+// (the last one rasterized, or this one has dirty paint) tick the
+// SelfTicker registry instead.
 func (w *Window) treeTickDue(now time.Time, frameWanted bool) bool {
-	due := frameWanted || w.tickWanted || !w.dirtyRegion.IsEmpty() ||
+	due := frameWanted || w.tickWanted ||
 		w.root.IsLayoutDirty() || now.Sub(w.lastTreeTick) >= treeTickSafetyNet
 	if due {
 		w.tickWanted = false

@@ -640,6 +640,21 @@ func quiCocoaOnResize(id C.uintptr_t, width, height C.int) {
 	w.handler.OnResize(int(width), int(height))
 }
 
+//export quiCocoaOnGeometry
+func quiCocoaOnGeometry(id C.uintptr_t, width, height, fbW, fbH C.int) {
+	w := lookupCocoaWindow(uintptr(id))
+	if w == nil || w.handler == nil {
+		return
+	}
+	if gh, ok := w.handler.(contract.GeometryHandler); ok {
+		gh.OnGeometry(int(width), int(height), int(fbW), int(fbH))
+		return
+	}
+	w.handler.OnResize(int(width), int(height))
+	w.handler.OnFramebufferResize(int(fbW), int(fbH))
+	w.handler.OnRefresh()
+}
+
 //export quiCocoaOnFramebufferResize
 func quiCocoaOnFramebufferResize(id C.uintptr_t, width, height C.int) {
 	w := lookupCocoaWindow(uintptr(id))

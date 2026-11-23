@@ -198,7 +198,7 @@ func (eng *StyleEngine) prepareShadowTrees() (changed bool) {
 	eng.shadowSheetDirty = false
 	// Parse the whole source once to retain all selector dependency flags. Bind
 	// each selector to its originating tree afterwards, without rewriting CSS.
-	src := eng.cssSrc
+	src := eng.cssText()
 	counts := []int{len(parseCSSIn(src, eng.viewport()).Rules)}
 	for _, r := range eng.shadowRoots {
 		src += "\n" + r.shadowCSS

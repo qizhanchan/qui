@@ -62,12 +62,13 @@ func (w *Window) resetDirty() {
 	// (widgets/scroll_cache.go prepares tiles beyond the window): keep it
 	// for the next painted frame.
 	if !w.contentPainted && !w.contentDirtyAll {
-		for _, r := range w.contentDirty {
+		for i, r := range w.contentDirty {
 			if len(w.contentCarry) >= maxContentDirty {
 				w.contentCarryAll = true
 				break
 			}
 			w.contentCarry = append(w.contentCarry, r)
+			w.contentCarryOwners = append(w.contentCarryOwners, w.contentOwners[i])
 		}
 	} else if !w.contentPainted && w.contentDirtyAll {
 		w.contentCarryAll = true
@@ -78,23 +79,90 @@ func (w *Window) resetDirty() {
 	w.dirtyRects = w.dirtyRects[:0]
 	w.dirtyRectsOverflow = false
 	w.contentDirty = w.contentDirty[:0]
+	w.contentOwners = w.contentOwners[:0]
 	w.contentDirtyAll = false
 }
 
-// maxContentDirty bounds the content-damage list; past it all of the
-// frame's damage counts as content.
+// maxContentDirty bounds the content-damage list. Past it rectangles are
+// merged (Chromium unions damage into a region) rather than the whole
+// content counting as damaged: a few antd spinners animate 26 small
+// boxes per frame, and "all" re-rasterized every content tile each frame
+// (modelscope.cn: ~4 GB/s of tile allocations, GC starving the page).
 const maxContentDirty = 16
 
-func (w *Window) noteContentDirty(r Rect) {
-	if w.contentDirtyAll {
+func (w *Window) noteContentDirty(r Rect) { w.noteContentDirtyOwned(r, w.currentDamageOwner()) }
+
+// damageOwner is the retained layer a content change belongs to: the
+// nearest tile-caching ancestor (OffscreenContentKeeper) of the widget
+// that changed. Chromium records a raster invalidation on the layer that
+// paints the changed display item; a sibling layer — or a scroller whose
+// content the change is not part of — never sees it. Without owners every
+// cached scroll view took every content rectangle of the window as its
+// own: modelscope.cn's header animation (outside the main scroller but
+// overlapping its viewport) re-rendered and copied the main scroller's
+// tiles every frame. known is false when the source is not known, which
+// every keeper takes as its own.
+type damageOwner struct {
+	keeper Widget
+	known  bool
+}
+
+// currentDamageOwner is the owner of the damage being recorded now.
+func (w *Window) currentDamageOwner() damageOwner {
+	if w.damageSrc == nil {
+		return damageOwner{}
+	}
+	// From the source itself: a keeper's own invalidation (new content,
+	// a style change) is its own content damage.
+	for p := w.damageSrc; p != nil; p = p.Parent() {
+		if keepsOffscreen(p) {
+			return damageOwner{keeper: p, known: true}
+		}
+	}
+	return damageOwner{known: true}
+}
+
+// withDamageSource records the damage fn adds as src's.
+func (w *Window) withDamageSource(src Widget, fn func()) {
+	prev := w.damageSrc
+	w.damageSrc = src
+	fn()
+	w.damageSrc = prev
+}
+
+func (w *Window) noteContentDirtyOwned(r Rect, o damageOwner) {
+	if w.contentDirtyAll || r.IsEmpty() {
 		return
 	}
-	if len(w.contentDirty) >= maxContentDirty {
-		w.contentDirty = w.contentDirty[:0]
-		w.contentDirtyAll = true
+	for i, d := range w.contentDirty {
+		if rectContains(d, r) && (w.contentOwners[i] == o || !w.contentOwners[i].known) {
+			return
+		}
+	}
+	if len(w.contentDirty) < maxContentDirty {
+		w.contentDirty = append(w.contentDirty, r)
+		w.contentOwners = append(w.contentOwners, o)
 		return
 	}
-	w.contentDirty = append(w.contentDirty, r)
+	// Merge r into the rectangle of the same owner whose union with it
+	// grows least; with none, into any, which then belongs to every
+	// layer. The list still covers every damaged pixel.
+	best, bestGrow, same := 0, float32(-1), false
+	for i, d := range w.contentDirty {
+		ownerMatch := w.contentOwners[i] == o
+		if same && !ownerMatch {
+			continue
+		}
+		u := d.Union(r)
+		grow := u.W*u.H - d.W*d.H
+		if ownerMatch && !same || bestGrow < 0 || grow < bestGrow {
+			best, bestGrow, same = i, grow, ownerMatch
+		}
+	}
+	w.contentDirty[best] = w.contentDirty[best].Union(r)
+	if !same {
+		w.contentOwners[best] = damageOwner{}
+	}
 }
 
 // InvalidateCompositeRect marks r for repainting without marking its
@@ -115,6 +183,14 @@ func (w *Window) InvalidateCompositeRect(r Rect) {
 // moves pixels a retained layer already holds (a translated layer drawn
 // over a content cache) without changing any content. The window asks
 // after each Tick.
+// WidgetAnimator is an Animator that animates one widget: its Tick damage
+// is that widget's (damageOwner), so only the retained layers holding the
+// widget re-render it.
+type WidgetAnimator interface {
+	Animator
+	AnimatedWidget() Widget
+}
+
 type CompositeAnimator interface {
 	Animator
 	CompositeOnlyDamage() bool
@@ -154,10 +230,11 @@ func (w *Window) takeContentCarry() {
 	if w.contentCarryAll {
 		w.contentDirty, w.contentDirtyAll = w.contentDirty[:0], true
 	}
-	for _, r := range w.contentCarry {
-		w.noteContentDirty(r)
+	for i, r := range w.contentCarry {
+		w.noteContentDirtyOwned(r, w.contentCarryOwners[i])
 	}
 	w.contentCarry, w.contentCarryAll = w.contentCarry[:0], false
+	w.contentCarryOwners = w.contentCarryOwners[:0]
 }
 
 func (w *Window) ContentDirty() (rects []Rect, all bool) {
@@ -165,6 +242,34 @@ func (w *Window) ContentDirty() (rects []Rect, all bool) {
 		return nil, true
 	}
 	return w.contentDirty, w.contentDirtyAll
+}
+
+// ContentDirtyFor is ContentDirty restricted to what keeper's content
+// holds: damage from widgets inside it (or inside a keeper nested in it)
+// and damage of unknown origin. The slice is fresh.
+func (w *Window) ContentDirtyFor(keeper Widget) (rects []Rect, all bool) {
+	if w == nil {
+		return nil, true
+	}
+	if w.contentDirtyAll {
+		return nil, true
+	}
+	for i, r := range w.contentDirty {
+		if o := w.contentOwners[i]; !o.known || o.keeper != nil && (o.keeper == keeper || isAncestorWidget(keeper, o.keeper)) {
+			rects = append(rects, r)
+		}
+	}
+	return rects, false
+}
+
+// isAncestorWidget reports whether a is a proper ancestor of b.
+func isAncestorWidget(a, b Widget) bool {
+	for p := b.Parent(); p != nil; p = p.Parent() {
+		if p == a {
+			return true
+		}
+	}
+	return false
 }
 
 func rectContains(outer, inner Rect) bool {
@@ -275,6 +380,7 @@ func (w *Window) ScrollPixels(r Rect, dx, dy float32) bool {
 	// composite-only (the content cache moves with the pixels too), the
 	// content damage among it moves as content damage.
 	content := append([]Rect(nil), w.contentDirty...)
+	owners := append([]damageOwner(nil), w.contentOwners...)
 	w.compositeOnlyInv++
 	for _, d := range pending {
 		if m := d.Intersect(inner); !m.IsEmpty() {
@@ -282,10 +388,10 @@ func (w *Window) ScrollPixels(r Rect, dx, dy float32) bool {
 		}
 	}
 	w.compositeOnlyInv--
-	for _, d := range content {
+	for i, d := range content {
 		if m := d.Intersect(inner); !m.IsEmpty() {
 			if sh := (Rect{X: m.X + dx, Y: m.Y + dy, W: m.W, H: m.H}).Intersect(inner); !sh.IsEmpty() {
-				w.noteContentDirty(sh)
+				w.noteContentDirtyOwned(sh, owners[i])
 			}
 		}
 	}

@@ -528,7 +528,8 @@ func (b *Box) drawChildRaster(canvas Canvas, child Widget) {
 	}
 	// Drawn into the 2D frame, a GPU texture is no use: raster on the CPU.
 	cpuNeeded := b.gpuCapture == nil && cr.gpu && cr.img == nil && cr.pending == nil
-	if (cr.img == nil && !cr.gpu && cr.pending == nil) || cpuNeeded || current != key || childContentDamaged(win, child, pb) {
+	if (cr.img == nil && !cr.gpu && cr.pending == nil) || cpuNeeded || current != key || b.layerDirty[child] || childContentDamaged(win, child, pb) {
+		delete(b.layerDirty, child)
 		var cc Canvas
 		cc, rec := NewPictureCanvas(image.Rect(0, 0, w, h))
 		probe := &gpuProbe{}
@@ -654,6 +655,29 @@ func (b *Box) adoptChildRaster(cr *childRaster, t *RasterTask) {
 	if b.layerSeq != 0 {
 		win.InvalidateCompositeRect(RectInWindow(b, PaintBoundsOf(b)))
 	}
+}
+
+// InvalidateLayerDescendant hands b a change of w, a widget in its subtree,
+// when b is drawn as an active animated layer: the bitmap of b's child
+// holding w is re-recorded on the next draw, and the caller's damage only
+// needs recomposition. This is a raster invalidation of the layer itself,
+// as Chromium's RasterInvalidator issues per composited layer — the
+// content cache under it is not invalidated. False: b took nothing.
+func (b *Box) InvalidateLayerDescendant(w Widget) bool {
+	if !b.CompositeLayerActive() {
+		return false
+	}
+	self := b.Self()
+	for c := w; c != nil; c = c.Parent() {
+		if c.Parent() == self {
+			if b.layerDirty == nil {
+				b.layerDirty = map[Widget]bool{}
+			}
+			b.layerDirty[c] = true
+			return true
+		}
+	}
+	return false
 }
 
 // childContentDamaged reports whether this frame's content damage touches

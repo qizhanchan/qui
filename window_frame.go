@@ -59,6 +59,13 @@ func (w *Window) InvalidateRect(r Rect) {
 		return
 	}
 	w.assertUIThread("Window.InvalidateRect")
+	if debugDamage {
+		if w.damageNoted > 0 {
+			w.damageNoted-- // attributed to its widget already
+		} else {
+			w.noteDamage(damageCaller(), r)
+		}
+	}
 	w.unionDirty(r)
 }
 
@@ -134,7 +141,7 @@ func (w *Window) flushMovedRects() {
 			old := w.movedRects[i]
 			now := Rect{}
 			if o, ok := wd.(interface{ Window() *Window }); ok && o.Window() == w {
-				now = PaintBoundsInWindow(wd)
+				now = DamageBoundsInWindow(wd)
 			}
 			if rectsNearlyEqual(old, now, boundsEpsilon) {
 				continue
@@ -255,6 +262,9 @@ func (w *Window) tickAnimators(now time.Time) {
 			continue
 		}
 		dirty, done := a.Tick(now)
+		if aw, ok := a.(WidgetAnimator); ok {
+			w.damageSrc = aw.AnimatedWidget()
+		}
 		if ca, ok := a.(CompositeAnimator); ok && ca.CompositeOnlyDamage() {
 			w.compositeOnlyInv++
 			w.unionDirty(dirty)
@@ -262,6 +272,7 @@ func (w *Window) tickAnimators(now time.Time) {
 		} else {
 			w.unionDirty(dirty)
 		}
+		w.damageSrc = nil
 		if done {
 			w.animators[i] = nil
 		}
@@ -438,9 +449,17 @@ func (w *Window) Step() {
 	frameNow := w.anim.now(w.frameTime(now))
 	w.runAnimationFrames(frameNow)
 	w.tickAnimators(frameNow)
-	if w.root != nil && w.treeTickDue(now, w.treeTicking || rasterized || tickDue) {
+	if w.root != nil && w.treeTickDue(now, w.treeTicking || tickDue) {
 		td := tickWidget(w.root, now)
 		w.treeTicking = !td.IsEmpty()
+		if debugIdle && !td.IsEmpty() {
+			idleDbg.tickDirty++
+		}
+		w.unionDirty(td)
+	} else if rasterized || !w.dirtyRegion.IsEmpty() {
+		// A frame that only painted: tick the widgets that animate
+		// themselves, not the whole tree.
+		td := w.tickSelfTickers(now)
 		if debugIdle && !td.IsEmpty() {
 			idleDbg.tickDirty++
 		}
