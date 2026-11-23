@@ -25,6 +25,26 @@ type uploadCounter struct {
 	versions map[any]uint64
 	uploads  map[any]int
 	dst      map[any]Rect
+	// partial records the dirty rectangle of each partial upload; nil
+	// makes the counter a plain Compositor.
+	partial map[any][]image.Rectangle
+}
+
+// partialCounter is an uploadCounter that also updates parts of textures.
+type partialCounter struct{ *uploadCounter }
+
+func (u partialCounter) DrawPixelsPartial(key any, version, base uint64, dirty image.Rectangle, pix unsafe.Pointer, stride, w, h int, bgra bool, src, dst Rect) bool {
+	if u.versions[key] == version {
+		u.dst[key] = dst
+		return true
+	}
+	if u.versions[key] != base {
+		return u.DrawPixels(key, version, pix, stride, w, h, bgra, src, dst)
+	}
+	u.partial[key] = append(u.partial[key], dirty)
+	u.versions[key] = version
+	u.dst[key] = dst
+	return true
 }
 
 func (u *uploadCounter) DrawPixelBuffer(unsafe.Pointer, Rect, Rect) bool { return false }
@@ -96,5 +116,70 @@ func TestPageViewGPUTiles(t *testing.T) {
 		if n != want {
 			t.Errorf("tile %v uploaded %d times, want %d", k, n, want)
 		}
+	}
+}
+
+// A tile whose small part changed uploads only that part onto the texture
+// it already has (cc's partial raster); a draw that never ran leaves the
+// texture behind, and the next one uploads the whole tile.
+func TestPageViewGPUTilesPartial(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	th := NewSyncPageThread("test")
+	defer th.Close()
+	h := th.NewPageHost(PageHostConfig{Width: 600, Height: 300, Scale: 1, Setup: func(w *Window) { w.SetRoot(newPageTestBox()) }})
+	v := NewPageView(h)
+	v.BaseWidget.Layout(Rect{X: 10, Y: 20, W: 600, H: 300})
+	v.scale = 1
+	v.front = image.NewRGBA(image.Rect(0, 0, 600, 300))
+	v.noteFrontChanged(v.front.Bounds())
+	img := image.NewRGBA(image.Rect(0, 0, 700, 400))
+	uc := &uploadCounter{versions: map[any]uint64{}, uploads: map[any]int{}, dst: map[any]Rect{}, partial: map[any][]image.Rectangle{}}
+	comp := partialCounter{uc}
+	queue := func() []func(Compositor) {
+		c := &tileTestCanvas{Canvas: NewImageCanvas(img)}
+		v.Draw(c)
+		return c.draws
+	}
+	run := func(draws []func(Compositor)) {
+		for _, fn := range draws {
+			fn(comp)
+		}
+	}
+	run(queue())
+	if len(uc.uploads) != 6 || len(uc.partial) != 0 {
+		t.Fatalf("first frame: %d full uploads, %d partial; want 6, 0", len(uc.uploads), len(uc.partial))
+	}
+	tile := pageTileKey{view: v, x: 1, y: 0}
+	// Two changes in tile (1,0) before one draw: one partial upload of
+	// their union, in tile pixels.
+	v.noteFrontChanged(image.Rect(300, 10, 320, 30))
+	v.noteFrontChanged(image.Rect(330, 40, 340, 50))
+	run(queue())
+	if got := uc.partial[tile]; len(got) != 1 || got[0] != image.Rect(44, 10, 84, 50) {
+		t.Fatalf("partial uploads of tile (1,0) = %v, want [(44,10)-(84,50)]", got)
+	}
+	if uc.uploads[tile] != 1 {
+		t.Fatalf("tile (1,0) uploaded whole %d times, want 1 (the first frame)", uc.uploads[tile])
+	}
+	for k, n := range uc.uploads {
+		if n != 1 {
+			t.Errorf("tile %v uploaded whole %d times, want 1", k, n)
+		}
+	}
+	// Replaying the same draw uploads nothing.
+	draws := queue()
+	run(draws)
+	if len(uc.partial[tile]) != 1 || uc.uploads[tile] != 1 {
+		t.Fatal("a replay uploaded again")
+	}
+	// A draw that never runs: the next one finds the texture behind and
+	// uploads the tile whole.
+	v.noteFrontChanged(image.Rect(300, 10, 310, 20))
+	queue()
+	v.noteFrontChanged(image.Rect(300, 100, 310, 110))
+	run(queue())
+	if uc.uploads[tile] != 2 || len(uc.partial[tile]) != 1 {
+		t.Fatalf("after a skipped draw: %d whole, %d partial uploads of tile (1,0); want 2, 1", uc.uploads[tile], len(uc.partial[tile]))
 	}
 }

@@ -232,9 +232,34 @@ func (c webgpuCompositor) DrawPixels(key any, version uint64, pix unsafe.Pointer
 		r.pixels[key] = t
 	}
 	if version == 0 || t.version != version {
+		noteKeyUpload(key, w*h*4)
 		r.dev.WriteTexture(t.tex, 0, 0, w, h, pix, stride)
 		t.version = version
 	}
+	r.addQuad(r.pipes.tex, t.bg, dst, src, gfx.Rect{}, w, h, 1, false)
+	return true
+}
+
+// DrawPixelsPartial implements PartialPixelsCompositor.
+func (c webgpuCompositor) DrawPixelsPartial(key any, version, base uint64, dirty image.Rectangle, pix unsafe.Pointer, stride, w, h int, bgra bool, src, dst gfx.Rect) bool {
+	r := c.r
+	if key == nil || pix == nil || w <= 0 || h <= 0 || version == 0 || base == 0 {
+		return c.DrawPixels(key, version, pix, stride, w, h, bgra, src, dst)
+	}
+	format := wgpu.FormatRGBA8Unorm
+	if bgra {
+		format = wgpu.FormatBGRA8Unorm
+	}
+	t := r.pixels[key]
+	dirty = dirty.Intersect(image.Rect(0, 0, w, h))
+	if t == nil || t.gpuRaster || t.tex.Width() != w || t.tex.Height() != h || t.tex.Format() != format ||
+		t.version != base || dirty.Empty() {
+		return c.DrawPixels(key, version, pix, stride, w, h, bgra, src, dst)
+	}
+	noteKeyUpload(key, dirty.Dx()*dirty.Dy()*4)
+	p := unsafe.Add(pix, dirty.Min.Y*stride+dirty.Min.X*4)
+	r.dev.WriteTexture(t.tex, dirty.Min.X, dirty.Min.Y, dirty.Dx(), dirty.Dy(), p, stride)
+	t.version = version
 	r.addQuad(r.pipes.tex, t.bg, dst, src, gfx.Rect{}, w, h, 1, false)
 	return true
 }

@@ -45,6 +45,8 @@ type (
 	// frames) into the frame being presented — see
 	// RetainedCompositorCanvas.
 	Compositor = render.Compositor
+	// PartialPixelsCompositor updates part of a DrawPixels texture.
+	PartialPixelsCompositor = render.PartialPixelsCompositor
 
 	// RetainedCompositorCanvas is implemented by the canvases of the GPU-
 	// presenting renderer (WebGPU): retained draws that composite

@@ -709,7 +709,18 @@ func (w *Window) present() {
 		if d, ok := w.renderer.(render.FrameDamageSource); ok {
 			damage = d.FrameDamage()
 		}
-		if img := src.FrameImage(); img != nil && surface.presentCPU(img, damage) {
+		img := src.FrameImage()
+		// A surface that keeps damage as separate rectangles (a page
+		// host: its view re-uploads only the tiles they touch) gets them.
+		if rs, ok := surface.(cpuRectsSurface); ok && img != nil {
+			if d, ok := w.renderer.(render.FrameDamageRectsSource); ok {
+				if rects := d.FrameDamageRects(); rects != nil {
+					rs.presentCPURects(img, rects)
+					return
+				}
+			}
+		}
+		if img != nil && surface.presentCPU(img, damage) {
 			return
 		}
 	}

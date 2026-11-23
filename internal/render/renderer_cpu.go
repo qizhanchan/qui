@@ -26,7 +26,10 @@ type CPURenderer struct {
 	logicalSize gfx.Size
 	// damage is the physical-pixel area the frame being rendered changed
 	// (SetDamage); empty means unknown, i.e. the whole frame.
-	damage      image.Rectangle
+	damage image.Rectangle
+	// damageRects: the separate rectangles within damage (SetDamageRects),
+	// nil when unknown.
+	damageRects []image.Rectangle
 	transparent bool
 	// recording is the frame's display list under QUI_RECORD_FRAMES=1:
 	// the frame is recorded, then played onto the buffer at End.
@@ -54,6 +57,7 @@ func (r *CPURenderer) Begin(windowSize gfx.Size) gfx.Canvas {
 		// A reallocated buffer holds nothing from the previous frame, so
 		// whatever damage the window computed, all of it must be shown.
 		r.damage = image.Rectangle{}
+		r.damageRects = nil
 	}
 	if r.logicalSize.W == 0 || r.logicalSize.H == 0 {
 		r.logicalSize = windowSize
@@ -125,7 +129,39 @@ func (r *CPURenderer) SetLogicalSize(s gfx.Size) {
 func (r *CPURenderer) SetDamage(rect image.Rectangle) {
 	if r != nil {
 		r.damage = rect
+		r.damageRects = r.damageRects[:0]
 	}
+}
+
+// SetDamageRects records the separate rectangles of the coming frame's
+// damage (the window's paint clips). Called after SetDamage, whose
+// rectangle also covers what a ScrollPixels moved.
+func (r *CPURenderer) SetDamageRects(rects []image.Rectangle) {
+	if r == nil {
+		return
+	}
+	r.damageRects = append(r.damageRects[:0], rects...)
+}
+
+// FrameDamageRects reports the separate rectangles of FrameDamage (the
+// window's paint clips), or nil when FrameDamage covers more than them —
+// pixels a ScrollPixels moved — or there is only one.
+func (r *CPURenderer) FrameDamageRects() []image.Rectangle {
+	if r == nil || r.img == nil || len(r.damageRects) < 2 || r.damage.Empty() {
+		return nil
+	}
+	out := make([]image.Rectangle, 0, len(r.damageRects))
+	var clips image.Rectangle
+	for _, d := range r.damageRects {
+		if d = d.Intersect(r.img.Rect); !d.Empty() {
+			out = append(out, d)
+			clips = clips.Union(d)
+		}
+	}
+	if clips != r.damage.Intersect(r.img.Rect) {
+		return nil
+	}
+	return out
 }
 
 // SetTransparent records whether untouched pixels should stay transparent

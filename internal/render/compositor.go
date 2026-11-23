@@ -1,6 +1,7 @@
 package render
 
 import (
+	"image"
 	"time"
 	"unsafe"
 
@@ -43,6 +44,16 @@ type Compositor interface {
 	DrawYUV420(key any, version uint64, planes [3]YUVPlane, m [9]float32, off, scale [3]float32, src, dst gfx.Rect) bool
 	// FramebufferSize is the frame's physical size.
 	FramebufferSize() gfx.Size
+}
+
+// PartialPixelsCompositor is a Compositor that can update part of a
+// DrawPixels texture, the analogue of cc's partial raster (a tile whose
+// small part changed is not rastered — here, uploaded — whole). When the
+// texture cached under key already holds version, nothing is uploaded; when
+// it holds base, only dirty (texels of the w×h frame) is uploaded and it
+// becomes version; otherwise all of it is, as DrawPixels.
+type PartialPixelsCompositor interface {
+	DrawPixelsPartial(key any, version, base uint64, dirty image.Rectangle, pix unsafe.Pointer, stride, w, h int, bgra bool, src, dst gfx.Rect) bool
 }
 
 // YUVPlane is one 8-bit plane of a planar YCbCr picture.

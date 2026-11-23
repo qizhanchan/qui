@@ -310,7 +310,7 @@ type PageHost struct {
 	// same lock (PageView keeps its own front buffer).
 	frameMu sync.Mutex
 	store   *image.RGBA
-	pending image.Rectangle
+	pending damageRects // changed since the last TakeFrame
 	seq     uint64
 	// layers are the scroll layers of the last commit (page_scroll_layer.go);
 	// layersSig detects a change worth a commit of its own.
@@ -540,7 +540,12 @@ func (h *PageHost) noteTitle(title string) {
 
 // commitPixels is presentCPU: copy the damaged area of the finished frame
 // into the store and tell the host. Page thread.
-func (h *PageHost) commitPixels(img *image.RGBA, damage image.Rectangle) {
+//
+// rects, when set, are the separate rectangles of damage: only they are
+// copied and reported, so the view re-uploads the tiles they touch rather
+// than every tile under their bounding box (a spinner in one corner and a
+// caret in another used to re-upload most of the page each frame).
+func (h *PageHost) commitPixels(img *image.RGBA, damage image.Rectangle, rects []image.Rectangle) {
 	if img == nil {
 		return
 	}
@@ -559,14 +564,20 @@ func (h *PageHost) commitPixels(img *image.RGBA, damage image.Rectangle) {
 	}
 	if h.store == nil || h.store.Bounds() != b {
 		h.store = image.NewRGBA(b)
-		damage = b
+		damage, rects = b, nil
 	}
 	if damage.Empty() {
-		damage = b
+		damage, rects = b, nil
 	}
 	damage = damage.Intersect(b)
-	copyRGBARect(h.store, img, damage)
-	h.pending = h.pending.Union(damage)
+	if rects == nil {
+		rects = []image.Rectangle{damage}
+	}
+	for _, r := range rects {
+		r = r.Intersect(b)
+		copyRGBARect(h.store, img, r)
+		h.pending.add(r)
+	}
 	h.publishLayersLocked()
 	h.takeRetainedLocked()
 	h.seq++
@@ -669,6 +680,9 @@ type PageFrameUpdate struct {
 	// differ from what it held before.
 	Image   *image.RGBA
 	Changed image.Rectangle
+	// ChangedRects are the separate rectangles Changed bounds (only they
+	// were copied; see damageRects).
+	ChangedRects []image.Rectangle
 	// Seq numbers commits; Layers are the scroll layers of the latest.
 	Seq    uint64
 	Layers []ScrollLayerFrame
@@ -701,13 +715,17 @@ func (h *PageHost) TakeFrame(dst *image.RGBA) (u PageFrameUpdate, ok bool) {
 	if dst == nil || dst.Bounds() != b {
 		dst = image.NewRGBA(b)
 		MarkImageVolatile(dst)
-		h.pending = b
+		h.pending.reset()
+		h.pending.add(b)
 	}
 	u.Image = dst
-	if !h.pending.Empty() {
-		u.Changed = h.pending
-		copyRGBARect(dst, h.store, u.Changed)
-		h.pending = image.Rectangle{}
+	if len(h.pending.r) > 0 {
+		u.ChangedRects = append([]image.Rectangle(nil), h.pending.r...)
+		for _, r := range u.ChangedRects {
+			u.Changed = u.Changed.Union(r)
+			copyRGBARect(dst, h.store, r)
+		}
+		h.pending.reset()
 	}
 	return u, true
 }
@@ -730,6 +748,37 @@ func (h *PageHost) Snapshot() *image.RGBA {
 	out := image.NewRGBA(h.store.Bounds())
 	copy(out.Pix, h.store.Pix)
 	return out
+}
+
+// damageRects is what a page changed between two TakeFrames, as separate
+// rectangles: cc's InvalidationRegion, which keeps up to 256
+// (kMaxInvalidationRectCount) and past that becomes its bounds, and whose
+// rectangles PictureLayerTiling::Invalidate applies one by one, so only the
+// tiles they touch are raster-invalidated.
+type damageRects struct{ r []image.Rectangle }
+
+const maxDamageRects = 256
+
+func (d *damageRects) reset() { d.r = d.r[:0] }
+
+func (d *damageRects) add(n image.Rectangle) {
+	if n.Empty() {
+		return
+	}
+	for _, r := range d.r {
+		if n.In(r) {
+			return
+		}
+	}
+	if len(d.r) < maxDamageRects {
+		d.r = append(d.r, n)
+		return
+	}
+	b := n
+	for _, r := range d.r {
+		b = b.Union(r)
+	}
+	d.r = append(d.r[:0], b)
 }
 
 func copyRGBARect(dst, src *image.RGBA, r image.Rectangle) {

@@ -31,6 +31,13 @@ type FrameDamageSource interface {
 	FrameDamage() image.Rectangle
 }
 
+// FrameDamageRectsSource is a FrameDamageSource that also knows the
+// separate rectangles the last frame changed (the window's paint clips and
+// the area a ScrollPixels moved): nil when it only knows FrameDamage.
+type FrameDamageRectsSource interface {
+	FrameDamageRects() []image.Rectangle
+}
+
 // MetalLayerRenderer draws into a CAMetalLayer the window hands it before
 // each frame (SetMetalLayer, nil to detach). SetMetalLayer reports whether
 // the renderer can use the layer; false means no usable GPU device, and

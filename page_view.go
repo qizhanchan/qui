@@ -100,9 +100,20 @@ func (v *PageView) pullFrame() {
 		v.Invalidate()
 		return
 	}
-	if !u.Changed.Empty() {
-		v.noteFrontChanged(u.Changed)
-		v.invalidateDevice(u.Changed)
+	rects := u.ChangedRects
+	if len(rects) == 0 && !u.Changed.Empty() {
+		rects = []image.Rectangle{u.Changed}
+	}
+	if pageDebugUploads && len(rects) > 0 {
+		px := 0
+		for _, r := range rects {
+			px += r.Dx() * r.Dy()
+		}
+		log.Printf("qui/uploads page commit %d: %d rects, %d px (bounds %v)", u.Seq, len(rects), px, u.Changed)
+	}
+	for _, r := range rects {
+		v.noteFrontChanged(r)
+		v.invalidateDevice(r)
 	}
 	for _, r := range moved {
 		v.invalidateDevice(r)

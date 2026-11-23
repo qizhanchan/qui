@@ -727,7 +727,9 @@ func (d *Device) writeTexture(t *Texture, level, x, y, w, h int, pix unsafe.Poin
 	layout := C.WGPUTexelCopyBufferLayout{bytesPerRow: C.uint32_t(stride), rowsPerImage: C.uint32_t(h)}
 	size := C.WGPUExtent3D{C.uint32_t(w), C.uint32_t(h), 1}
 	n := stride*(h-1) + w*bytesPerTexel(t.format)
-	noteUpload(int64(n))
+	// Count the texels, not the source span: a tile of a larger image has
+	// the image's stride, and Dawn copies only w texels of each row.
+	noteUpload(int64(w * h * bytesPerTexel(t.format)))
 	C.wgpuQueueWriteTexture(d.queue, &dst, pix, C.size_t(n), &layout, &size)
 }
 

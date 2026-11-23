@@ -20,6 +20,10 @@ const pageTileSize = 256
 
 var pageGPUTilesOff = os.Getenv("QUI_PAGE_GPU_TILES") == "0"
 
+// QUI_DEBUG_UPLOADS=1 (also read by internal/render) logs each commit's
+// changed rectangle, the tiles it re-uploads.
+var pageDebugUploads = os.Getenv("QUI_DEBUG_UPLOADS") == "1"
+
 // pageTileKey names one tile texture of a view's frame.
 type pageTileKey struct {
 	view *PageView
@@ -32,8 +36,14 @@ type pageTilesDrawKey struct{ view *PageView }
 // pageTiles is the view's tile bookkeeping: content versions per tile of
 // front, bumped by noteFrontChanged.
 type pageTiles struct {
-	size   image.Point // front's size the versions are for
-	ver    []uint64    // [y*cols+x]
+	size image.Point // front's size the versions are for
+	ver  []uint64    // [y*cols+x]
+	// dirty is the part of each tile (tile-local pixels) changed since the
+	// last queued draw, and shown the version that draw showed: the next
+	// draw uploads only dirty onto a texture still at shown (cc's partial
+	// raster).
+	dirty  []image.Rectangle
+	shown  []uint64
 	cols   int
 	next   uint64
 	forget []pageTileKey // textures of a previous size, released on the UI thread
@@ -58,6 +68,8 @@ func (v *PageView) noteFrontChanged(r image.Rectangle) {
 		t.cols = (sz.X + pageTileSize - 1) / pageTileSize
 		rows := (sz.Y + pageTileSize - 1) / pageTileSize
 		t.ver = make([]uint64, t.cols*rows)
+		t.dirty = make([]image.Rectangle, t.cols*rows)
+		t.shown = make([]uint64, t.cols*rows)
 		r = v.front.Bounds()
 	}
 	r = r.Intersect(image.Rectangle{Max: sz})
@@ -67,7 +79,11 @@ func (v *PageView) noteFrontChanged(r image.Rectangle) {
 	t.next++
 	for y := r.Min.Y / pageTileSize; y <= (r.Max.Y-1)/pageTileSize; y++ {
 		for x := r.Min.X / pageTileSize; x <= (r.Max.X-1)/pageTileSize; x++ {
-			t.ver[y*t.cols+x] = t.next
+			i := y*t.cols + x
+			t.ver[i] = t.next
+			o := image.Pt(x*pageTileSize, y*pageTileSize)
+			tile := image.Rectangle{Min: o, Max: o.Add(image.Pt(pageTileSize, pageTileSize))}
+			t.dirty[i] = t.dirty[i].Union(r.Intersect(tile).Sub(o))
 		}
 	}
 }
@@ -106,6 +122,10 @@ func (v *PageView) drawFrontGPU(c Canvas) {
 	phys := Rect{X: ox, Y: oy, W: float32(fb.Dx()), H: float32(fb.Dy())}
 	c.ClearRect(b)
 	ver := append([]uint64(nil), t.ver...) // the versions this draw shows
+	base := append([]uint64(nil), t.shown...)
+	dirty := append([]image.Rectangle(nil), t.dirty...)
+	copy(t.shown, ver)
+	clear(t.dirty)
 	cols := t.cols
 	rc.QueueRetainedDraw(pageTilesDrawKey{view: v}, phys, func(comp Compositor) {
 		for i, vr := range ver {
@@ -116,9 +136,14 @@ func (v *PageView) drawFrontGPU(c Canvas) {
 			}
 			pix := unsafe.Pointer(&front.Pix[front.PixOffset(r.Min.X, r.Min.Y)])
 			tw, th := r.Dx(), r.Dy()
-			comp.DrawPixels(pageTileKey{view: v, x: x, y: y}, vr, pix, front.Stride, tw, th, false,
-				Rect{W: float32(tw), H: float32(th)},
-				Rect{X: ox + float32(r.Min.X), Y: oy + float32(r.Min.Y), W: float32(tw), H: float32(th)})
+			key := pageTileKey{view: v, x: x, y: y}
+			src := Rect{W: float32(tw), H: float32(th)}
+			dst := Rect{X: ox + float32(r.Min.X), Y: oy + float32(r.Min.Y), W: float32(tw), H: float32(th)}
+			if pc, ok := comp.(PartialPixelsCompositor); ok && base[i] != 0 && base[i] != vr {
+				pc.DrawPixelsPartial(key, vr, base[i], dirty[i], pix, front.Stride, tw, th, false, src, dst)
+				continue
+			}
+			comp.DrawPixels(key, vr, pix, front.Stride, tw, th, false, src, dst)
 		}
 	})
 	t.used = true

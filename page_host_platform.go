@@ -175,8 +175,23 @@ type embeddedSurface struct{ host *PageHost }
 func (s embeddedSurface) ready() <-chan struct{} { return nil }
 func (s embeddedSurface) present()               {}
 func (s embeddedSurface) presentCPU(img *image.RGBA, damage image.Rectangle) bool {
-	s.host.commitPixels(img, damage)
+	s.host.commitPixels(img, damage, nil)
 	return true
+}
+
+// presentCPURects commits a frame whose damage is the separate rects.
+func (s embeddedSurface) presentCPURects(img *image.RGBA, rects []image.Rectangle) {
+	var damage image.Rectangle
+	for _, r := range rects {
+		damage = damage.Union(r)
+	}
+	s.host.commitPixels(img, damage, rects)
+}
+
+// cpuRectsSurface is a surface that takes a CPU frame's damage as separate
+// rectangles (Window.present).
+type cpuRectsSurface interface {
+	presentCPURects(img *image.RGBA, rects []image.Rectangle)
 }
 
 func isEmbeddedPlatform(pw platformWindow) bool {
