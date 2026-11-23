@@ -608,6 +608,12 @@ func (w *Window) Step() {
 				}
 				dr.SetDamageRects(phys)
 			}
+			// The pixels a ScrollPixels moved changed too, wherever they
+			// lie relative to the clips: a renderer that hands its damage
+			// on as rectangles must include them.
+			if md, ok := w.renderer.(render.MovedDamageRenderer); ok {
+				md.SetMovedDamage(moved)
+			}
 		}
 		if clips == nil {
 			clips = []Rect{clip}

@@ -2,6 +2,7 @@ package qui
 
 import (
 	"bytes"
+	"image"
 	"testing"
 )
 
@@ -175,5 +176,48 @@ func TestContentDirtyMergesPastLimit(t *testing.T) {
 	w.noteContentDirty(Rect{X: 1, Y: 1, W: 2, H: 2})
 	if rects, _ := w.ContentDirty(); len(rects) != n {
 		t.Errorf("contained rect grew the list to %d", len(rects))
+	}
+}
+
+// The damage rectangles a CPU frame reports (and a page host copies) cover
+// every pixel that changed — including what a ScrollPixels moved between
+// two separate paint clips, which lies inside their bounding box but in
+// neither clip (react.dev showed stale content there).
+func TestFrameDamageRectsCoverScrollPixels(t *testing.T) {
+	w, s, r := stripesWindow(t)
+	before := r.Snapshot()
+	if !w.ScrollPixels(Rect{X: 0, Y: 200, W: 800, H: 200}, 0, -30) {
+		t.Fatal("ScrollPixels declined")
+	}
+	w.InvalidateRect(Rect{X: 10, Y: 10, W: 20, H: 20})
+	w.InvalidateRect(Rect{X: 700, Y: 550, W: 20, H: 20})
+	s.off = 3 // repaints change the two small areas too
+	w.Step()
+	after := r.Snapshot()
+	rects := r.FrameDamageRects()
+	if rects == nil {
+		rects = []image.Rectangle{r.FrameDamage()}
+	}
+	b := after.Bounds()
+	missed := 0
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if before.RGBAAt(x, y) == after.RGBAAt(x, y) {
+				continue
+			}
+			in := false
+			for _, d := range rects {
+				if image.Pt(x, y).In(d) {
+					in = true
+					break
+				}
+			}
+			if !in {
+				missed++
+			}
+		}
+	}
+	if missed > 0 {
+		t.Fatalf("%d changed pixels outside the damage rectangles %v", missed, rects)
 	}
 }

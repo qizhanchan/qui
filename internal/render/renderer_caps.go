@@ -101,6 +101,13 @@ type DamageRectsRenderer interface {
 	SetDamageRects(rects []image.Rectangle)
 }
 
+// MovedDamageRenderer learns the area a frame's ScrollPixels moved
+// (physical pixels; empty when none), separately from the paint clips of
+// SetDamageRects.
+type MovedDamageRenderer interface {
+	SetMovedDamage(r image.Rectangle)
+}
+
 // AutoRenderer asks the window for the best presentation it has: the
 // window replaces it with a WebGPURenderer where the surface offers a GPU
 // target and Dawn loads, or keeps using it as the CPURenderer it embeds. It is what NewGLRenderer used to request.

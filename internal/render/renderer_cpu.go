@@ -30,6 +30,8 @@ type CPURenderer struct {
 	// damageRects: the separate rectangles within damage (SetDamageRects),
 	// nil when unknown.
 	damageRects []image.Rectangle
+	// moved is what the frame's ScrollPixels moved (SetMovedDamage).
+	moved       image.Rectangle
 	transparent bool
 	// recording is the frame's display list under QUI_RECORD_FRAMES=1:
 	// the frame is recorded, then played onto the buffer at End.
@@ -58,6 +60,7 @@ func (r *CPURenderer) Begin(windowSize gfx.Size) gfx.Canvas {
 		// whatever damage the window computed, all of it must be shown.
 		r.damage = image.Rectangle{}
 		r.damageRects = nil
+		r.moved = image.Rectangle{}
 	}
 	if r.logicalSize.W == 0 || r.logicalSize.H == 0 {
 		r.logicalSize = windowSize
@@ -130,6 +133,7 @@ func (r *CPURenderer) SetDamage(rect image.Rectangle) {
 	if r != nil {
 		r.damage = rect
 		r.damageRects = r.damageRects[:0]
+		r.moved = image.Rectangle{}
 	}
 }
 
@@ -143,22 +147,29 @@ func (r *CPURenderer) SetDamageRects(rects []image.Rectangle) {
 	r.damageRects = append(r.damageRects[:0], rects...)
 }
 
-// FrameDamageRects reports the separate rectangles of FrameDamage (the
-// window's paint clips), or nil when FrameDamage covers more than them —
-// pixels a ScrollPixels moved — or there is only one.
+// SetMovedDamage records what the coming frame's ScrollPixels moved.
+func (r *CPURenderer) SetMovedDamage(m image.Rectangle) {
+	if r != nil {
+		r.moved = m
+	}
+}
+
+// FrameDamageRects reports the separate rectangles of FrameDamage: the
+// window's paint clips and what a ScrollPixels moved. nil when they are
+// not known, or do not make up FrameDamage exactly.
 func (r *CPURenderer) FrameDamageRects() []image.Rectangle {
-	if r == nil || r.img == nil || len(r.damageRects) < 2 || r.damage.Empty() {
+	if r == nil || r.img == nil || len(r.damageRects) == 0 || r.damage.Empty() {
 		return nil
 	}
-	out := make([]image.Rectangle, 0, len(r.damageRects))
-	var clips image.Rectangle
-	for _, d := range r.damageRects {
+	out := make([]image.Rectangle, 0, len(r.damageRects)+1)
+	var all image.Rectangle
+	for _, d := range append(r.damageRects, r.moved) {
 		if d = d.Intersect(r.img.Rect); !d.Empty() {
 			out = append(out, d)
-			clips = clips.Union(d)
+			all = all.Union(d)
 		}
 	}
-	if clips != r.damage.Intersect(r.img.Rect) {
+	if len(out) < 2 || all != r.damage.Intersect(r.img.Rect) {
 		return nil
 	}
 	return out
