@@ -363,11 +363,40 @@ func (s *golangSource) SeekVideo(pts time.Duration, precise bool) error {
 	if s.play == nil {
 		return nil
 	}
-	s.ahead.stop()
+	if s.ahead != nil {
+		s.ahead.stop()
+	}
 	idx := s.vtr.seekKeyframe(pts)
 	s.play.start(idx, pts, precise)
 	s.ahead = startDecodeAhead(s.play)
 	return nil
+}
+
+// Suspend releases the video decoders of an idle player (see suspender):
+// the decode-ahead goroutine and its frames, the playback and scrub
+// decoders' state (reference pictures — tens of MB for a 4K stream) and
+// the shared frame pool's free frames.
+func (s *golangSource) Suspend() {
+	s.mu.Lock()
+	if s.closed || s.play == nil {
+		s.mu.Unlock()
+		return
+	}
+	a := s.ahead
+	s.ahead = nil // NextVideoFrame: io.EOF until the next SeekVideo
+	if a != nil {
+		a.stop()
+	}
+	s.play.release()
+	scrub := s.scrub
+	s.mu.Unlock()
+	if scrub != nil {
+		scrub.mu.Lock()
+		scrub.dec.release()
+		scrub.started = false
+		scrub.mu.Unlock()
+	}
+	h264.TrimPool()
 }
 
 func (s *golangSource) OpenScrubDecoder() (ScrubDecoder, error) {
@@ -509,6 +538,13 @@ func (v *videoDecoder) start(idx int, target time.Duration, precise bool) {
 	}
 	v.target, v.precise = target, precise
 	v.errs = 0
+}
+
+// release drops the codec and its pictures; start makes a new one.
+func (v *videoDecoder) release() {
+	v.dec = nil
+	v.tagPTS, v.tagDur = nil, nil
+	v.buf = nil
 }
 
 // nextFrame returns the next picture in display order.

@@ -134,6 +134,11 @@ type VideoView struct {
 
 	scrub ScrubDecoder // lazy
 
+	// Idle suspend (video_view_idle.go); guarded by mu.
+	idleTimer    *time.Timer
+	idleGen      uint64
+	suspendCount int // for tests
+
 	onReady      func()
 	onTimeUpdate func(time.Duration)
 	onEnded      func()
@@ -301,6 +306,7 @@ func (v *VideoView) OpenSource(src Source) error {
 		v.clock = newWallClock()
 	}
 	v.clock.SetRate(v.rate)
+	v.syncIdleLocked()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	v.pumpCancel = cancel
@@ -386,6 +392,7 @@ func (v *VideoView) Play() error {
 	v.resumeSeek = false
 	v.state = StatePlaying
 	v.clock.Play()
+	v.syncIdleLocked()
 	v.mu.Unlock()
 	if doSeek && src != nil {
 		_ = v.seekAndInvalidate(src, seekAt)
@@ -407,6 +414,7 @@ func (v *VideoView) Pause() error {
 	}
 	v.state = StatePaused
 	v.clock.Pause()
+	v.syncIdleLocked()
 	v.mu.Unlock()
 	return nil
 }
@@ -436,6 +444,7 @@ func (v *VideoView) Stop() error {
 		v.currentFrame.Release()
 		v.currentFrame = nil
 	}
+	v.syncIdleLocked()
 	v.mu.Unlock()
 	return v.seekAndInvalidate(src, 0)
 }
@@ -474,6 +483,7 @@ func (v *VideoView) SeekTo(t time.Duration) error {
 		v.currentFrame = nil
 	}
 	v.clock.SeekTo(t)
+	v.syncIdleLocked()
 	v.mu.Unlock()
 	return v.seekAndInvalidate(src, t)
 }
@@ -640,6 +650,7 @@ func (v *VideoView) step(direction int) error {
 	// Pause first — frame-step semantics are explicit single-shot.
 	v.state = StatePaused
 	v.clock.Pause()
+	v.syncIdleLocked()
 	v.mu.Unlock()
 
 	if track == nil {
@@ -788,6 +799,7 @@ func (v *VideoView) OnError(fn func(error)) {
 func (v *VideoView) Destroy() {
 	v.mu.Lock()
 	v.destroyed = true
+	v.syncIdleLocked()
 	src := v.src
 	cancel := v.pumpCancel
 	done := v.pumpDone
@@ -936,6 +948,11 @@ func (v *VideoView) Tick(_ time.Time) qui.Rect {
 	endedCB := v.onEnded
 	timeCB := v.onTimeUpdate
 	resumeSeek := v.resumeSeek
+	// A paused view without a picture (after a seek or Stop) shows the
+	// first frame the pump delivers even if its PTS is past the clock:
+	// seekAndInvalidate's second pass may drop the frame at the target,
+	// and the clock does not move until Play, so it would show nothing.
+	showNext := state != StatePlaying && v.currentFrame == nil
 	v.mu.Unlock()
 
 	// Peek the parked frame; promote if due. Held under pumpMu so
@@ -944,7 +961,7 @@ func (v *VideoView) Tick(_ time.Time) qui.Rect {
 	// playback decoder's old position and would replace the stepped picture.
 	promoted := false
 	v.pumpMu.Lock()
-	if pf := v.pumpFrame; pf != nil && !resumeSeek && pf.PTS() <= clockNow {
+	if pf := v.pumpFrame; pf != nil && !resumeSeek && (pf.PTS() <= clockNow || showNext) {
 		v.pumpFrame = nil
 		v.pumpReady.Signal()
 		v.pumpMu.Unlock()
@@ -989,6 +1006,7 @@ func (v *VideoView) Tick(_ time.Time) qui.Rect {
 		} else {
 			v.state = StateEnded
 			v.clock.Pause()
+			v.syncIdleLocked()
 			v.mu.Unlock()
 		}
 		if endedCB != nil {

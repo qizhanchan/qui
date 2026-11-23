@@ -1,6 +1,7 @@
 package media
 
 import (
+	"fmt"
 	"image"
 	"runtime"
 	"sync"
@@ -97,7 +98,9 @@ func TestFrameViewOnPageThreadCompositesInHost(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 		r.mu.Lock()
 		for k, d := range r.draws {
-			if _, page := k.(*FrameView); !page {
+			// Not the page's own draw, nor the page view's frame tiles
+			// (RFC 0007 C1), which composite under the window's 2D layer.
+			if _, page := k.(*FrameView); !page && fmt.Sprintf("%T", k) != "qui.pageTilesDrawKey" {
 				fn = d
 			}
 		}
@@ -124,8 +127,31 @@ func TestFrameViewOnPageThreadCompositesInHost(t *testing.T) {
 	if a := shot.RGBAAt(int((vb.X+fb.X+fb.W/2)*s), int((vb.Y+fb.Y+fb.H/2)*s)).A; a != 0 {
 		t.Fatalf("host frame alpha over the video is %d, want a hole (0)", a)
 	}
-	if px := shot.RGBAAt(int((vb.X+fb.X+fb.W+5)*s), int((vb.Y+fb.Y+5)*s)); px.A != 255 {
-		t.Fatalf("host frame beside the video is %v, want the page's opaque frame", px)
+	// Beside it, the page: blended into the host frame, or — on a host
+	// that composites retained draws — as frame tiles under it.
+	bx, by := (vb.X+fb.X+fb.W+5)*s, (vb.Y+fb.Y+5)*s
+	var tiles func(qui.Compositor)
+	r.mu.Lock()
+	for k, d := range r.draws {
+		if fmt.Sprintf("%T", k) == "qui.pageTilesDrawKey" {
+			tiles = d
+		}
+	}
+	r.mu.Unlock()
+	if tiles == nil {
+		if px := shot.RGBAAt(int(bx), int(by)); px.A != 255 {
+			t.Fatalf("host frame beside the video is %v, want the page's opaque frame", px)
+		}
+		return
+	}
+	tc := &recComp{}
+	tiles(tc)
+	covered := false
+	for _, d := range tc.dst {
+		covered = covered || bx >= d.X && bx < d.X+d.W && by >= d.Y && by < d.Y+d.H
+	}
+	if !covered {
+		t.Fatalf("no page tile covers (%v,%v) beside the video: %v", bx, by, tc.dst)
 	}
 }
 
