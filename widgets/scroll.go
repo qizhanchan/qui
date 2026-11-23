@@ -1,6 +1,10 @@
 package widgets
 
-import . "github.com/qizhanchan/qui"
+import (
+	"image"
+
+	. "github.com/qizhanchan/qui"
+)
 
 // ScrollOrientation selects which axis the ScrollView scrolls. Default
 // (zero) is ScrollVertical — back-compat with the original Y-only
@@ -98,10 +102,15 @@ type ScrollView struct {
 	// scrolled by the page.
 	NestedLayer     bool
 	LayerBackground func() (Color, bool)
-	cache           *scrollCache    // content cache, see scroll_cache.go
-	gpuSet          *gpuLayerSet    // layers composited on the GPU (anim_layer_gpu.go)
-	stickyBase      map[Widget]Rect // sticky boxes' in-flow rects
-	stickyPlaced    map[Widget]Rect // where placeViewportBoxes last put them
+	cache           *scrollCache            // content cache, see scroll_cache.go
+	gpuSet          *gpuLayerSet            // layers composited on the GPU (anim_layer_gpu.go)
+	coverRasters    map[Widget]*coverRaster // fixed / sticky boxes as layers (scroll_cover.go)
+	holed           bool                    // the frame leaves the viewport to the host (scroll_hole.go)
+	holePhys        image.Rectangle         // where, in device pixels
+	holeBoxAt       map[Widget]Rect         // where each viewport box was on screen after the last scroll (holeScrolled)
+	evicted         bool                    // the window's tiles are evicted: nothing of the content is kept (scroll_hole.go)
+	stickyBase      map[Widget]Rect         // sticky boxes' in-flow rects
+	stickyPlaced    map[Widget]Rect         // where placeViewportBoxes last put them
 	// Orientation selects the scroll axis. Zero value = ScrollVertical.
 	Orientation ScrollOrientation
 	// ScrollStep is the pixel delta per wheel notch. 0 means the default.

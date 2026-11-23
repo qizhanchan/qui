@@ -266,6 +266,21 @@ type Surface interface {
 	Present()
 }
 
+// VsyncSource is the optional display-refresh clock of a Surface: the
+// timing of the display's latest refresh, as a display link reports it.
+// The engine times frames on this grid (a browser's BeginFrame time) and
+// presents at most one frame per refresh; without it, frames are timed on
+// a clock learned from the gaps between them.
+type VsyncSource interface {
+	// VsyncInfo reports one point of the display's refresh grid: how long
+	// ago the refresh numbered seq was — negative while it is still ahead
+	// (a display link reports the refresh its frame will show at) — and
+	// the refresh period. Refresh numbers advance by one per period. ok is
+	// false when nothing is known (no display link, or it has not fired
+	// yet).
+	VsyncInfo() (age, period time.Duration, seq uint64, ok bool)
+}
+
 // MetalSurface is the optional CAMetalLayer presentation path of a
 // Surface (cocoa). The WebGPU renderer draws into the layer's
 // drawables and presents them itself; Present and PresentCPU are then not

@@ -112,6 +112,9 @@ func (h *PageHost) syncRetainedSink() {
 		return
 	}
 	h.retained.sinkOn = want
+	// With the sink the host replays the page's compositor-safe overlay
+	// draws every refresh on its own (Window.driveCompositorOverlays).
+	w.hostDrivesOverlays = want
 	if want {
 		cr.SetRetainedSink(pageSink{h})
 	} else {
@@ -164,20 +167,98 @@ type pageDrawKey struct {
 type offsetCompositor struct {
 	c      Compositor
 	dx, dy float32
+	// move: the draw shows content of a scroller the UI thread has
+	// scrolled ahead of the committed frame (nil: it has not).
+	move *overlayMove
+}
+
+// overlayMove is how the UI thread shows an overlay draw of scrolled
+// content — an animated layer composited on the GPU — while its scroller
+// is ahead of the page's commit: moved with the content by shift, and cut
+// to where that content shows (the scroller's viewport, less the fixed
+// boxes over it, which are in the 2D layer under the overlay). All in page
+// device pixels; immutable once published (the draw may run on the
+// compositor thread).
+type overlayMove struct {
+	shift image.Point
+	clip  image.Rectangle
+	holes []image.Rectangle
 }
 
 func (o offsetCompositor) mv(r gfx.Rect) gfx.Rect { r.X += o.dx; r.Y += o.dy; return r }
 
+// each calls fn with the parts of a draw from src to dst (page device
+// pixels) that show, placed on the host: all of it, or — moved — what is
+// left of it inside the scroller's viewport and outside the fixed boxes.
+func (o offsetCompositor) each(src, dst gfx.Rect, fn func(src, dst gfx.Rect) bool) bool {
+	mv := o.move
+	if mv == nil {
+		return fn(src, o.mv(dst))
+	}
+	if dst.W <= 0 || dst.H <= 0 {
+		return true
+	}
+	moved := gfx.Rect{X: dst.X - float32(mv.shift.X), Y: dst.Y - float32(mv.shift.Y), W: dst.W, H: dst.H}
+	sx, sy := src.W/dst.W, src.H/dst.H
+	parts := []gfx.Rect{moved.Intersect(pixelRect(mv.clip))}
+	for _, h := range mv.holes {
+		parts = subtractRect(parts, pixelRect(h))
+	}
+	ok := true
+	for _, p := range parts {
+		if p.W <= 0 || p.H <= 0 {
+			continue
+		}
+		ps := gfx.Rect{X: src.X + (p.X-moved.X)*sx, Y: src.Y + (p.Y-moved.Y)*sy, W: p.W * sx, H: p.H * sy}
+		ok = fn(ps, o.mv(p)) && ok
+	}
+	return ok
+}
+
+func pixelRect(r image.Rectangle) gfx.Rect {
+	return gfx.Rect{X: float32(r.Min.X), Y: float32(r.Min.Y), W: float32(r.Dx()), H: float32(r.Dy())}
+}
+
+// subtractRect is every rectangle of parts less hole, as disjoint
+// rectangles.
+func subtractRect(parts []gfx.Rect, hole gfx.Rect) []gfx.Rect {
+	var out []gfx.Rect
+	for _, p := range parts {
+		in := p.Intersect(hole)
+		if in.W <= 0 || in.H <= 0 {
+			out = append(out, p)
+			continue
+		}
+		if in.Y > p.Y {
+			out = append(out, gfx.Rect{X: p.X, Y: p.Y, W: p.W, H: in.Y - p.Y})
+		}
+		if b := in.Y + in.H; b < p.Y+p.H {
+			out = append(out, gfx.Rect{X: p.X, Y: b, W: p.W, H: p.Y + p.H - b})
+		}
+		if in.X > p.X {
+			out = append(out, gfx.Rect{X: p.X, Y: in.Y, W: in.X - p.X, H: in.H})
+		}
+		if r := in.X + in.W; r < p.X+p.W {
+			out = append(out, gfx.Rect{X: r, Y: in.Y, W: p.X + p.W - r, H: in.H})
+		}
+	}
+	return out
+}
+
 func (o offsetCompositor) DrawPixelBuffer(pb unsafe.Pointer, src, dst gfx.Rect) bool {
-	return o.c.DrawPixelBuffer(pb, src, o.mv(dst))
+	return o.each(src, dst, func(s, d gfx.Rect) bool { return o.c.DrawPixelBuffer(pb, s, d) })
 }
 
 func (o offsetCompositor) DrawPixels(key any, version uint64, pix unsafe.Pointer, stride, w, h int, bgra bool, src, dst gfx.Rect) bool {
-	return o.c.DrawPixels(key, version, pix, stride, w, h, bgra, src, o.mv(dst))
+	return o.each(src, dst, func(s, d gfx.Rect) bool {
+		return o.c.DrawPixels(key, version, pix, stride, w, h, bgra, s, d)
+	})
 }
 
 func (o offsetCompositor) DrawYUV420(key any, version uint64, planes [3]render.YUVPlane, m [9]float32, off, scale [3]float32, src, dst gfx.Rect) bool {
-	return o.c.DrawYUV420(key, version, planes, m, off, scale, src, o.mv(dst))
+	return o.each(src, dst, func(s, d gfx.Rect) bool {
+		return o.c.DrawYUV420(key, version, planes, m, off, scale, s, d)
+	})
 }
 
 func (o offsetCompositor) FramebufferSize() gfx.Size { return o.c.FramebufferSize() }
@@ -190,7 +271,7 @@ func (o offsetCompositor) FrameTime() time.Time {
 }
 
 // adoptDraws takes a commit's overlay draws. UI thread.
-func (v *PageView) adoptDraws(u PageFrameUpdate) {
+func (v *PageView) adoptDraws(u *PageCompositorFrame) {
 	w := v.Window()
 	if u.DrawsSeq != v.drawsSeq {
 		for _, d := range v.draws {
@@ -242,7 +323,10 @@ func (v *PageView) queueDraws(c Canvas) {
 		bounds := d.Bounds
 		bounds.X += dx
 		bounds.Y += dy
-		draw := func(c Compositor) { fn(offsetCompositor{c: c, dx: dx, dy: dy}) }
+		// The move is read when the draw runs: the UI thread scrolls
+		// between two paints of this view.
+		move := v.overlayMoveOf(d.Key)
+		draw := func(c Compositor) { fn(offsetCompositor{c: c, dx: dx, dy: dy, move: move.Load()}) }
 		key := pageDrawKey{view: v, key: d.Key}
 		if !d.Under {
 			cc.QueueCompositorOverlayDraw(key, bounds, draw)

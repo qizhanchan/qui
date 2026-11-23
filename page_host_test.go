@@ -82,13 +82,13 @@ func TestPageHostSyncRendersAndTakesInput(t *testing.T) {
 	}
 	pixelAt(t, img.RGBAAt(100, 100), 255, 0, "first frame")
 
-	u, ok := h.TakeFrame(nil)
-	front := u.Image
-	if !ok || u.Changed != front.Bounds() {
-		t.Fatalf("first TakeFrame: ok=%v changed=%v", ok, u.Changed)
+	u, ok := h.TakeCompositorFrame()
+	if !ok || u.Changed != u.Bounds() {
+		t.Fatalf("first TakeCompositorFrame: ok=%v changed=%v", ok, u.Changed)
 	}
-	if _, ok := h.TakeFrame(front); ok {
-		t.Fatal("TakeFrame with nothing new reported a frame")
+	u.Release()
+	if _, ok := h.TakeCompositorFrame(); ok {
+		t.Fatal("TakeCompositorFrame with nothing new reported a frame")
 	}
 
 	h.SendMouseButton(MouseButtonLeft, true, 10, 10, 0)
@@ -97,12 +97,12 @@ func TestPageHostSyncRendersAndTakesInput(t *testing.T) {
 	if box.clicks.Load() != 1 {
 		t.Fatalf("clicks = %d, want 1", box.clicks.Load())
 	}
-	u, ok = h.TakeFrame(front)
-	front = u.Image
+	u, ok = h.TakeCompositorFrame()
 	if !ok {
 		t.Fatal("click did not commit a frame")
 	}
-	pixelAt(t, front.RGBAAt(100, 100), 0, 255, "after click")
+	pixelAt(t, u.Flatten().RGBAAt(100, 100), 0, 255, "after click")
+	u.Release()
 
 	h.SetViewport(60, 40, 1)
 	th.RunUntilIdle(20)
@@ -144,7 +144,7 @@ func TestPageHostDoesNotBlockHost(t *testing.T) {
 	h.SendMouseButton(MouseButtonLeft, true, 5, 5, 0)
 	h.SendMouseButton(MouseButtonLeft, false, 5, 5, 0)
 	h.SendKey(KeyA, 0, true, false, 0)
-	_, _ = h.TakeFrame(nil)
+	_, _ = h.TakeCompositorFrame()
 	if busy, since := th.Busy(); !busy || time.Since(since) <= 0 {
 		t.Fatalf("Busy() = %v, %v while the page is stuck", busy, since)
 	}
@@ -228,7 +228,7 @@ func TestPageViewShowsAndForwards(t *testing.T) {
 	}
 	waitHost(func() bool {
 		w, ht, _ := h.Viewport()
-		return w == 160 && ht == 110 && view.FrameSeq() > 0 && view.front != nil && view.front.Bounds().Dx() == 160
+		return w == 160 && ht == 110 && view.FrameSeq() > 0 && view.hasFrame && view.frame.Size.X == 160
 	}, "page frame at the view's size")
 	host.Invalidate()
 	host.Step()

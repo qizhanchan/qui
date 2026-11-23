@@ -109,6 +109,7 @@ type WebGPURenderer struct {
 	uiHolds   bool
 	overSafe  map[any]bool
 	wanted    atomic.Bool
+	overShown atomic.Bool // CompositorOverlaysShown
 	frameTime time.Time
 }
 
@@ -151,7 +152,19 @@ func (r *WebGPURenderer) noteCompositorWanted() {
 		})
 	}
 	r.wanted.Store(ok)
+	shown := false
+	if len(r.overSafe) > 0 && r.img != nil {
+		frame := r.img.Rect
+		r.retainedOver.EachBounds(func(k any, b image.Rectangle) bool {
+			shown = r.overSafe[k] && b.Overlaps(frame)
+			return !shown
+		})
+	}
+	r.overShown.Store(shown)
 }
+
+// CompositorOverlaysShown implements CompositorOverlayRenderer.
+func (r *WebGPURenderer) CompositorOverlaysShown() bool { return r != nil && r.overShown.Load() }
 
 // RedrawFromCompositor implements CompositorRenderer: called on the
 // compositor thread while the UI thread is late with a frame.

@@ -235,19 +235,20 @@ type Window struct {
 	// contentCarry is content damage of frames that painted nothing,
 	// handed to the next painted frame (resetDirty); contentPainted marks
 	// that this frame's damage reached a paint.
-	contentCarry     []Rect
-	contentCarryAll  bool
-	contentPainted   bool
-	contentDirty     []Rect
-	contentDirtyAll  bool
+	contentCarry    []Rect
+	contentCarryAll bool
+	contentPainted  bool
+	contentDirty    []Rect
+	contentDirtyAll bool
 	// contentOwners[i] is the retained layer contentDirty[i] belongs to,
 	// contentCarryOwners likewise for contentCarry (see damageOwner);
 	// damageSrc is the widget whose invalidation is being recorded.
 	contentOwners      []damageOwner
 	contentCarryOwners []damageOwner
 	damageSrc          Widget
-	compositeOnlyInv int
-	pixelScrolls     []pixelScroll
+	compositeOnlyInv   int
+	noInvalidation     int // WithoutInvalidation depth
+	pixelScrolls       []pixelScroll
 	// inLayoutPass + boundsChanged implement repaint scoping for layout
 	// changes: Step sets inLayoutPass around the frame's Measure+Layout;
 	// any widget whose bounds change during the pass sets boundsChanged
@@ -291,6 +292,19 @@ type Window struct {
 	selfTickers map[SelfTicker]struct{}
 	// frameClock is the animators' frame clock (window_frameclock.go).
 	frameClock frameClock
+	// vsyncFrame numbers the display refresh this Step's frame is timed on
+	// (0: the display's refresh clock is unknown); presentedVsync is the
+	// refresh the last presented frame was made for, presentedViewport the
+	// viewport it had. One frame per refresh: see presentedThisRefresh.
+	vsyncFrame        uint64
+	presentedVsync    uint64
+	presentedViewport Size
+	// vsyncForTest replaces the platform's refresh clock (tests).
+	vsyncForTest func() (age, period time.Duration, seq uint64, ok bool)
+	// hostDrivesOverlays: a page window whose host replays its
+	// compositor-safe overlay draws every refresh on its own
+	// (CompositorDriving).
+	hostDrivesOverlays bool
 	// gpuRedraw is a pending RequestGPURedraw: a frame that only replays
 	// retained draws (internal/render/retained.go). Atomic because any
 	// goroutine may request one.
@@ -317,6 +331,11 @@ type Window struct {
 	lastPagePaint time.Time
 	// paintDeferred: this Step left its damage for the next paced frame.
 	paintDeferred bool
+	// holdCommit: a page window's frame in progress is not to be committed
+	// (Window.HoldCommit).
+	holdCommit bool
+	// tileBudget: the window's budget for rasterized tiles (tile_budget.go).
+	tileBudget *TileBudget
 	// drawSuppressed: boxes a layer composites separately (draw_suppress.go).
 	drawSuppressed map[Widget]struct{}
 	// drawTrace: TraceDraws' observer of draw calls, in paint order.
@@ -877,6 +896,7 @@ func (w *Window) Destroy() {
 	}
 	w.assertUIThread("Window.Destroy")
 	defer unregisterLiveWindow(w)
+	defer w.closeTileBudget()
 	// Run any OnClose handlers first — even if the user calls Destroy
 	// manually (rather than going through the ShouldClose path), they
 	// should still get a chance to clean up subsystem resources before

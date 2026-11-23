@@ -75,6 +75,26 @@ func newFrontendLayerTracker() *frontendLayerTracker { return &frontendLayerTrac
 // would. Filtered layers therefore get the whole of `bounds` as both
 // allocation and content clip, and the outer clip is re-applied at
 // composite time by the backend.
+// RastersImmediately implements ImmediateCanvas: a canvas over a raster
+// backend writes pixels as it draws; one over a PictureRecorder keeps the
+// images it is given for later playback.
+func (c imageCanvas) RastersImmediately() bool {
+	_, rec := c.Backend.(*PictureRecorder)
+	return !rec
+}
+
+// LayerDepth is how many offscreen layers (SaveLayer, ClipPath) are open:
+// 0 means draws land in the canvas's own target. A widget that punches a
+// hole for something composited under the frame (ClearRect) can only do so
+// there — inside a layer the hole would be in the layer's pixels, and
+// compositing the layer back would not clear the frame.
+func (c imageCanvas) LayerDepth() int {
+	if c.Layers == nil {
+		return 0
+	}
+	return len(c.Layers.entries)
+}
+
 func (c imageCanvas) SaveLayer(bounds gfx.Rect, paint gfx.Paint) int {
 	if c.Backend == nil || c.Layers == nil {
 		// Degenerate — still balance the state stack.
@@ -467,6 +487,44 @@ func fillPolygon(img *image.RGBA, clip image.Rectangle, subs [][]gfx.Point, soli
 	rgba := toRGBA(solid)
 	pxRow := image.Rect(x0, 0, x1, 0)
 
+	// An axis-aligned rectangle (most fills: a box's background) has the
+	// same horizontal coverage on every row; only how many of a row's
+	// subscans lie inside it varies. The rows are then looked up instead
+	// of scan-converted — with the very sums the scan conversion makes,
+	// so the pixels come out the same.
+	var rectRows [][]float32 // [n-1]: the coverage of a row with n subscans inside
+	rectMinY, rectMaxY := float32(0), float32(0)
+	if rminX, rminY, rmaxX, rmaxY, ok := axisAlignedRect(subs); ok {
+		rectMinY, rectMaxY = rminY, rmaxY
+		sx0, sx1 := rminX, rmaxX
+		if sx0 < float32(x0) {
+			sx0 = float32(x0)
+		}
+		if sx1 > float32(x1) {
+			sx1 = float32(x1)
+		}
+		rectRows = make([][]float32, subSamples)
+		acc := make([]float32, rowWidth)
+		for n := 0; n < subSamples; n++ {
+			if sx1 > sx0 {
+				addSubpixelSpan(acc, x0, sx0, sx1)
+			}
+			rectRows[n] = append([]float32(nil), acc...)
+		}
+	}
+	// Shader fills sample a row at a time (gfx.BatchShader).
+	var batch gfx.BatchShader
+	var rowCols []int32
+	var rowPts []gfx.Point
+	var rowColors []gfx.Color
+	if shader != nil {
+		batch, _ = shader.(gfx.BatchShader)
+		rowCols = make([]int32, rowWidth)
+		rowPts = make([]gfx.Point, rowWidth)
+		rowColors = make([]gfx.Color, rowWidth)
+	}
+	direct := image.Rect(x0, y0, x1, y1).In(img.Rect) // every pixel written lies in img
+
 	scanInside := func(count int) bool {
 		if rule == gfx.FillEvenOdd {
 			return count%2 != 0
@@ -475,10 +533,24 @@ func fillPolygon(img *image.RGBA, clip image.Rectangle, subs [][]gfx.Point, soli
 	}
 
 	for y := y0; y < y1; y++ {
-		for i := range coverage {
-			coverage[i] = 0
+		if rectRows != nil {
+			n := 0
+			for sub := 0; sub < subSamples; sub++ {
+				// The half-open rule of the scan conversion below.
+				if fy := float32(y) + (float32(sub)+0.5)/float32(subSamples); fy >= rectMinY && fy < rectMaxY {
+					n++
+				}
+			}
+			if n == 0 {
+				continue
+			}
+			coverage = rectRows[n-1]
+		} else {
+			for i := range coverage {
+				coverage[i] = 0
+			}
 		}
-		for sub := 0; sub < subSamples; sub++ {
+		for sub := 0; sub < subSamples && rectRows == nil; sub++ {
 			// Sample at the center of each subscan: y + (sub+0.5)/subSamples
 			fy := float32(y) + (float32(sub)+0.5)/float32(subSamples)
 			crossings = crossings[:0]
@@ -570,22 +642,71 @@ func fillPolygon(img *image.RGBA, clip image.Rectangle, subs [][]gfx.Point, soli
 			}
 		} else {
 			fy := float32(y) + 0.5
+			n := 0
 			for col := 0; col < rowWidth; col++ {
-				cov := coverage[col]
-				if cov <= 0 {
-					continue
+				if coverage[col] > 0 {
+					rowCols[n] = int32(col)
+					rowPts[n] = invMatrix.TransformPoint(gfx.Point{X: float32(x0+col) + 0.5, Y: fy})
+					n++
 				}
-				alpha := cov / float32(subSamples)
+			}
+			if n == 0 {
+				continue
+			}
+			if batch != nil {
+				batch.ColorsAt(rowPts[:n], rowColors[:n])
+			} else {
+				for i := 0; i < n; i++ {
+					rowColors[i] = shader.ColorAt(rowPts[i].X, rowPts[i].Y)
+				}
+			}
+			rowBase := 0
+			if direct {
+				rowBase = img.PixOffset(x0, y)
+			}
+			for i := 0; i < n; i++ {
+				col := int(rowCols[i])
+				alpha := coverage[col] / float32(subSamples)
 				if alpha > 1 {
 					alpha = 1
 				}
-				px := x0 + col
-				logical := invMatrix.TransformPoint(gfx.Point{X: float32(px) + 0.5, Y: fy})
-				c := shader.ColorAt(logical.X, logical.Y)
-				blendPixel(img, px, y, toRGBA(c), alpha)
+				src := toRGBA(rowColors[i])
+				if direct && alpha >= 1 && src.A == 255 {
+					// What blendPixel does for an opaque, fully covered
+					// pixel, without the call.
+					o := rowBase + col*4
+					d := img.Pix[o : o+4 : o+4]
+					d[0], d[1], d[2], d[3] = src.R, src.G, src.B, 255
+					continue
+				}
+				blendPixel(img, x0+col, y, src, alpha)
 			}
 		}
 	}
+}
+
+// axisAlignedRect reports whether subs is one axis-aligned rectangle
+// (closed or not), and its edges.
+func axisAlignedRect(subs [][]gfx.Point) (minX, minY, maxX, maxY float32, ok bool) {
+	if len(subs) != 1 {
+		return
+	}
+	p := subs[0]
+	if len(p) == 5 && p[4] == p[0] {
+		p = p[:4]
+	}
+	if len(p) != 4 {
+		return
+	}
+	// Either p0→p1 is horizontal and p1→p2 vertical, or the other way.
+	h := p[0].Y == p[1].Y && p[1].X == p[2].X && p[2].Y == p[3].Y && p[3].X == p[0].X
+	v := p[0].X == p[1].X && p[1].Y == p[2].Y && p[2].X == p[3].X && p[3].Y == p[0].Y
+	if !h && !v {
+		return
+	}
+	minX, maxX = min(p[0].X, p[2].X), max(p[0].X, p[2].X)
+	minY, maxY = min(p[0].Y, p[2].Y), max(p[0].Y, p[2].Y)
+	return minX, minY, maxX, maxY, maxX > minX && maxY > minY
 }
 
 // rasterizePathToAlpha turns a flattened subpath set into an

@@ -187,3 +187,84 @@ nav { position: fixed; top: 0; left: 0; right: 0; height: 40px; background: whit
 		t.Fatalf("textures drawn under a box that covers the whole row: %v", got)
 	}
 }
+
+// A seamless marquee is two rows sliding together, the second (absolutely
+// placed over the first) entering as the first leaves. The second row's
+// cards paint after the first row and over its area — but they belong to a
+// layer of their own, which draws them in paint order; they are not
+// content covering the first row. Counted as such, both rows fell back to
+// the CPU path as soon as a card of the second row came into view, and
+// every card entering or leaving changed the layer set, which re-rastered
+// the whole page: react.dev's community photos at 1–3 cores.
+func TestTwoRowMarqueeStaysOnGPU(t *testing.T) {
+	var sb strings.Builder
+	sb.WriteString(`<!doctype html><html><head><style>
+@keyframes marquee { from { transform: translateX(0) } to { transform: translateX(-100%) } }
+@keyframes marquee2 { from { transform: translateX(100%) } to { transform: translateX(0) } }
+body { margin: 0; background: #f6f7f9 }
+.clip { position: relative; display: flex; overflow-x: clip; margin-top: 40px }
+.row { display: flex; width: 100%; padding: 30px 0; animation: marquee 4s linear infinite; animation-delay: -2s }
+.row2 { position: absolute; top: 0; animation-name: marquee2 }
+.card { min-width: 160px; display: flex; justify-content: center }
+.pic { width: 120px; height: 90px; border-radius: 12px; transform: rotate(3deg) }
+</style></head><body><div class=clip>`)
+	for _, id := range []string{"row", "row2"} {
+		fmt.Fprintf(&sb, `<div id=%s class="row %s">`, id, map[string]string{"row": "", "row2": "row2"}[id])
+		for i := 0; i < 8; i++ {
+			fmt.Fprintf(&sb, `<div class=card><div class=pic style="background:#%02x%02x%02x"></div></div>`,
+				(i*61)%256, (i*97)%256, (i*29)%256)
+		}
+		sb.WriteString(`</div>`)
+	}
+	sb.WriteString(`</div><div style="height:1200px">text below</div></body></html>`)
+
+	prev := webCompat
+	SetWebCompat(true)
+	t.Cleanup(func() { SetWebCompat(prev) })
+	win, err := qui.NewHeadlessWindowForTest(500, 360)
+	if err != nil {
+		t.Skip(err)
+	}
+	r := &overlayRenderer{CPURenderer: qui.NewCPURenderer()}
+	win.SetRenderer(r)
+	view := widgets.NewScrollView()
+	view.FixedViewport = true
+	view.OverlayBar = true
+	view.PixelScroll = true
+	view.Style().Background = qui.Color{R: 1, G: 1, B: 1, A: 1}
+	win.SetRoot(view)
+	rd := RenderDoc(sb.String(), "", Options{Window: win, ViewportWidth: 500, ViewportHeight: 360, DocumentRoot: true})
+	view.SetContentAuto(rd.Root)
+	row, row2 := rd.ByID["row"].(*El), rd.ByID["row2"].(*El)
+	step := func() { time.Sleep(20 * time.Millisecond); win.Step() }
+	row.SetAttr("style", "color: black")
+	row2.SetAttr("style", "color: black")
+	rd.Engine.FlushPendingStyles()
+	win.Invalidate()
+	for i := 0; i < 5; i++ {
+		step()
+	}
+	// Half way through: the second row's first cards are in the viewport,
+	// over the first row's area.
+	in := false
+	for _, k := range row2.ChildList() {
+		if b := qui.PaintBoundsInWindow(k); b.X < 500 && b.X+b.W > 0 {
+			in = true
+		}
+	}
+	if !in {
+		t.Fatal("setup: no card of the second row is in the viewport")
+	}
+	if !row.Box.GPULayerFollows() || !row2.Box.GPULayerFollows() || r.fn == nil {
+		t.Fatalf("both rows must stay composited on the GPU while the second is in view (row %v, row2 %v, queued %d)",
+			row.Box.GPULayerFollows(), row2.Box.GPULayerFollows(), r.queued)
+	}
+	// And the animation's frames paint nothing.
+	seq := win.PaintSeq()
+	for i := 0; i < 5; i++ {
+		step()
+	}
+	if win.PaintSeq() != seq {
+		t.Fatalf("animation frames rasterized: paint seq %d -> %d", seq, win.PaintSeq())
+	}
+}

@@ -98,10 +98,33 @@ func (w *Window) runCompositor(cr render.CompositorRenderer, ct *compositorThrea
 	}
 }
 
-// CompositorDriving reports whether the compositor thread animates this
-// window's compositor-safe layers: their owners need not request GPU
-// redraws for them. UI thread.
-func (w *Window) CompositorDriving() bool { return w != nil && w.comp != nil }
+// CompositorDriving reports whether this window's compositor-safe layers
+// are animated without their owners asking: by the compositor thread, or
+// — a page window — by its host, which replays them every refresh
+// (driveCompositorOverlays). Their owners need not request GPU redraws
+// for them. UI thread.
+func (w *Window) CompositorDriving() bool {
+	return w != nil && (w.comp != nil || w.hostDrivesOverlays)
+}
+
+// driveCompositorOverlays keeps a frame coming every refresh while the
+// window shows compositor-safe overlay draws — layers moving by a curve of
+// time — that the compositor thread is not presenting (it runs only when
+// every retained draw is compositor-safe; a browser window also has its
+// page's tiles). The draws read the frame time, so a replay is a frame of
+// the animation: the display's refresh drives it, as a compositor's
+// BeginFrame does, not whenever the owner's thread happens to tick.
+// End of a Step, UI thread.
+func (w *Window) driveCompositorOverlays() {
+	if w.comp != nil {
+		return
+	}
+	if r, ok := w.renderer.(render.CompositorOverlayRenderer); ok && r.CompositorOverlaysShown() {
+		// No wake: the request waits for the next refresh (or the loop's
+		// frame timeout), where nextFrameWait finds it.
+		w.gpuRedraw.Store(true)
+	}
+}
 
 // CompositorFrames reports how many frames the compositor thread presented
 // for this window (tests, diagnostics).

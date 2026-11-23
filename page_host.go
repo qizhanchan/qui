@@ -6,6 +6,7 @@ import (
 	"log"
 	"runtime"
 	"runtime/debug"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -224,6 +225,7 @@ func (h *PageHost) SetHidden(hidden bool) {
 		return
 	}
 	h.pw.visible.Store(!hidden)
+	h.noteHiddenForTiles(hidden)
 	h.thread.wake()
 }
 
@@ -305,21 +307,29 @@ type PageHost struct {
 	crashed atomic.Bool
 	hidden  atomic.Bool
 
-	// Commit store: the last presented frame, physical pixels. presentCPU
-	// copies the damaged area in; the host side copies out of it under the
-	// same lock (PageView keeps its own front buffer).
-	frameMu sync.Mutex
-	store   *image.RGBA
-	pending damageRects // changed since the last TakeFrame
-	seq     uint64
+	// The committed frame (page_frame.go): the page window's last
+	// presented frame as tiles. presentCPU replaces the tiles whose pixels
+	// changed; the host takes them by reference under the same lock.
+	frameMu   sync.Mutex
+	frameSize image.Point
+	frameCols int
+	tiles     []*PageTile
+	pending   damageRects // changed since the last TakeCompositorFrame
+	seq       uint64
 	// layers are the scroll layers of the last commit (page_scroll_layer.go);
 	// layersSig detects a change worth a commit of its own.
 	layers    []ScrollLayerFrame
 	layersSig string
-	taken     uint64 // seq of the last TakeFrame
+	taken     uint64 // seq of the last TakeCompositorFrame
 	meta      PageMeta
 	// committedThisStep: presentCPU ran during the current Step.
 	committedThisStep bool
+	// pinned: the commit whose scroll layer buffers the host still reads
+	// (pinLayers); 0 for none. Under frameMu.
+	pinned uint64
+	// held: the last painted frame was kept out of the commits
+	// (Window.HoldCommit); the next one is committed whole. Page thread.
+	held bool
 	// Retained overlay draws (page_host_retained.go): the page thread's
 	// sink state, and what the last commits hand the host.
 	retained      retainedState
@@ -538,20 +548,35 @@ func (h *PageHost) noteTitle(title string) {
 	}
 }
 
-// commitPixels is presentCPU: copy the damaged area of the finished frame
-// into the store and tell the host. Page thread.
+// commitPixels is presentCPU: make new tiles of the damaged part of the
+// finished frame and tell the host. Page thread.
 //
-// rects, when set, are the separate rectangles of damage: only they are
-// copied and reported, so the view re-uploads the tiles they touch rather
-// than every tile under their bounding box (a spinner in one corner and a
-// caret in another used to re-upload most of the page each frame).
+// rects, when set, are the separate rectangles of damage: only the tiles
+// they touch are looked at. A tile whose pixels came out the same as the
+// one committed before (a repaint that changed nothing there) is kept: no
+// new resource, nothing for the host to upload.
 func (h *PageHost) commitPixels(img *image.RGBA, damage image.Rectangle, rects []image.Rectangle) {
 	if img == nil {
 		return
 	}
 	b := img.Bounds()
+	size := b.Size()
+	if w := h.win; w != nil && w.holdCommit {
+		w.holdCommit = false
+		if !h.held {
+			// Not this frame: all of the window again, then that one —
+			// whatever it asks (never two holds in a row).
+			h.held = true
+			w.PostJob(func() { w.InvalidateCompositeRect(Rect{W: w.lastSize.W, H: w.lastSize.H}) })
+			return
+		}
+	}
+	if h.held {
+		h.held = false
+		damage, rects = b, nil
+	}
 	h.frameMu.Lock()
-	if h.retained.redraw && h.store != nil && h.store.Bounds() == b {
+	if h.retained.redraw && h.tiles != nil && h.frameSize == size {
 		// A redraw-only frame: the pixels did not change, the host replays
 		// the retained draws.
 		h.takeRetainedLocked()
@@ -562,8 +587,12 @@ func (h *PageHost) commitPixels(img *image.RGBA, damage image.Rectangle, rects [
 		h.notifyFrame()
 		return
 	}
-	if h.store == nil || h.store.Bounds() != b {
-		h.store = image.NewRGBA(b)
+	if h.tiles == nil || h.frameSize != size {
+		releaseTiles(h.tiles)
+		h.frameSize = size
+		h.frameCols = (size.X + pageTileSize - 1) / pageTileSize
+		h.tiles = make([]*PageTile, h.frameCols*((size.Y+pageTileSize-1)/pageTileSize))
+		h.pending.reset()
 		damage, rects = b, nil
 	}
 	if damage.Empty() {
@@ -573,10 +602,30 @@ func (h *PageHost) commitPixels(img *image.RGBA, damage image.Rectangle, rects [
 	if rects == nil {
 		rects = []image.Rectangle{damage}
 	}
+	// What each touched tile's damage is, then one look per tile.
+	touched := map[int]image.Rectangle{}
 	for _, r := range rects {
-		r = r.Intersect(b)
-		copyRGBARect(h.store, img, r)
-		h.pending.add(r)
+		eachTileIn(size, h.frameCols, r.Intersect(b).Sub(b.Min), func(i int, part image.Rectangle, _ image.Point) {
+			touched[i] = touched[i].Union(part)
+		})
+	}
+	order := make([]int, 0, len(touched))
+	for i := range touched {
+		order = append(order, i)
+	}
+	sort.Ints(order)
+	for _, i := range order {
+		part := touched[i]
+		tr := pageTileRect(i%h.frameCols, i/h.frameCols, size)
+		src := tr.Add(b.Min)
+		if old := h.tiles[i]; old != nil {
+			if old.holds(img, src) {
+				continue
+			}
+			old.release()
+		}
+		h.tiles[i] = newPageTile(img, src)
+		h.pending.add(part)
 	}
 	h.publishLayersLocked()
 	h.takeRetainedLocked()
@@ -639,7 +688,7 @@ func (h *PageHost) commitLayersIfChanged() {
 	sig := scrollLayersSig(layers)
 	h.frameMu.Lock()
 	meta := h.win.pageMeta()
-	if h.store == nil || sig == h.layersSig && meta == h.meta && !st.changed && !st.redraw && len(st.forget) == 0 {
+	if h.tiles == nil || sig == h.layersSig && meta == h.meta && !st.changed && !st.redraw && len(st.forget) == 0 {
 		h.frameMu.Unlock()
 		return
 	}
@@ -653,8 +702,8 @@ func (h *PageHost) commitLayersIfChanged() {
 func scrollLayersSig(ls []ScrollLayerFrame) string {
 	var b []byte
 	for _, l := range ls {
-		b = fmt.Appendf(b, "%p|%v|%v|%v|%v|%d|%v|%d|%d;", l.Key, l.Viewport, l.Offset, l.Max, l.Composited,
-			len(l.Tiles), l.Origin, l.Applied, len(l.Covers))
+		b = fmt.Appendf(b, "%p|%v|%v|%v|%v|%d|%v|%d|%d|%v;", l.Key, l.Viewport, l.Offset, l.Max, l.Composited,
+			len(l.Tiles), l.Origin, l.Applied, len(l.Covers), l.Hole)
 	}
 	return string(b)
 }
@@ -673,61 +722,38 @@ func (h *PageHost) SetScrollLayerOffset(key any, x, y float32, seq uint64) {
 	})
 }
 
-// PageFrameUpdate is what TakeFrame hands the host.
-type PageFrameUpdate struct {
-	// Image is the host's copy of the frame (the buffer passed in, or a
-	// new one when the size changed); Changed the device pixels that
-	// differ from what it held before.
-	Image   *image.RGBA
-	Changed image.Rectangle
-	// ChangedRects are the separate rectangles Changed bounds (only they
-	// were copied; see damageRects).
-	ChangedRects []image.Rectangle
-	// Seq numbers commits; Layers are the scroll layers of the latest.
-	Seq    uint64
-	Layers []ScrollLayerFrame
-	// Draws are the committed overlay draws (DrawsSeq changes with them);
-	// Redraw asks the host to replay them; Forget lists keys whose host
-	// textures can go (page_host_retained.go).
-	Draws    []PageRetainedDraw
-	DrawsSeq uint64
-	Redraw   bool
-	Forget   []any
-	Meta     PageMeta
-}
-
-// TakeFrame copies what changed since the last TakeFrame into dst (which
-// it reallocates when the frame size changed) and returns it with the
-// latest scroll layers. ok is false when nothing was committed since the
-// last call. Safe from any goroutine; holds the commit lock only for the
-// copy.
-func (h *PageHost) TakeFrame(dst *image.RGBA) (u PageFrameUpdate, ok bool) {
+// TakeCompositorFrame returns the latest committed frame — its tiles by
+// reference, the rectangles that changed since the frame taken before, the
+// scroll layers and overlay draws — or ok false when nothing was committed
+// since the last call. The caller owns the frame's tile references and
+// must Release it when it stops drawing from it. Safe from any goroutine;
+// nothing is copied.
+func (h *PageHost) TakeCompositorFrame() (f PageCompositorFrame, ok bool) {
 	h.frameMu.Lock()
 	defer h.frameMu.Unlock()
-	u = PageFrameUpdate{Image: dst, Seq: h.seq, Layers: h.layers, Draws: h.draws, DrawsSeq: h.drawsSeq, Meta: h.meta}
-	if h.store == nil || h.seq == h.taken {
-		return u, false
+	if h.tiles == nil || h.seq == h.taken {
+		return PageCompositorFrame{Seq: h.seq}, false
 	}
 	h.taken = h.seq
-	u.Redraw, h.redrawPending = h.redrawPending, false
-	u.Forget, h.forgetPending = h.forgetPending, nil
-	b := h.store.Bounds()
-	if dst == nil || dst.Bounds() != b {
-		dst = image.NewRGBA(b)
-		MarkImageVolatile(dst)
-		h.pending.reset()
-		h.pending.add(b)
+	f = PageCompositorFrame{
+		Seq: h.seq, Size: h.frameSize, Cols: h.frameCols,
+		Layers: h.layers, Draws: h.draws, DrawsSeq: h.drawsSeq, Meta: h.meta,
 	}
-	u.Image = dst
+	f.Tiles = make([]*PageTile, len(h.tiles))
+	for i, t := range h.tiles {
+		t.retain()
+		f.Tiles[i] = t
+	}
+	f.Redraw, h.redrawPending = h.redrawPending, false
+	f.Forget, h.forgetPending = h.forgetPending, nil
 	if len(h.pending.r) > 0 {
-		u.ChangedRects = append([]image.Rectangle(nil), h.pending.r...)
-		for _, r := range u.ChangedRects {
-			u.Changed = u.Changed.Union(r)
-			copyRGBARect(dst, h.store, r)
+		f.ChangedRects = append([]image.Rectangle(nil), h.pending.r...)
+		for _, r := range f.ChangedRects {
+			f.Changed = f.Changed.Union(r)
 		}
 		h.pending.reset()
 	}
-	return u, true
+	return f, true
 }
 
 // FrameSeq is the number of frames committed so far.
@@ -737,20 +763,40 @@ func (h *PageHost) FrameSeq() uint64 {
 	return h.seq
 }
 
-// Snapshot returns a copy of the last committed frame (nil before the
-// first). Safe from any goroutine.
+// Snapshot returns the page's last committed frame as one image (nil
+// before the first): the frame's pixels over the content of the scroll
+// layers it left holes for, as a host shows it. Safe from any goroutine.
 func (h *PageHost) Snapshot() *image.RGBA {
 	h.frameMu.Lock()
 	defer h.frameMu.Unlock()
-	if h.store == nil {
+	if h.tiles == nil {
 		return nil
 	}
-	out := image.NewRGBA(h.store.Bounds())
-	copy(out.Pix, h.store.Pix)
-	return out
+	// Under the lock the page commits under: the layers' tile buffers are
+	// the committed ones, which it does not reuse before a later commit.
+	f := PageCompositorFrame{Size: h.frameSize, Cols: h.frameCols, Tiles: h.tiles, Layers: h.layers}
+	return f.Compose()
 }
 
-// damageRects is what a page changed between two TakeFrames, as separate
+// pinLayers keeps the tile buffers of the scroll layers committed at seq
+// from being reused until unpinLayers(seq): a host draw that has yet to
+// upload them (PageView's hole draw) holds them past the next frame it
+// takes. A later pin replaces an earlier one. Any goroutine.
+func (h *PageHost) pinLayers(seq uint64) {
+	h.frameMu.Lock()
+	h.pinned = seq
+	h.frameMu.Unlock()
+}
+
+func (h *PageHost) unpinLayers(seq uint64) {
+	h.frameMu.Lock()
+	if h.pinned == seq {
+		h.pinned = 0
+	}
+	h.frameMu.Unlock()
+}
+
+// damageRects is what a page changed between two TakeCompositorFrames, as separate
 // rectangles: cc's InvalidationRegion, which keeps up to 256
 // (kMaxInvalidationRectCount) and past that becomes its bounds, and whose
 // rectangles PictureLayerTiling::Invalidate applies one by one, so only the
@@ -779,19 +825,6 @@ func (d *damageRects) add(n image.Rectangle) {
 		b = b.Union(r)
 	}
 	d.r = append(d.r[:0], b)
-}
-
-func copyRGBARect(dst, src *image.RGBA, r image.Rectangle) {
-	r = r.Intersect(dst.Bounds()).Intersect(src.Bounds())
-	if r.Empty() {
-		return
-	}
-	n := r.Dx() * 4
-	for y := r.Min.Y; y < r.Max.Y; y++ {
-		di := dst.PixOffset(r.Min.X, y)
-		si := src.PixOffset(r.Min.X, y)
-		copy(dst.Pix[di:di+n], src.Pix[si:si+n])
-	}
 }
 
 // stepOnThread runs one frame of the page Window.
@@ -842,7 +875,7 @@ func (h *PageHost) stepOnThread() {
 	h.frameMu.Unlock()
 	// A paint pacing deferred owes the layers' content: committing their
 	// new offsets now would show tiles not painted yet.
-	if !painted && !w.paintDeferred {
+	if !painted && !w.paintDeferred && !h.held {
 		h.commitLayersIfChanged()
 	}
 }
@@ -909,6 +942,19 @@ func FramesClose(a, b *image.RGBA, tol uint8) (bad int, ok bool) {
 
 // TakeFrameLayersForTest returns the scroll layers of the latest commit
 // and its sequence number, without consuming the frame.
+// FrameAndLayersForTest returns the last committed frame's own pixels —
+// without the content of the scroll layers it left holes for — and the
+// layers of the same commit.
+func (h *PageHost) FrameAndLayersForTest() (*image.RGBA, []ScrollLayerFrame) {
+	h.frameMu.Lock()
+	defer h.frameMu.Unlock()
+	if h.tiles == nil {
+		return nil, nil
+	}
+	f := PageCompositorFrame{Size: h.frameSize, Cols: h.frameCols, Tiles: h.tiles}
+	return f.Flatten(), h.layers
+}
+
 func (h *PageHost) TakeFrameLayersForTest() ([]ScrollLayerFrame, uint64) {
 	h.frameMu.Lock()
 	defer h.frameMu.Unlock()

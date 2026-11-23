@@ -3,6 +3,8 @@ package gfx
 import (
 	"image"
 	"math"
+	"runtime"
+	"sync"
 )
 
 // ColorFilter transforms every pixel of a source buffer through a
@@ -485,6 +487,103 @@ func downsampleRGBA(src *image.RGBA, k int) *image.RGBA {
 // target) back up to bounds with bilinear filtering between block centers,
 // clamping at the edges.
 func upsampleRGBA(small *image.RGBA, bounds image.Rectangle, k int) *image.RGBA {
+	if k == 2 || k == 4 || k == 8 {
+		return upsampleRGBAFixed(small, bounds, k)
+	}
+	return upsampleRGBAFloat(small, bounds, k)
+}
+
+// upsampleRGBAFixed is upsampleRGBA for a power-of-two k in 8.8 fixed
+// point. The bilinear weights are then multiples of 1/(2k) — exact in 8
+// bits — so every output byte equals the float version's (which a test
+// pins); it runs several times faster, which matters to a backdrop blur
+// repainted on every scroll frame.
+func upsampleRGBAFixed(small *image.RGBA, bounds image.Rectangle, k int) *image.RGBA {
+	dst := GetRGBA(bounds, false) // every pixel written
+	sw, sh := small.Bounds().Dx(), small.Bounds().Dy()
+	w, h := bounds.Dx(), bounds.Dy()
+	// Per target column / row: the two source indexes and the weight of
+	// the second, in 1/256.
+	axis := func(n, sn int) (a, b []int32, t []uint32) {
+		a, b, t = make([]int32, n), make([]int32, n), make([]uint32, n)
+		for i := 0; i < n; i++ {
+			// f = (i + 0.5)/k - 0.5, in units of 1/(2k).
+			f2 := 2*i + 1 - k
+			i0 := f2 / (2 * k)
+			if f2 < 0 {
+				i0 = -1
+			}
+			t[i] = uint32((f2 - i0*2*k) * 256 / (2 * k))
+			a[i], b[i] = int32(clampInt(i0, 0, sn-1)), int32(clampInt(i0+1, 0, sn-1))
+		}
+		return
+	}
+	xa, xb, tx := axis(w, sw)
+	ya, yb, ty := axis(h, sh)
+	sp := small.Pix
+	base := small.PixOffset(small.Rect.Min.X, small.Rect.Min.Y)
+	rows := func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			ra := sp[base+int(ya[y])*small.Stride:]
+			rb := sp[base+int(yb[y])*small.Stride:]
+			wy := ty[y]
+			vy := 256 - wy
+			o := dst.PixOffset(bounds.Min.X, bounds.Min.Y+y)
+			out := dst.Pix[o : o+w*4 : o+w*4]
+			for x := 0; x < w; x++ {
+				pa, pb := int(xa[x])*4, int(xb[x])*4
+				wx := tx[x]
+				vx := 256 - wx
+				a0, a1 := ra[pa:pa+4:pa+4], ra[pb:pb+4:pb+4]
+				b0, b1 := rb[pa:pa+4:pa+4], rb[pb:pb+4:pb+4]
+				d := out[x*4 : x*4+4 : x*4+4]
+				d[0] = uint8(((uint32(a0[0])*vx+uint32(a1[0])*wx)*vy + (uint32(b0[0])*vx+uint32(b1[0])*wx)*wy + 32768) >> 16)
+				d[1] = uint8(((uint32(a0[1])*vx+uint32(a1[1])*wx)*vy + (uint32(b0[1])*vx+uint32(b1[1])*wx)*wy + 32768) >> 16)
+				d[2] = uint8(((uint32(a0[2])*vx+uint32(a1[2])*wx)*vy + (uint32(b0[2])*vx+uint32(b1[2])*wx)*wy + 32768) >> 16)
+				d[3] = uint8(((uint32(a0[3])*vx+uint32(a1[3])*wx)*vy + (uint32(b0[3])*vx+uint32(b1[3])*wx)*wy + 32768) >> 16)
+			}
+		}
+	}
+	// Rows are independent: a large target is filled in parallel bands.
+	ParallelRows(w, h, rows)
+	return dst
+}
+
+// parallelBandPixels is the least work worth a goroutine of its own: a
+// band of this many pixels takes a few hundred microseconds, well over
+// what starting a goroutine and waking a thread for it costs. Bands of 32
+// rows — 0.1 ms each on a sticky header's backdrop, filtered on every
+// scroll frame — spent more in the scheduler than in the filter.
+const parallelBandPixels = 1 << 18
+
+// ParallelRows calls rows(y0, y1) over [0, h) for an image w wide: once
+// when it is small, otherwise in bands run in parallel — as many as there
+// are processors, each at least parallelBandPixels. The bands must be
+// independent.
+func ParallelRows(w, h int, rows func(y0, y1 int)) {
+	n := w * h / parallelBandPixels
+	if p := runtime.GOMAXPROCS(0); n > p {
+		n = p
+	}
+	if n < 2 || h < 2*n {
+		rows(0, h)
+		return
+	}
+	band := (h + n - 1) / n
+	var wg sync.WaitGroup
+	for y := band; y < h; y += band {
+		y0, y1 := y, min(y+band, h)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rows(y0, y1)
+		}()
+	}
+	rows(0, min(band, h)) // the first band on this goroutine
+	wg.Wait()
+}
+
+func upsampleRGBAFloat(small *image.RGBA, bounds image.Rectangle, k int) *image.RGBA {
 	dst := GetRGBA(bounds, false) // every pixel written
 	sw, sh := small.Bounds().Dx(), small.Bounds().Dy()
 	inv := 1 / float32(k)

@@ -111,6 +111,14 @@ type FrameTimer interface {
 	FrameTime() time.Time
 }
 
+// CompositorOverlayRenderer reports whether the last frame shows a
+// compositor-safe overlay draw (QueueCompositorOverlayDraw) inside the
+// frame: something is animating by a curve of time, and replaying the
+// retained draws at a later frame time shows its next frame. Any thread.
+type CompositorOverlayRenderer interface {
+	CompositorOverlaysShown() bool
+}
+
 // CompositorRenderer is a renderer whose compositor-safe overlay draws can
 // be presented from another thread.
 type CompositorRenderer interface {

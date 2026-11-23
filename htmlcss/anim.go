@@ -848,8 +848,9 @@ func (a *runAnimation) compileFrames(fs float32) *compiledFrames {
 
 // sample interpolates the compiled frames at progress p, like
 // keyframeValue for every property the frames set.
-func (c *compiledFrames) sample(frames []keyframe, p float64, sp animSpec, cs *ComputedStyle) map[string]animVal {
-	out := make(map[string]animVal, len(c.props))
+// sampleInto writes the values of the animation's properties at progress
+// p into out (over what an earlier animation put there).
+func (c *compiledFrames) sampleInto(out map[string]animVal, frames []keyframe, p float64, sp animSpec, cs *ComputedStyle) {
 	for j, prop := range c.props {
 		lo, hi := -1, -1
 		for i := range frames {
@@ -888,7 +889,6 @@ func (c *compiledFrames) sample(frames []keyframe, p float64, sp animSpec, cs *C
 		}
 		out[prop] = lerpVal(prop, loV, hiV, ease(t))
 	}
-	return out
 }
 
 // setSpec takes a restyled spec for a running animation. A play-state
@@ -909,6 +909,9 @@ type elAnimations struct {
 	anims      []*runAnimation
 	registered bool
 	cur        map[string]animVal // what is on screen for animated props
+	// over is the tick's merged animated values, kept between ticks so a
+	// running animation samples without allocating (tickAnimations).
+	over map[string]animVal
 	changed    bool               // the last tick changed cur (Tick damages only then)
 	// sized marks width / height the animations have written a length
 	// to (and must put back when they let go).
@@ -1227,17 +1230,18 @@ func (e *El) tickAnimations(now time.Time) bool {
 	st.sameFrame = now.Equal(st.lastTick)
 	st.lastTick = now
 	fs := cs.FontSize
-	over := map[string]animVal{}
+	if st.over == nil {
+		st.over = map[string]animVal{}
+	}
+	over := st.over
+	clear(over)
 	// Animations first; transitions override them.
 	running := false
 	for _, a := range st.anims {
 		if a.ended && a.spec.fill != "forwards" && a.spec.fill != "both" {
 			continue
 		}
-		vals, active, ended := e.sampleAnimation(a, now, fs)
-		for p, v := range vals {
-			over[p] = v
-		}
+		active, ended := e.sampleAnimation(a, now, fs, over)
 		// A paused animation holds its sampled values and needs no frames
 		// until animation-play-state resumes it (updateAnimations then
 		// registers the animator again), as in a browser.
@@ -1293,9 +1297,9 @@ func (e *El) tickAnimations(now time.Time) bool {
 	return !running
 }
 
-// sampleAnimation computes an animation's property values at now, firing
-// its start / iteration / end events.
-func (e *El) sampleAnimation(a *runAnimation, now time.Time, fs float32) (map[string]animVal, bool, bool) {
+// sampleAnimation writes an animation's property values at now into out,
+// firing its start / iteration / end events.
+func (e *El) sampleAnimation(a *runAnimation, now time.Time, fs float32, out map[string]animVal) (active, ended bool) {
 	sp := a.spec
 	el := now.Sub(a.start) - sp.delay
 	if sp.paused {
@@ -1303,9 +1307,9 @@ func (e *El) sampleAnimation(a *runAnimation, now time.Time, fs float32) (map[st
 	}
 	if el < 0 {
 		if sp.fill == "backwards" || sp.fill == "both" {
-			return a.compileFrames(fs).sample(a.frames, 0, sp, e.lastCS), false, false
+			a.compileFrames(fs).sampleInto(out, a.frames, 0, sp, e.lastCS)
 		}
-		return nil, false, false
+		return false, false
 	}
 	quiet := e.anim != nil && e.anim.quiet
 	if !a.startSent && !quiet {
@@ -1324,9 +1328,9 @@ func (e *El) sampleAnimation(a *runAnimation, now time.Time, fs float32) (map[st
 		}
 		if sp.fill == "forwards" || sp.fill == "both" {
 			iter := math.Max(sp.iterations, 1)
-			return a.compileFrames(fs).sample(a.frames, progressAt(1, iter-1, sp.direction), sp, e.lastCS), false, true
+			a.compileFrames(fs).sampleInto(out, a.frames, progressAt(1, iter-1, sp.direction), sp, e.lastCS)
 		}
-		return nil, false, true
+		return false, true
 	}
 	iterF := float64(el) / float64(dur)
 	iter := math.Floor(iterF)
@@ -1335,7 +1339,8 @@ func (e *El) sampleAnimation(a *runAnimation, now time.Time, fs float32) (map[st
 		e.animEvent("animationiteration", sp.name, iter*dur.Seconds())
 	}
 	p := progressAt(iterF-iter, iter, sp.direction)
-	return a.compileFrames(fs).sample(a.frames, p, sp, e.lastCS), true, false
+	a.compileFrames(fs).sampleInto(out, a.frames, p, sp, e.lastCS)
+	return true, false
 }
 
 // progressAt maps an iteration's local progress through the direction.

@@ -26,6 +26,7 @@ type tileDebug struct {
 	waits                 int
 	waitTime              time.Duration
 	inPlace, staleRasters int
+	coverRasters          int // cover boxes rastered as layers (scroll_cover.go)
 	tiles                 int
 	// invalid counts why whole caches were invalidated (phase, layers,
 	// window-wide damage, large damage per tile).
@@ -58,9 +59,9 @@ func flushTileDebug() {
 		return
 	}
 	r := func(x time.Duration) time.Duration { return x.Round(100 * time.Microsecond) }
-	log.Printf("qui/tiles: frames=%d tiles=%d records=%d in %v rasters=%d in %v (workers) waits=%d in %v inplace=%d stale=%d bypass=%s invalid=%v",
+	log.Printf("qui/tiles: frames=%d tiles=%d records=%d in %v rasters=%d in %v (workers) waits=%d in %v inplace=%d stale=%d covers=%d bypass=%s invalid=%v",
 		d.frames, d.tiles, d.records, r(d.recordTime), d.rasters, r(d.rasterTime), d.waits, r(d.waitTime),
-		d.inPlace, d.staleRasters, fmt.Sprint(d.bypass), d.invalid)
+		d.inPlace, d.staleRasters, d.coverRasters, fmt.Sprint(d.bypass), d.invalid)
 	*d = tileDebug{start: now, bypass: map[string]int{}, invalid: map[string]int{}}
 }
 

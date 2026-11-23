@@ -28,11 +28,24 @@ func (s *ScrollView) scrolled(dx, dy float32) {
 			before = append(before, PaintBoundsInWindow(w))
 		}
 	}
-	// Re-placing the boxes moves them over unchanged content.
-	if win := s.Window(); win != nil {
+	// Re-placing the boxes moves them over unchanged content. In a frame
+	// that leaves the content to the host they are over the same
+	// transparent pixels wherever they stay put on screen — the layout of
+	// a stuck sticky header changes by the scroll, its place in the window
+	// does not — so nothing is invalidated for the re-placement itself:
+	// holeScrolled repaints the boxes that did move.
+	if win := s.Window(); win != nil && blit && s.holed {
+		win.WithoutInvalidation(s.placeViewportBoxes)
+	} else if win != nil {
 		win.CompositeOnly(s.placeViewportBoxes)
 	} else {
 		s.placeViewportBoxes()
+	}
+	if blit && s.holed {
+		// The content is not in the frame (scroll_hole.go): no pixel of it
+		// moves there.
+		s.holeScrolled(dx, dy, before)
+		return
 	}
 	if !blit || !s.blitScroll(dx, dy, before) {
 		s.Invalidate()

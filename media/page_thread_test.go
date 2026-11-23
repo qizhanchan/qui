@@ -98,9 +98,11 @@ func TestFrameViewOnPageThreadCompositesInHost(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 		r.mu.Lock()
 		for k, d := range r.draws {
-			// Not the page's own draw, nor the page view's frame tiles
-			// (RFC 0007 C1), which composite under the window's 2D layer.
-			if _, page := k.(*FrameView); !page && fmt.Sprintf("%T", k) != "qui.pageTilesDrawKey" {
+			// Not the page's own draw, nor the page view's own draws — its
+			// frame tiles and the content of its scroll layers (RFC 0007),
+			// which composite under the window's 2D layer.
+			name := fmt.Sprintf("%T", k)
+			if _, page := k.(*FrameView); !page && name != "qui.pageTilesDrawKey" && name != "qui.pageHolesDrawKey" {
 				fn = d
 			}
 		}

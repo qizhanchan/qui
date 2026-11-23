@@ -305,6 +305,13 @@ func (s *ScrollView) layerCovers(layers []cacheLayer) []cacheLayer {
 				if coveredBy(found, w) {
 					continue // drawn with its ancestor
 				}
+				if coveredBy(isLayer, w) {
+					// Inside another layer of this frame (the second row of a
+					// two-row marquee sliding in over the first): that layer
+					// draws it, in paint order — as a compositor's layers
+					// each paint their own subtree.
+					continue
+				}
 				if !PaintBoundsInWindow(w).Intersects(la) {
 					continue
 				}
@@ -322,6 +329,10 @@ func (s *ScrollView) layerCovers(layers []cacheLayer) []cacheLayer {
 				continue
 			}
 			if isWidgetHiddenOrCollapsed(w) {
+				continue
+			}
+			if coveredBy(isLayer, w) {
+				delete(found, w) // its ancestor became a layer: drawn with it
 				continue
 			}
 			p, pok := s.contentPath(w)
@@ -699,12 +710,31 @@ func childContentDamaged(win *Window, child Widget, pb Rect) bool {
 	return false
 }
 
-// childRasterBudget bounds the bitmaps one layer keeps. A layer cycles
-// through its children (a marquee shows the same photos over and over),
-// so keeping them all — like a compositor keeping a layer's tiles within
-// its memory budget — makes every later pass free; only beyond the budget
-// are the least recently drawn ones (idle for childRasterIdle) dropped.
-const childRasterBudget = 64 << 20
+// A layer cycles through its children (a marquee shows the same photos
+// over and over), so keeping their bitmaps — like a compositor keeping a
+// layer's tiles within its memory budget — makes every later pass free.
+// How many it keeps is the window's tile budget's to say (qui.TileBudget):
+// those drawn lately are what the layer needs now; the others, idle for
+// childRasterIdle, are "far" tiles, kept in what the budget has left.
+
+// dropChildRasters gives back every bitmap of the layer (its window's
+// tiles are evicted).
+func (b *Box) dropChildRasters() {
+	win := b.Window()
+	for w, cr := range b.childRasters {
+		cr.pending.Cancel()
+		if win != nil {
+			win.ForgetRetainedDraw(cr)
+		}
+		delete(b.childRasters, w)
+	}
+	if win != nil {
+		win.TileBudget().Release(b)
+	}
+	if debugMem {
+		memNote("layer-children", b, 0, 0)
+	}
+}
 
 // evictChildRasters drops the least recently used bitmaps while the layer
 // is over its budget.
@@ -722,7 +752,20 @@ func (b *Box) evictChildRasters() {
 			memNote("layer-children", b, t, len(b.childRasters))
 		}()
 	}
-	if total <= childRasterBudget {
+	now := time.Now()
+	win := b.Window()
+	limit := total
+	if win != nil {
+		used := 0
+		for _, cr := range b.childRasters {
+			if now.Sub(cr.lastUsed) <= childRasterIdle {
+				used += cr.bytes()
+			}
+		}
+		_, farOK := win.TileBudget().Reserve(b, int64(used), 0, int64(total-used))
+		limit = used + int(farOK)
+	}
+	if total <= limit {
 		return
 	}
 	type aged struct {
@@ -734,10 +777,8 @@ func (b *Box) evictChildRasters() {
 		list = append(list, aged{w, cr})
 	}
 	slices.SortFunc(list, func(x, y aged) int { return x.cr.lastUsed.Compare(y.cr.lastUsed) })
-	now := time.Now()
-	win := b.Window()
 	for _, a := range list {
-		if total <= childRasterBudget || now.Sub(a.cr.lastUsed) <= childRasterIdle {
+		if total <= limit || now.Sub(a.cr.lastUsed) <= childRasterIdle {
 			break
 		}
 		delete(b.childRasters, a.w)

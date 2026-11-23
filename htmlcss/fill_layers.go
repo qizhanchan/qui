@@ -298,15 +298,7 @@ func (s fillLayersShader) ColorAt(x, y float32) qui.Color {
 			continue
 		}
 		covered = true
-		if m := s.layers[i].blend; m != qui.BlendSrcOver && out.A > 0 {
-			// Cs' = (1 − αb)·Cs + αb·B(Cb, Cs), then source-over.
-			bl := qui.BlendColors(m, [3]float32{c.R, c.G, c.B}, [3]float32{out.R, out.G, out.B})
-			c.R = (1-out.A)*c.R + out.A*bl[0]
-			c.G = (1-out.A)*c.G + out.A*bl[1]
-			c.B = (1-out.A)*c.B + out.A*bl[2]
-		}
-		alpha := c.A + out.A*(1-c.A)
-		out = qui.Color{R: (c.R*c.A + out.R*out.A*(1-c.A)) / alpha, G: (c.G*c.A + out.G*out.A*(1-c.A)) / alpha, B: (c.B*c.A + out.B*out.A*(1-c.A)) / alpha, A: alpha}
+		out = layerOver(out, c, s.layers[i].blend)
 	}
 	if !covered {
 		return qui.Color{} // the background color paints there itself
@@ -322,7 +314,7 @@ func (l *fillLayerPaint) colorAt(x, y float32) (qui.Color, bool) {
 	if r := min(l.radius, min(a.W, a.H)/2); r > 0 {
 		cx := max(a.X+r, min(x, a.X+a.W-r))
 		cy := max(a.Y+r, min(y, a.Y+a.H-r))
-		if (x-cx)*(x-cx)+(y-cy)*(y-cy) > r*r {
+		if (cx != x || cy != y) && outsideCorner(x, y, cx, cy, r) {
 			return qui.Color{}, false
 		}
 	}
@@ -330,21 +322,132 @@ func (l *fillLayerPaint) colorAt(x, y float32) (qui.Color, bool) {
 	if t.W <= 0 || t.H <= 0 {
 		return qui.Color{}, false
 	}
-	wrap := func(v, start, size, step float32, repeat bool) (float32, bool) {
-		if repeat {
-			off := v - start - float32(math.Floor(float64((v-start)/step)))*step
-			return start + off, off < size
-		}
-		return v, v >= start && v < start+size
-	}
 	var ok bool
-	if x, ok = wrap(x, t.X, t.W, l.stepX, l.repX); !ok {
+	if x, ok = wrapAxis(x, t.X, t.W, l.stepX, l.repX); !ok {
 		return qui.Color{}, false
 	}
-	if y, ok = wrap(y, t.Y, t.H, l.stepY, l.repY); !ok {
+	if y, ok = wrapAxis(y, t.Y, t.H, l.stepY, l.repY); !ok {
 		return qui.Color{}, false
 	}
 	return l.shader.ColorAt(x, y), true
+}
+
+// layerOver composites layer color c (straight alpha, with blend mode m)
+// over out. One function, not inlined, for the point and the row samplers:
+// the compiler may fuse a multiply and an add differently at each place an
+// expression is inlined, and the two must give the same bits.
+//
+//go:noinline
+func layerOver(out, c qui.Color, m qui.BlendMode) qui.Color {
+	if m != qui.BlendSrcOver && out.A > 0 {
+		// Cs' = (1 − αb)·Cs + αb·B(Cb, Cs), then source-over.
+		bl := qui.BlendColors(m, [3]float32{c.R, c.G, c.B}, [3]float32{out.R, out.G, out.B})
+		c.R = (1-out.A)*c.R + out.A*bl[0]
+		c.G = (1-out.A)*c.G + out.A*bl[1]
+		c.B = (1-out.A)*c.B + out.A*bl[2]
+	}
+	alpha := c.A + out.A*(1-c.A)
+	return qui.Color{R: (c.R*c.A + out.R*out.A*(1-c.A)) / alpha, G: (c.G*c.A + out.G*out.A*(1-c.A)) / alpha, B: (c.B*c.A + out.B*out.A*(1-c.A)) / alpha, A: alpha}
+}
+
+// outsideCorner reports whether (x, y) lies outside the circle of radius r
+// around (cx, cy). Not inlined, like layerOver.
+//
+//go:noinline
+func outsideCorner(x, y, cx, cy, r float32) bool {
+	return (x-cx)*(x-cx)+(y-cy)*(y-cy) > r*r
+}
+
+// wrapAxis maps a coordinate into the first tile along one axis: v as it
+// is when the tile does not repeat, otherwise its place in the tile it
+// falls in; false when v is in no tile (past a single one, or in the gap
+// between spaced ones). Not inlined, like layerOver.
+//
+//go:noinline
+func wrapAxis(v, start, size, step float32, repeat bool) (float32, bool) {
+	if repeat {
+		off := v - start - float32(math.Floor(float64((v-start)/step)))*step
+		return start + off, off < size
+	}
+	return v, v >= start && v < start+size
+}
+
+// ColorsAt implements qui.BatchShader. A rasterizer samples a row at a
+// time: what depends only on the row — whether it crosses a layer's clip
+// at all, which row of the layer's tile it is — is worked out once per
+// layer instead of once per pixel, and the layers are composited pixel by
+// pixel with the arithmetic of ColorAt, so the colors are the same.
+func (s fillLayersShader) ColorsAt(pts []qui.Point, out []qui.Color) {
+	n := len(pts)
+	if n == 0 {
+		return
+	}
+	y := pts[0].Y
+	for _, p := range pts[1:] {
+		if p.Y != y { // not a row (a rotated fill)
+			for i, p := range pts {
+				out[i] = s.ColorAt(p.X, p.Y)
+			}
+			return
+		}
+	}
+	var stack [512]bool
+	covered := stack[:0]
+	if n <= len(stack) {
+		covered = stack[:n]
+	} else {
+		covered = make([]bool, n)
+	}
+	for i := 0; i < n; i++ {
+		out[i] = s.base
+	}
+	for li := len(s.layers) - 1; li >= 0; li-- {
+		l := &s.layers[li]
+		a := l.clip
+		if y < a.Y || y >= a.Y+a.H {
+			continue
+		}
+		t := l.tile
+		if t.W <= 0 || t.H <= 0 {
+			continue
+		}
+		ty, ok := wrapAxis(y, t.Y, t.H, l.stepY, l.repY)
+		if !ok {
+			continue
+		}
+		r := min(l.radius, min(a.W, a.H)/2)
+		var cy float32
+		if r > 0 {
+			cy = max(a.Y+r, min(y, a.Y+a.H-r))
+		}
+		for i := 0; i < n; i++ {
+			x := pts[i].X
+			if x < a.X || x >= a.X+a.W {
+				continue
+			}
+			if r > 0 {
+				cx := max(a.X+r, min(x, a.X+a.W-r))
+				if (cx != x || cy != y) && outsideCorner(x, y, cx, cy, r) {
+					continue
+				}
+			}
+			tx, ok := wrapAxis(x, t.X, t.W, l.stepX, l.repX)
+			if !ok {
+				continue
+			}
+			c := l.shader.ColorAt(tx, ty)
+			if c.A <= 0 {
+				continue
+			}
+			covered[i] = true
+			out[i] = layerOver(out[i], c, l.blend)
+		}
+	}
+	for i, ok := range covered {
+		if !ok {
+			out[i] = qui.Color{} // the background color paints there itself
+		}
+	}
 }
 
 // resolveAxis places a tile of size along an axis of the positioning area

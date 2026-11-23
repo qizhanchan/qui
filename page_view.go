@@ -15,9 +15,11 @@ type PageView struct {
 	BaseWidget
 	host *PageHost
 
-	// front is the UI thread's copy of the committed frame (physical
-	// pixels), refreshed from the host's store when a commit arrives.
-	front     *image.RGBA
+	// frame is the committed frame the view shows (page_frame.go): the
+	// page's tiles by reference, replaced when a commit arrives. hasFrame
+	// is false until the first.
+	frame     PageCompositorFrame
+	hasFrame  bool
 	frontSeq  uint64
 	pulling   atomic.Bool
 	win       atomic.Pointer[Window]
@@ -36,6 +38,9 @@ type PageView struct {
 	// draws: the page's committed overlay draws (page_host_retained.go).
 	draws    []PageRetainedDraw
 	drawsSeq uint64
+	// overlayMoves: per overlay draw key, how the UI thread's scrolling
+	// moves the draw (page_view_scroll.go); read by the draws themselves.
+	overlayMoves map[any]*atomic.Pointer[overlayMove]
 
 	// meta: page state from the last commit (IME).
 	meta PageMeta
@@ -43,11 +48,17 @@ type PageView struct {
 	// previews: zoom changes the page has not committed yet
 	// (page_view_zoom.go).
 	previews []zoomPreview
+	preview  *image.RGBA // the frame flattened for drawPreview, per commit
 	markSeq  uint64
 
 	// tiles: per-tile versions of front for GPU compositing
 	// (page_view_tiles.go).
 	tiles pageTiles
+	// holes: the textures of the scroll layers composited under the frame
+	// (page_view_hole.go); scene: what the view's GPU draws show
+	// (page_view_tiles.go).
+	holes holeTextures
+	scene atomic.Pointer[gpuScene]
 }
 
 // NewPageView returns a view of h. One view per host.
@@ -76,34 +87,35 @@ func (v *PageView) frameCommitted() {
 	w.PostJob(v.pullFrame)
 }
 
-// pullFrame copies the newly committed area into front and repaints it.
+// pullFrame takes the newly committed frame and repaints what changed.
 func (v *PageView) pullFrame() {
 	v.pulling.Store(false)
 	if v.host == nil {
 		return
 	}
-	prev := v.front
-	u, ok := v.host.TakeFrame(v.front)
-	v.front = u.Image
+	u, ok := v.host.TakeCompositorFrame()
 	if !ok {
 		return
 	}
+	resized := !v.hasFrame || u.Size != v.frame.Size
+	old := v.frame
+	v.frame, v.hasFrame = u, true
+	old.Release()
 	v.frontSeq = u.Seq
 	v.meta = u.Meta
 	if v.settlePreviews(u.Meta.Mark) {
-		prev = nil // repaint everything at the committed zoom
+		resized = true // repaint everything at the committed zoom
 	}
-	v.adoptDraws(u)
-	moved := v.adoptLayers(u.Layers)
-	if prev != v.front {
-		v.noteFrontChanged(v.front.Bounds())
+	v.preview = nil
+	v.adoptDraws(&u)
+	moved, holes := v.adoptLayers(u.Layers)
+	v.syncOverlayMoves()
+	if resized || len(v.previews) > 0 {
+		v.noteFrameChanged(u.Bounds())
 		v.Invalidate()
 		return
 	}
 	rects := u.ChangedRects
-	if len(rects) == 0 && !u.Changed.Empty() {
-		rects = []image.Rectangle{u.Changed}
-	}
 	if pageDebugUploads && len(rects) > 0 {
 		px := 0
 		for _, r := range rects {
@@ -111,9 +123,27 @@ func (v *PageView) pullFrame() {
 		}
 		log.Printf("qui/uploads page commit %d: %d rects, %d px (bounds %v)", u.Seq, len(rects), px, u.Changed)
 	}
+	v.showChanges(rects, moved, holes)
+}
+
+// showChanges puts a commit's changes on screen: rects of the frame, moved
+// and holes as adoptLayers reports them.
+func (v *PageView) showChanges(rects, moved, holes []image.Rectangle) {
 	for _, r := range rects {
-		v.noteFrontChanged(r)
-		v.invalidateDevice(r)
+		v.noteFrameChanged(r)
+	}
+	if v.gpuActive() {
+		// A new scene for the same draws: nothing of the window is painted
+		// again.
+		v.sceneChanged()
+	} else {
+		v.tiles.stale = true
+		for _, r := range rects {
+			v.invalidateDevice(r)
+		}
+		for _, r := range holes {
+			v.invalidateDevice(r)
+		}
 	}
 	for _, r := range moved {
 		v.invalidateDevice(r)
@@ -163,27 +193,17 @@ func (v *PageView) Layout(r Rect) {
 
 func (v *PageView) Draw(c Canvas) {
 	b := v.Bounds()
-	if v.front == nil {
+	if !v.hasFrame {
 		c.FillRect(b, ColorWhite)
 		return
 	}
-	s := v.scale
-	if s <= 0 {
-		s = 1
-	}
-	fb := v.front.Bounds()
 	if z := v.previewRatio(); z != 1 {
 		c.FillRect(b, ColorWhite)
 		v.drawPreview(c, z)
 		return
 	}
 	if v.gpuTilesFor(c) {
-		// The page's own under draws (video) go first: the frame's
-		// tiles are composited after them, so the page's pixels —
-		// transparent where it punched a hole for the video — cover
-		// them as in the CPU blend.
-		v.queueDraws(c)
-		v.drawFrontGPU(c)
+		v.drawGPU(c)
 		c.Save()
 		c.ClipRect(b)
 		v.drawMovedLayers(c)
@@ -193,7 +213,7 @@ func (v *PageView) Draw(c Canvas) {
 	c.FillRect(b, ColorWhite)
 	c.Save()
 	c.ClipRect(b)
-	c.DrawImage(v.front, Rect{X: b.X, Y: b.Y, W: float32(fb.Dx()) / s, H: float32(fb.Dy()) / s})
+	compositeFrame(c, v.toLogical, &v.frame, v.holePlaces())
 	v.drawMovedLayers(c)
 	c.Restore()
 	v.queueDraws(c)

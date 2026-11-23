@@ -245,6 +245,20 @@ func (m movedShader) ColorAt(x, y float32) gfx.Color {
 	return m.s.ColorAt(p.X, p.Y)
 }
 
+// ColorsAt implements gfx.BatchShader.
+func (m movedShader) ColorsAt(pts []gfx.Point, out []gfx.Color) {
+	for i, p := range pts {
+		pts[i] = m.inv.TransformPoint(p)
+	}
+	if bs, ok := m.s.(gfx.BatchShader); ok {
+		bs.ColorsAt(pts, out)
+		return
+	}
+	for i, p := range pts {
+		out[i] = m.s.ColorAt(p.X, p.Y)
+	}
+}
+
 // fixedVector replays a vector source's raster from record time, so the
 // source (and its caches) is never touched off the UI thread.
 type fixedVector struct{ img image.Image }

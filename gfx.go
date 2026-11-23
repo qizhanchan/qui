@@ -169,6 +169,9 @@ type (
 	// rasterizer takes the solid-Color fast path — zero overhead vs. the
 	// pre-shader implementation.
 	Shader = gfx.Shader
+	// BatchShader is a Shader that samples many points in one call (a
+	// rasterizer hands it a row of pixels at a time).
+	BatchShader = gfx.BatchShader
 
 	// Shape is the geometric input to Canvas.DrawShape. Every concrete
 	// drawable primitive (rect, rounded rect, line, polyline, future
@@ -458,6 +461,11 @@ func BlendColors(mode BlendMode, s, b [3]float32) [3]float32 { return gfx.BlendC
 // PutPooledRGBA once nothing reads it: per-frame scratch images otherwise
 // churn the heap (and the OS, through the runtime's madvise).
 func GetPooledRGBA(r image.Rectangle, zero bool) *image.RGBA { return gfx.GetRGBA(r, zero) }
+
+// ParallelRows calls rows(y0, y1) over the h rows of an image w wide: once
+// when it is small, otherwise in independent bands run in parallel, each
+// large enough to be worth a goroutine.
+func ParallelRows(w, h int, rows func(y0, y1 int)) { gfx.ParallelRows(w, h, rows) }
 
 // PutPooledRGBA returns img's buffer to the pool.
 func PutPooledRGBA(img *image.RGBA) { gfx.PutRGBA(img) }

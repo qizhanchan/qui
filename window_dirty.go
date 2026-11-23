@@ -209,6 +209,22 @@ func (w *Window) CompositeOnly(fn func()) {
 	fn()
 }
 
+// WithoutInvalidation runs fn with the invalidations it makes dropped. For
+// a caller that moves widgets in their own coordinate space without moving
+// them on screen and invalidates what really changed itself: a scroller
+// re-placing its fixed boxes for a new offset, in a frame that does not
+// hold the scrolled content (their layout rectangles change by the scroll,
+// their pixels not at all).
+func (w *Window) WithoutInvalidation(fn func()) {
+	if w == nil {
+		fn()
+		return
+	}
+	w.noInvalidation++
+	defer func() { w.noInvalidation-- }()
+	fn()
+}
+
 // PaintSeq is the number of frames painted so far: constant while a frame
 // paints, so a widget drawn once per clip rectangle can tell the calls of
 // one frame apart from the next frame's.

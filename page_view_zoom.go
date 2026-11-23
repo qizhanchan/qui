@@ -61,14 +61,18 @@ func (v *PageView) settlePreviews(mark uint64) bool {
 
 // drawPreview draws the committed frame scaled by z. Moved scroll layers
 // and overlay draws are left out: they are placed for the unscaled frame,
-// and the page replaces the preview shortly.
+// and the page replaces the preview shortly. The frame is flattened once
+// per commit for it: scaling tile by tile would show their seams.
 func (v *PageView) drawPreview(c Canvas, z float32) {
 	b := v.Bounds()
 	s := v.pageScale()
-	fb := v.front.Bounds()
+	if v.preview == nil {
+		v.preview = v.flattened()
+	}
+	fb := v.preview.Bounds()
 	c.Save()
 	c.ClipRect(b)
-	c.DrawImage(v.front, Rect{X: b.X, Y: b.Y, W: float32(fb.Dx()) / s * z, H: float32(fb.Dy()) / s * z})
+	c.DrawImage(v.preview, Rect{X: b.X, Y: b.Y, W: float32(fb.Dx()) / s * z, H: float32(fb.Dy()) / s * z})
 	c.Restore()
 }
 

@@ -23,6 +23,17 @@ type Shader interface {
 	ColorAt(x, y float32) Color
 }
 
+// BatchShader is a Shader that samples many points in one call: out[i]
+// gets what ColorAt(pts[i].X, pts[i].Y) returns, exactly. A rasterizer
+// hands it a row of pixels at a time, which takes the per-pixel interface
+// calls — one for each shader wrapped around another — out of a fill, and
+// lets a shader do once what is the same for a whole row. ColorsAt may
+// overwrite pts.
+type BatchShader interface {
+	Shader
+	ColorsAt(pts []Point, out []Color)
+}
+
 // GradientStop is one anchor of a gradient — a position on [0, 1]
 // (with 0 meaning "at start", 1 meaning "at end") paired with the
 // color the gradient hits there. Callers are expected to supply

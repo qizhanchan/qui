@@ -136,6 +136,15 @@ func (c contractSurface) wantFrames(on bool) bool {
 	}
 	return false
 }
+
+// vsyncInfo forwards to backends with a display-refresh clock
+// (contract.VsyncSource).
+func (c contractSurface) vsyncInfo() (age, period time.Duration, seq uint64, ok bool) {
+	if v, ok := c.s.(contract.VsyncSource); ok {
+		return v.VsyncInfo()
+	}
+	return 0, 0, 0, false
+}
 func (c contractSurface) present() { c.s.Present() }
 func (c contractSurface) presentCPU(img *image.RGBA, damage image.Rectangle) bool {
 	return c.s.PresentCPU(img, damage)

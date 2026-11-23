@@ -47,12 +47,17 @@ type RetainedSet[F any] struct {
 	entries []retainedEntry[F]
 }
 
-// Put registers (or replaces) key's draw for the current frame.
+// Put registers (or replaces) key's draw for the current frame. The draws
+// are kept in the order they were last queued — a replay runs them in the
+// order their owners painted them: a widget that queues one draw under
+// another (a page's scrolled content under its frame) finds them replayed
+// that way, whichever key it queued first long ago.
 func (s *RetainedSet[F]) Put(key any, bounds gfx.Rect, fn F) {
 	b := rectToPixelBounds(bounds)
 	for i := range s.entries {
 		if s.entries[i].key == key {
-			s.entries[i].bounds, s.entries[i].fn, s.entries[i].seen = b, fn, true
+			copy(s.entries[i:], s.entries[i+1:])
+			s.entries[len(s.entries)-1] = retainedEntry[F]{key: key, bounds: b, fn: fn, seen: true}
 			return
 		}
 	}
@@ -104,6 +109,16 @@ func (s *RetainedSet[F]) Forget(key any) {
 }
 
 func (s *RetainedSet[F]) Len() int { return len(s.entries) }
+
+// EachBounds calls fn with every entry's key and pixel bounds until it
+// returns false.
+func (s *RetainedSet[F]) EachBounds(fn func(key any, bounds image.Rectangle) bool) {
+	for _, e := range s.entries {
+		if !fn(e.key, e.bounds) {
+			return
+		}
+	}
+}
 
 // Each calls fn for every registered key until fn returns false.
 func (s *RetainedSet[F]) Each(fn func(key any) bool) {

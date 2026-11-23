@@ -267,3 +267,10 @@ func (w *Window) RunAnimationFramesForTest() {
 
 // LastFrameTimeForTest is the frame time the last Step's animators saw.
 func (w *Window) LastFrameTimeForTest() time.Time { return w.frameClock.last }
+
+// SetVsyncForTest gives the window a display refresh clock (see
+// contract.VsyncSource): fn reports one point of the refresh grid. nil
+// removes it.
+func (w *Window) SetVsyncForTest(fn func() (age, period time.Duration, seq uint64, ok bool)) {
+	w.vsyncForTest = fn
+}

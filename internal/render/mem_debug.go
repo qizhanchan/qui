@@ -43,6 +43,44 @@ func RegisterMemSource(name string, f MemSource) {
 	memSources.fns[name] = f
 }
 
+// memLines are extra parts of the QUI_DEBUG_MEM report: each a name and
+// what to print after it ("" leaves it out).
+var memLines = struct {
+	sync.Mutex
+	names []string
+	fns   map[string]func() string
+}{fns: map[string]func() string{}}
+
+// RegisterMemLine adds (or replaces) a part of the QUI_DEBUG_MEM report
+// that is not a single cache's bytes: f returns its text. Called from a
+// background goroutine.
+func RegisterMemLine(name string, f func() string) {
+	memLines.Lock()
+	defer memLines.Unlock()
+	if _, ok := memLines.fns[name]; !ok {
+		memLines.names = append(memLines.names, name)
+	}
+	memLines.fns[name] = f
+}
+
+// MemLines returns the registered parts, "name: text" each.
+func MemLines() []string {
+	memLines.Lock()
+	names := append([]string(nil), memLines.names...)
+	fns := make([]func() string, len(names))
+	for i, n := range names {
+		fns[i] = memLines.fns[n]
+	}
+	memLines.Unlock()
+	var out []string
+	for i, f := range fns {
+		if t := f(); t != "" {
+			out = append(out, names[i]+": "+t)
+		}
+	}
+	return out
+}
+
 // MemStat is one line of MemReport.
 type MemStat struct {
 	Name    string
@@ -124,6 +162,9 @@ func memDebugLoop() {
 		up := wgpu.UploadedBytes()
 		fmt.Fprintf(&sb, " total=%s uploads=%s/2s", mb(tex), mb(up-lastUp))
 		lastUp = up
+		for _, l := range MemLines() {
+			sb.WriteString(" | " + l)
+		}
 		log.Print(sb.String())
 	}
 }

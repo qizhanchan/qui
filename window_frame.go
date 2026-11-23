@@ -55,7 +55,7 @@ func (w *Window) resizeTo(size Size) {
 // the current dirty region so multiple calls within a single frame
 // accumulate. Coordinates are in logical (post-layout) window space.
 func (w *Window) InvalidateRect(r Rect) {
-	if w == nil || r.IsEmpty() {
+	if w == nil || r.IsEmpty() || w.noInvalidation > 0 {
 		return
 	}
 	w.assertUIThread("Window.InvalidateRect")
@@ -400,6 +400,7 @@ func (w *Window) Step() {
 		w.noteAnimatorActivity(time.Now())
 		if w.plat != nil {
 			w.syncCompositorThread()
+			w.driveCompositorOverlays()
 		}
 	}()
 	rasterized := w.frameRasterized
@@ -510,6 +511,12 @@ func (w *Window) Step() {
 		return
 	}
 	if w.dirtyRegion.IsEmpty() {
+		if redrawOnly && w.presentedThisRefresh(viewport) {
+			// One frame per display refresh: the next one wakes the loop
+			// (nextFrameWait sees the pending redraw).
+			w.gpuRedraw.Store(true)
+			return
+		}
 		if redrawOnly {
 			t := time.Now()
 			w.redrawRetainedOnly()
@@ -525,6 +532,12 @@ func (w *Window) Step() {
 	// paints a frame of its own — hundreds a second for a page animating
 	// from script. Paint at most once per frame interval, as Chromium's
 	// BeginFrame does; the damage waits (and accumulates) for the next.
+	if w.presentedThisRefresh(viewport) {
+		// One frame per display refresh (window_frameclock.go): the damage
+		// waits for the next, which wakes the loop.
+		w.paintDeferred = true
+		return
+	}
 	if w.pacePaints && !w.lastPagePaint.IsZero() {
 		if wait := frameInterval - rafSlack - now.Sub(w.lastPagePaint); wait > 0 {
 			w.RequestTickAt(now.Add(wait))
@@ -635,7 +648,7 @@ func (w *Window) Step() {
 	}
 	w.renderer.End()
 	w.present()
-	w.notePresented(time.Now())
+	w.notePresentedFrame()
 	if debugIdle {
 		stepPhase.paint, stepPhase.present = tPresent.Sub(tDraw), time.Since(tPresent)
 	}

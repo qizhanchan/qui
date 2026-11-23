@@ -101,6 +101,14 @@ type DamageRectsRenderer interface {
 	SetDamageRects(rects []image.Rectangle)
 }
 
+// ImmediateCanvas is a canvas that knows whether its draws write pixels
+// now (RastersImmediately) or are recorded, keeping references to the
+// images drawn until the recording is played. A canvas that does not
+// implement it may record.
+type ImmediateCanvas interface {
+	RastersImmediately() bool
+}
+
 // MovedDamageRenderer learns the area a frame's ScrollPixels moved
 // (physical pixels; empty when none), separately from the paint clips of
 // SetDamageRects.

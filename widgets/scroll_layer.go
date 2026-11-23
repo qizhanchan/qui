@@ -92,6 +92,15 @@ func (s *ScrollView) ScrollLayer() (ScrollLayerFrame, bool) {
 	if bg, ok := s.viewportFill(); ok {
 		f.Background = bg
 	}
+	if s.evicted && s.holed && s.cache == nil {
+		// The window's tiles are evicted (a hidden page): the frame still
+		// has its hole, and there is nothing to show in it but the
+		// background.
+		f.Composited, f.Hole = true, true
+		f.Viewport = s.holePhys
+		f.Tiles = map[image.Point]ScrollTile{}
+		return f, true
+	}
 	c := s.cache
 	// Composited only when the frame being committed showed the tiles at
 	// the current offset. Drawn straight to the window, the tiles are in
@@ -126,26 +135,34 @@ func (s *ScrollView) ScrollLayer() (ScrollLayerFrame, bool) {
 	f.Composited = true
 	f.Viewport = phys
 	f.Origin = origin
-	f.Tiles = make(map[image.Point]*image.RGBA, len(c.tiles))
+	f.Hole = s.holed && s.holePhys == c.commitPhys
+	f.Tiles = make(map[image.Point]ScrollTile, len(c.tiles))
 	for k, t := range c.tiles {
 		if t.img == nil || t.stale {
 			continue
 		}
 		// Shared with the host from here on: an in-place repaint copies.
 		t.private = false
-		f.Tiles[k] = t.img
+		f.Tiles[k] = ScrollTile{Pix: t.img, Ver: t.ver, Base: t.base, Dirty: t.dirty}
 	}
 	cover := func(r Rect) {
 		if d := deviceRectOf(r, scale).Intersect(f.Viewport); !d.Empty() {
 			f.Covers = append(f.Covers, d)
 		}
 	}
-	for _, w := range s.coverBoxes() {
-		if !isWidgetHiddenOrCollapsed(w) {
-			cover(PaintBoundsInWindow(w))
-		}
-	}
+	// Fixed / sticky boxes: layers with pixels of their own where they can
+	// be drawn alone (scroll_cover.go).
+	s.coverLayers(&f, scale, c.commitPhys.Min.Sub(phys.Min))
 	for _, l := range s.cacheLayers() {
+		if gl := l.box.gpuLayer; gl != nil && s.gpuSet != nil && gl.set == s.gpuSet {
+			// Composited on the GPU: nothing of it is in the frame. Its
+			// overlay draw (keyed by s) shows content of this scroller, so
+			// the host moves it with the content.
+			if len(f.OverlayKeys) == 0 {
+				f.OverlayKeys = []any{s}
+			}
+			continue
+		}
 		cover(PaintBoundsInWindow(l.box))
 		for _, c := range l.covers {
 			cover(PaintBoundsInWindow(c.w))

@@ -1,6 +1,17 @@
 # RFC 0007：页面帧改成合成帧，像素交给 GPU 合成
 
-状态：草案（2026-11-23）
+状态：C1–C4 全部完成（2026-11-23）
+
+- C1（qui c8b5e7f / fd89a9a / b196b6d）：
+  - PageView 按 256px 瓦片在 GPU 上合成；
+  - 损伤按矩形传递（对应 cc 的 `InvalidationRegion`，上限 256）；
+  - 瓦片局部上传（对应 partial raster）。
+  - modelscope 静置上传从 380MB/s 降到 4.7MB/s。
+- C2（未提交）：内容瓦片缓冲从像素池取、用完归还（对应 `ResourcePool`）。
+  - 写时复制的新缓冲从池里取。
+  - 被替换的旧缓冲：页面窗口里，等宿主 `TakeFrame` 采用了更晚的帧（`Window.LayerFrameSeqs`）再还；画进过录制的（`ImmediateCanvas` 判断）交给 GC。
+  - 静置时 `repaintDamage` 下的 `image.NewRGBA` 降为 0（原来 2.8MB/s）。
+  - 测试：`TestContentTileBuffersReturnAfterAdoption`、`TestContentTileBuffersInRecordingsAreNotReused`。
 关联：
 - RFC 0004（显示列表、瓦片、合成线程）
 - RFC 0005（页面线程、PageFrame）
@@ -106,6 +117,45 @@ modelscope.cn/models 静置时，页面上只剩一个 antd 加载动画（约 2
 | C3 | PageCompositorFrame：页面线程直接提交 tile 资源，删掉 `commitPixels` / `store` / `TakeFrame` / `front` | 每份 14.6 MB 的整帧副本消失；`TestPageThreadsRenderFixtures`、`TestPageThreadCorpusPages` 通过 |
 | C4 | 统一 tile 预算（按可见 / 预绘 / 远处分档），替代分散的 64 MB 预算 | 隐藏标签页 tile 内存降到 0；QUI_DEBUG_MEM 有 tile 预算一栏 |
 
+### C3 的落地（2026-11-23）
+
+分两步做完，代码入口见括号：
+
+- **C3a 页面帧是 tile 资源**（`page_frame.go`）。`commitPixels` 不再往 `store` 拷像素：帧按 256 px 切成 `PageTile`（池里的不可变缓冲 + 版本号 + 引用计数），一次提交只替换像素真的变了的 tile（逐 tile 比较，重画但没变的不产生新资源）。宿主用 `TakeCompositorFrame` 按引用拿帧，`store` / `front` / `TakeFrame` 都删了。全透明的 tile 不占缓冲。
+- **C3b 滚动内容不进页面帧**（`widgets/scroll_hole.go`、`page_view_hole.go`、`page_view_tiles.go`）。直接画进页面窗口帧的 ScrollView 不再把内容 tile 贴进帧，而是把视口留成透明的洞（`ScrollLayerFrame.Hole`），内容作为一层交给宿主，宿主每一帧都在帧的下面合成它。帧里只剩不随内容滚动的东西（fixed / sticky 盒子、滚动条），带各自的 alpha。结果：
+  - 滚动 = 同一批 tile 换个位置。不光栅、不拷贝、不上传；宿主超前页面时看到的帧，和页面追上以后的帧是同一条路径画出来的。
+  - 页面侧一次滚动只失效滚动条滑块和真的移动了的盒子（`holeScrolled`），不再整视口搬像素、重画导航栏。
+  - GPU 宿主的绘制读“场景快照”（`gpuScene`）：提交或滚动只换快照并 `RequestGPURedraw`，宿主窗口的 2D 层不重画、不上传。2D 层里页面只剩两类矩形由 CPU 合成：backdrop-filter 的矩形（内容离屏合成 + 滤镜 + 帧像素），以及 fixed 盒子压在 GPU 叠加层上的矩形（只放内容，盒子由宿主在叠加层之上再画一遍，`drawSceneCovers`）。
+  - 帧在“含内容”和“留洞”之间切换必须整帧切：只画了一部分视口的那一帧不提交，整窗重画后再提交（`Window.HoldCommit`）。
+  - 内容 tile 的缓冲在宿主的绘制第一次跑完（上传完）之前不归还（`PageHost.pinLayers`）。
+
+  条件：页面窗口自己的帧（不是录制、不在离屏层里）、视口有不透明的矩形底色。不满足的（嵌套滚动层、没设底色的视口）走原来的路径。`QUI_SCROLL_HOLES=0` 关掉，用来对照。
+
+  实测（react.dev，1280×860 @2x，同一条滚动路径，开 / 关对照）：滚动时进程 CPU 约 2.1–2.3 核 → 约 1.0 核（剩下的主要是内容 tile 的 CPU 光栅）；滚动后 footprint 约 670 MB → 约 600 MB；走马灯压在导航栏下面时页面不再每帧重画。
+
+  没做 / 有差异的：
+  - fixed 盒子压住 GPU 叠加层的地方，叠加层没有经过盒子的 backdrop-filter（Chromium 会把走马灯也模糊掉；这里是透过 90% 不透明的导航栏看到没模糊的走马灯）。要对齐需要 GPU 上的 backdrop 滤镜。
+  - 宿主超前时，画进帧里的 CPU 动画层、解除吸附的 sticky 盒子仍停在提交时的位置。
+  - 页面内容里有 GPU / 跨线程绘制（视频）时内容缓存本来就不启用，也就没有洞。
+
+### C4 的落地（2026-11-23）
+
+`tile_budget.go`：每个窗口一个 `TileBudget`，窗口里所有“留着光栅结果用来合成”的东西都从它拿内存，分三档，照 cc 的 TileManager（`tile_priority.h` 的 NOW / SOON / EVENTUALLY，`AssignGpuMemoryToTiles` 按这个顺序发内存）：
+
+| 档 | 是什么 | 规则 |
+|---|---|---|
+| now | 这一帧要画的（视口内的内容 tile、最近画过的动画层位图） | 窗口可见就一定给 |
+| soon | 滚动马上会用到的（视口上下各一屏的预绘区） | 所有 owner 的 now 之后，预算剩多少给多少；不够就缩小预绘区 |
+| far | 只是还留着的（滚过去的 tile、走马灯转到屏幕外的图片） | now 和 soon 之后还有剩才留，离视口近的优先，最远 3 屏 |
+
+- 接入的 owner：`ScrollView` 的内容 tile（`readyArea` / `prepareTiles`）、动画层的子位图（`evictChildRasters`）。原来各自的 64 MB 常量（`contentTileBudget`、`childRasterBudget`）删了。
+- **隐藏的页面预算为 0**（`LayerTreeHostImpl` 不可见时 `bytes_limit` 为 0、`CUTOFF_ALLOW_NOTHING`）。`PageHost.SetHidden(true)` 之后过 5 秒宽限（来回切标签页不重光栅），页面把内容缓存、动画层位图、GPU 层都放掉，之后不再光栅；留洞的帧保持原样，提交一个没有 tile 的层，宿主随之放掉它引用的缓冲和纹理。再显示时整窗重画、重新光栅。
+- 默认每个可见窗口 96 MB，`QUI_TILE_BUDGET_MB` 可调。`QUI_DEBUG_MEM=1` 的报告末尾有 `tile-budget: limit=… used=… (now …, soon …, far …) owners=… windows=… evicted=…`。
+
+实测（react.dev，1280×860 @2x）：可见时 `used=72M (now 33M, soon 40M)`；开第二个标签页 9 秒后该页 tile 归零（`evicted=1`），约 30 秒后进程 footprint 515 MB → 385 MB；切回后 150 ms 内画面完整。同一段路径第二遍滚动因为 far tile 还在，CPU 约 0.96 → 0.71 核。
+
+没纳入预算的：页面帧自己的 tile（留洞后只剩固定盒子那几块）、宿主侧的 GPU 纹理（跟着层的 tile 走，不单独记账）、图片缩放缓存和字形缓存（各有自己的上限）。
+
 整体验收（perfsuite，modelscope 静置）：qb CPU ≤ 0.1 核；footprint 减少整帧副本和瓦片 copy-on-write 的部分。
 
 ## 5. 风险
@@ -113,3 +163,5 @@ modelscope.cn/models 静置时，页面上只剩一个 antd 加载动画（约 2
 - **跨线程资源生命周期**：归还必须保证 UI 线程已经不再引用旧缓冲；GPU 路径下，纹理上传完成之前也不能归还。做法是用提交序号：PageView 回报“已采用的 seq”，页面线程归还 seq 之前的旧缓冲。
 - **层级**：页面画在 2D 层之下，所有画在页面区域上方的浏览器 UI 都必须进 2D 层，不能是另一个 retained 绘制。现有的视频 `ClearRect` 洞机制已经验证过这一点。
 - **缩放预览**（`drawPreview`）、滚动层的 covers 都依赖 `front`。C3 之前保留 `front`，供这两条路径使用。
+  - C3 之后：`front` 没有了。留洞的帧本身就是这些盒子的“层”（带 alpha），预览用 `PageCompositorFrame.Compose` 现合成。下面这条只对不留洞的层还成立。
+  - 2026-11-23 更新：fixed / sticky 盒子已经不再从 `front` 拷贝。它们各自作为带透明度的层随帧提交（`ScrollLayerFrame.CoverLayers`，含 backdrop-filter），GPU 合成的动画层按滚动层的先行偏移移动（`OverlayKeys`）。仍依赖 `front` 的只剩滚动条、画进帧里的 CPU 动画层和不能单独绘制的盒子（视频）。

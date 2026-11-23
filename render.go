@@ -45,6 +45,9 @@ type (
 	// frames) into the frame being presented — see
 	// RetainedCompositorCanvas.
 	Compositor = render.Compositor
+	// ImmediateCanvas tells a canvas that rasters as it draws from one
+	// that records (and keeps the images drawn).
+	ImmediateCanvas = render.ImmediateCanvas
 	// PartialPixelsCompositor updates part of a DrawPixels texture.
 	PartialPixelsCompositor = render.PartialPixelsCompositor
 

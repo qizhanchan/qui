@@ -55,6 +55,7 @@ void  quiCocoaSetClipboardText(const char* text);
 int  quiCocoaPresentCPU(uintptr_t handle, const uint8_t* pix, int stride, int width, int height,
                         int dx, int dy, int dw, int dh);
 int  quiCocoaTakeFrameReady(uintptr_t handle);
+int  quiCocoaVsyncInfo(uintptr_t handle, int64_t* ageNs, uint64_t* periodNs, uint64_t* seq);
 void quiCocoaSetVsyncWake(uintptr_t handle, int on);
 void* quiCocoaEnterMetalMode(uintptr_t handle);
 
@@ -491,6 +492,17 @@ func (s cocoaSurface) WantFrames(on bool) {
 		v = 1
 	}
 	C.quiCocoaSetVsyncWake(s.win.cid(), v)
+}
+
+// VsyncInfo reports the display's refresh grid as the window's display
+// link gives it (contract.VsyncSource).
+func (s cocoaSurface) VsyncInfo() (age, period time.Duration, seq uint64, ok bool) {
+	var a C.int64_t
+	var p, n C.uint64_t
+	if C.quiCocoaVsyncInfo(s.win.cid(), &a, &p, &n) == 0 {
+		return 0, 0, 0, false
+	}
+	return time.Duration(a), time.Duration(p), uint64(n), true
 }
 
 func (s cocoaSurface) PresentCPU(img *image.RGBA, damage image.Rectangle) bool {

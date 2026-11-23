@@ -209,17 +209,38 @@ func (c cssFilterChain) ApplyImage(src *image.RGBA) *image.RGBA {
 
 // applyColorMatrix runs a 4×5 matrix over premultiplied img in place,
 // working on straight color and clamping the result.
+//
+// A large image (a sticky header's backdrop, filtered on every scroll
+// frame) is split into bands run in parallel: each pixel depends only on
+// itself, so the result is the same.
 func applyColorMatrix(img *image.RGBA, m *[20]float32) {
 	b := img.Rect
-	for y := b.Min.Y; y < b.Max.Y; y++ {
+	qui.ParallelRows(b.Dx(), b.Dy(), func(y0, y1 int) {
+		applyColorMatrixRows(img, m, b.Min.Y+y0, b.Min.Y+y1)
+	})
+}
+
+// unit255[v] is float32(v) / 255.
+var unit255 = func() (t [256]float32) {
+	for i := range t {
+		t[i] = float32(i) / 255
+	}
+	return
+}()
+
+func applyColorMatrixRows(img *image.RGBA, m *[20]float32, y0, y1 int) {
+	b := img.Rect
+	for y := y0; y < y1; y++ {
 		row := img.PixOffset(b.Min.X, y)
 		for x := 0; x < b.Dx(); x++ {
 			i := row + x*4
 			p := img.Pix[i : i+4 : i+4]
-			a := float32(p[3]) / 255
+			a := unit255[p[3]]
 			var r, g, bl float32
-			if a > 0 {
-				r, g, bl = float32(p[0])/255/a, float32(p[1])/255/a, float32(p[2])/255/a
+			if p[3] == 255 {
+				r, g, bl = unit255[p[0]], unit255[p[1]], unit255[p[2]] // x / 1
+			} else if a > 0 {
+				r, g, bl = unit255[p[0]]/a, unit255[p[1]]/a, unit255[p[2]]/a
 			}
 			nr := clamp01(m[0]*r + m[1]*g + m[2]*bl + m[3]*a + m[4])
 			ng := clamp01(m[5]*r + m[6]*g + m[7]*bl + m[8]*a + m[9])

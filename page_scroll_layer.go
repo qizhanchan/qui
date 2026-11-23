@@ -39,13 +39,38 @@ type ScrollLayerFrame struct {
 	// Tiles is the content, TileSize device pixels square, by tile index
 	// in content device space. Origin maps it to the window: content
 	// device point p shows at window device point p - Origin at Offset.
-	Tiles    map[image.Point]*image.RGBA
+	Tiles    map[image.Point]ScrollTile
 	TileSize int
 	Origin   image.Point
-	// Covers are what paints over the content at fixed window places
-	// (fixed / sticky boxes, animated layers, scrollbars): the UI thread
-	// copies them from the frame while it shows the content moved.
+	// Hole reports that the frame holds nothing of the content: it is
+	// transparent in Viewport wherever nothing paints over the content, and
+	// the host composites Background and Tiles under it on every frame — at
+	// the offset the UI thread shows, which is the committed one once the
+	// page has caught up (RFC 0007 C3). What paints over the content (fixed
+	// and sticky boxes, scrollbars) is in the frame with its own alpha.
+	// Without Hole the frame holds the content as the commit showed it and
+	// the host draws the tiles only while it is ahead.
+	Hole bool
+	// Backdrops (Hole only) are the backdrop filters of what paints over
+	// the content: the host filters the content inside each before the
+	// frame goes over it.
+	Backdrops []ScrollCoverBackdrop
+	// CoverLayers are the fixed / sticky boxes painted over the content,
+	// each with pixels of its own — transparent where the box paints
+	// nothing — in paint order: the UI thread composites them over the
+	// content it shows moved, as a compositor does a fixed layer.
+	CoverLayers []ScrollCoverLayer
+	// Covers are what else paints over the content at fixed window places
+	// and has no pixels of its own (scrollbars, a box that draws through
+	// the GPU, an animated layer drawn into the frame): the UI thread
+	// copies these rectangles from the frame while it shows the content
+	// moved — with whatever of the content was in them.
 	Covers []image.Rectangle
+	// OverlayKeys are the keys of the page's overlay draws
+	// (PageRetainedDraw.Key) that show content of this scroller — its
+	// animated layers composited on the GPU: the UI thread moves them
+	// with the content.
+	OverlayKeys []any
 	// Background fills the viewport under the content.
 	Background Color
 	// Scale is device pixels per logical point; WheelStep and PreciseScale
@@ -57,6 +82,41 @@ type ScrollLayerFrame struct {
 	// Applied is the last SetScrollLayerOffset sequence number the page
 	// had applied when it committed this frame.
 	Applied uint64
+}
+
+// ScrollTile is one content tile of a scroll layer. Pix is never written
+// after the commit that carries it. Ver names its pixels, unique among all
+// tiles; when the tile was made by repainting part of an earlier version,
+// Base is that version and Dirty (tile pixels) what differs from it — a
+// host holding a texture at Base uploads Dirty only.
+type ScrollTile struct {
+	Pix   *image.RGBA
+	Ver   uint64
+	Base  uint64
+	Dirty image.Rectangle
+}
+
+// ScrollCoverLayer is one fixed / sticky box of a scroll layer: Image
+// (premultiplied, never written again once committed) shows at Rect, in
+// the page window's device pixels.
+//
+// Backdrops are the box's backdrop filters (CSS backdrop-filter: a
+// translucent header blurring what scrolls under it): what is behind the
+// box inside each is filtered before Image is composited over it — the
+// box's own pixels cannot hold that, it depends on the content's offset.
+type ScrollCoverLayer struct {
+	Rect      image.Rectangle
+	Image     *image.RGBA
+	Backdrops []ScrollCoverBackdrop
+}
+
+// ScrollCoverBackdrop is one backdrop filter of a cover layer: Rect and
+// Shape (nil: all of Rect) in the page window's device pixels, Filter
+// already scaled to them.
+type ScrollCoverBackdrop struct {
+	Rect   image.Rectangle
+	Shape  *Path
+	Filter ImageFilter
 }
 
 // ScrollLayerSource is implemented by scrollers that take part in page
@@ -81,6 +141,42 @@ type scrollLayerState struct {
 // page window (PageHost). Scrollers check it before doing commit work.
 func (w *Window) WantsScrollLayers() bool {
 	return w != nil && w.plat != nil && isEmbeddedPlatform(w.plat)
+}
+
+// LayerFrameSeqs reports, for a page window, how many frames it has
+// committed and the last one the host has adopted: from then on the UI
+// thread draws from that frame's scroll layers only, so tile buffers no
+// longer in it can be reused once adopted passes the commit they were
+// replaced in (cc's ReturnedResource). ok is false for any other window,
+// where nothing outside its own frames holds what it draws.
+func (w *Window) LayerFrameSeqs() (committed, adopted uint64, ok bool) {
+	if w == nil || w.plat == nil {
+		return 0, 0, false
+	}
+	ew, isPage := w.plat.(*embeddedWindow)
+	if !isPage || ew.host == nil {
+		return 0, 0, false
+	}
+	h := ew.host
+	h.frameMu.Lock()
+	defer h.frameMu.Unlock()
+	adopted = h.taken
+	if h.pinned != 0 && h.pinned < adopted {
+		adopted = h.pinned
+	}
+	return h.seq, adopted, true
+}
+
+// HoldCommit keeps the frame being painted out of the page's commits and
+// has the whole window painted again first. A scroller calls it when the
+// frame changes between holding its content and leaving a hole for it
+// (ScrollLayerFrame.Hole) in a paint that does not cover its viewport: the
+// part not painted is still in the other form, and the host must never see
+// the two mixed. Page windows only; during a paint.
+func (w *Window) HoldCommit() {
+	if w.WantsScrollLayers() {
+		w.holdCommit = true
+	}
 }
 
 // RegisterScrollLayer adds s to the scrollers w commits. Scrollers call it

@@ -72,8 +72,7 @@ func TestPageViewGPUTiles(t *testing.T) {
 	v := NewPageView(h)
 	v.BaseWidget.Layout(Rect{X: 10, Y: 20, W: 600, H: 300})
 	v.scale = 1
-	v.front = image.NewRGBA(image.Rect(0, 0, 600, 300))
-	v.noteFrontChanged(v.front.Bounds())
+	setTestFrame(v, 600, 300)
 
 	img := image.NewRGBA(image.Rect(0, 0, 700, 400))
 	for i := range img.Pix {
@@ -106,7 +105,7 @@ func TestPageViewGPUTiles(t *testing.T) {
 		t.Fatalf("outside the view = %v, want untouched", px)
 	}
 
-	v.noteFrontChanged(image.Rect(300, 10, 320, 30)) // inside tile (1,0)
+	changeTestFrame(v, image.Rect(300, 10, 320, 30)) // inside tile (1,0)
 	draw()
 	for k, n := range comp.uploads {
 		want := 1
@@ -131,8 +130,7 @@ func TestPageViewGPUTilesPartial(t *testing.T) {
 	v := NewPageView(h)
 	v.BaseWidget.Layout(Rect{X: 10, Y: 20, W: 600, H: 300})
 	v.scale = 1
-	v.front = image.NewRGBA(image.Rect(0, 0, 600, 300))
-	v.noteFrontChanged(v.front.Bounds())
+	setTestFrame(v, 600, 300)
 	img := image.NewRGBA(image.Rect(0, 0, 700, 400))
 	uc := &uploadCounter{versions: map[any]uint64{}, uploads: map[any]int{}, dst: map[any]Rect{}, partial: map[any][]image.Rectangle{}}
 	comp := partialCounter{uc}
@@ -153,8 +151,8 @@ func TestPageViewGPUTilesPartial(t *testing.T) {
 	tile := pageTileKey{view: v, x: 1, y: 0}
 	// Two changes in tile (1,0) before one draw: one partial upload of
 	// their union, in tile pixels.
-	v.noteFrontChanged(image.Rect(300, 10, 320, 30))
-	v.noteFrontChanged(image.Rect(330, 40, 340, 50))
+	changeTestFrame(v, image.Rect(300, 10, 320, 30))
+	changeTestFrame(v, image.Rect(330, 40, 340, 50))
 	run(queue())
 	if got := uc.partial[tile]; len(got) != 1 || got[0] != image.Rect(44, 10, 84, 50) {
 		t.Fatalf("partial uploads of tile (1,0) = %v, want [(44,10)-(84,50)]", got)
@@ -175,11 +173,42 @@ func TestPageViewGPUTilesPartial(t *testing.T) {
 	}
 	// A draw that never runs: the next one finds the texture behind and
 	// uploads the tile whole.
-	v.noteFrontChanged(image.Rect(300, 10, 310, 20))
+	changeTestFrame(v, image.Rect(300, 10, 310, 20))
 	queue()
-	v.noteFrontChanged(image.Rect(300, 100, 310, 110))
+	changeTestFrame(v, image.Rect(300, 100, 310, 110))
 	run(queue())
 	if uc.uploads[tile] != 2 || len(uc.partial[tile]) != 1 {
 		t.Fatalf("after a skipped draw: %d whole, %d partial uploads of tile (1,0); want 2, 1", uc.uploads[tile], len(uc.partial[tile]))
 	}
+}
+
+// setTestFrame gives v an opaque frame of w×h, as a commit would.
+func setTestFrame(v *PageView, w, h int) {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for i := range img.Pix {
+		img.Pix[i] = 0xff
+	}
+	f := PageCompositorFrame{Size: image.Pt(w, h), Cols: (w + pageTileSize - 1) / pageTileSize}
+	rows := (h + pageTileSize - 1) / pageTileSize
+	for i := 0; i < f.Cols*rows; i++ {
+		f.Tiles = append(f.Tiles, newPageTile(img, pageTileRect(i%f.Cols, i/f.Cols, f.Size)))
+	}
+	v.frame, v.hasFrame = f, true
+	v.noteFrameChanged(f.Bounds())
+}
+
+// changeTestFrame replaces the tiles r touches with new versions, as a
+// commit that changed r would.
+func changeTestFrame(v *PageView, r image.Rectangle) {
+	f := &v.frame
+	eachTileIn(f.Size, f.Cols, r, func(i int, _ image.Rectangle, _ image.Point) {
+		old := f.Tiles[i]
+		img := image.NewRGBA(image.Rectangle{Max: f.Size})
+		for k := range img.Pix {
+			img.Pix[k] = 0x80
+		}
+		f.Tiles[i] = newPageTile(img, f.TileRect(i))
+		old.release()
+	})
+	v.noteFrameChanged(r)
 }

@@ -5,7 +5,6 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	"github.com/qizhanchan/qui/internal/platform/contract"
 	"github.com/qizhanchan/qui/internal/render"
@@ -256,7 +255,7 @@ func (w *Window) redrawRetainedOnly() {
 		return
 	}
 	w.present()
-	w.notePresented(time.Now())
+	w.notePresentedFrame()
 	w.framePainted = true
 	w.retryDroppedFrame()
 }

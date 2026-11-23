@@ -50,6 +50,16 @@ func (b *CPUBackend) backdropFilter(region image.Rectangle, filter gfx.ImageFilt
 	if region.Empty() {
 		return
 	}
+	// Nothing behind: a filter has nothing to work on (a page frame that
+	// leaves its scrolled content to the host is transparent under a
+	// translucent header — the host filters the content it composites).
+	blank := true
+	for y := region.Min.Y; y < region.Max.Y && blank; y++ {
+		blank = allZeroBytes(img.Pix[img.PixOffset(region.Min.X, y) : img.PixOffset(region.Max.X-1, y)+4])
+	}
+	if blank {
+		return
+	}
 	src := gfx.GetRGBA(region, false) // fully copied below
 	defer gfx.PutRGBA(src)
 	for y := region.Min.Y; y < region.Max.Y; y++ {
@@ -62,6 +72,14 @@ func (b *CPUBackend) backdropFilter(region image.Rectangle, filter gfx.ImageFilt
 	}
 	if out != src {
 		defer gfx.PutRGBA(out)
+	}
+	if vis := region.Intersect(out.Rect); mask == nil {
+		// Unmasked: whole rows.
+		for y := vis.Min.Y; y < vis.Max.Y; y++ {
+			copy(img.Pix[img.PixOffset(vis.Min.X, y):img.PixOffset(vis.Max.X-1, y)+4],
+				out.Pix[out.PixOffset(vis.Min.X, y):out.PixOffset(vis.Max.X-1, y)+4])
+		}
+		return
 	}
 	for y := region.Min.Y; y < region.Max.Y; y++ {
 		for x := region.Min.X; x < region.Max.X; x++ {
@@ -82,4 +100,20 @@ func (b *CPUBackend) backdropFilter(region image.Rectangle, filter gfx.ImageFilt
 			}
 		}
 	}
+}
+
+// allZeroBytes reports whether b is all zero.
+func allZeroBytes(b []byte) bool {
+	for len(b) >= 8 {
+		if b[0]|b[1]|b[2]|b[3]|b[4]|b[5]|b[6]|b[7] != 0 {
+			return false
+		}
+		b = b[8:]
+	}
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
 }

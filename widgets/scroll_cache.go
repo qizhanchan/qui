@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	. "github.com/qizhanchan/qui"
@@ -51,13 +52,23 @@ type contentTile struct {
 	pending *RasterTask // a raster on the worker pool
 	stale   bool        // img predates content damage too large to repaint in place
 	private bool        // img was copied for an in-place repaint this frame
-	used    uint64      // paint seq it was last needed in
+	// captured: img was drawn into a recording (a Picture keeps it until
+	// played), so it is never reused (retire).
+	captured bool
+	used     uint64 // paint seq it was last needed in
+	// ver names img's pixels (a new one whenever they change). base and
+	// dirty: img is version base with the tile rectangle dirty repainted —
+	// what a host holding a texture of base has to upload (ScrollTile).
+	ver, base uint64
+	dirty     image.Rectangle
 	// damaged is when content damage last reached the tile while it was
 	// out of view: an off-screen animation keeps damaging it, and it is
 	// rasterized again only once the damage settles (offscreenSettle) or
 	// it comes into view.
 	damaged time.Time
 }
+
+var contentTileVer atomic.Uint64
 
 // offscreenSettle is how long an out-of-view tile's content must have been
 // still before it is rasterized again ahead of a scroll. A page animating
@@ -87,6 +98,66 @@ type scrollCache struct {
 	commitOff    image.Point
 	commitScroll Point
 	committed    bool
+	// retired are tile buffers replaced or dropped that the UI thread may
+	// still be drawing from a committed scroll layer (retire).
+	retired []retiredTile
+}
+
+// Tile buffers come from the pixel pool and go back to it, after cc's
+// ResourcePool: a tile is never written while something may read it — a
+// damaged tile shown since its last repaint is copied into a fresh buffer
+// first (copy-on-write) — and the buffer it replaces is reused once nothing
+// reads it any more. In a page window the UI thread composites the tiles of
+// the last scroll layers it adopted; a buffer replaced while frame n was
+// the latest commit is free once the host adopted a later frame
+// (Window.LayerFrameSeqs). A buffer drawn into a recording is left to the
+// collector: the Picture may be played later, on a raster worker. Without
+// the pool, every damaged tile cost a new 256 KB allocation (modelscope.cn
+// at rest: 2.8 MB/s under repaintDamage).
+type retiredTile struct {
+	img *image.RGBA
+	seq uint64 // frames committed when it was replaced
+}
+
+// maxRetiredTiles bounds the buffers waiting for the host (a host that
+// stops adopting frames — a hidden tab — leaves the rest to the collector).
+const maxRetiredTiles = 64
+
+// retire hands t's buffer back once nothing reads it, and clears it.
+func (c *scrollCache) retire(win *Window, t *contentTile) {
+	img, captured := t.img, t.captured
+	t.img, t.captured = nil, false
+	if img == nil || captured || len(img.Pix) != 4*contentTileSize*contentTileSize {
+		return
+	}
+	committed, _, page := win.LayerFrameSeqs()
+	if !page {
+		PutPooledRGBA(img)
+		return
+	}
+	if len(c.retired) == maxRetiredTiles {
+		c.retired[0] = retiredTile{}
+		c.retired = c.retired[1:]
+	}
+	c.retired = append(c.retired, retiredTile{img: img, seq: committed})
+}
+
+// releaseRetired returns to the pool the buffers no adopted frame shows.
+func (c *scrollCache) releaseRetired(win *Window) {
+	if len(c.retired) == 0 {
+		return
+	}
+	_, adopted, page := win.LayerFrameSeqs()
+	keep := c.retired[:0]
+	for _, r := range c.retired {
+		if !page || adopted > r.seq {
+			PutPooledRGBA(r.img)
+		} else {
+			keep = append(keep, r)
+		}
+	}
+	clear(c.retired[len(keep):])
+	c.retired = keep
 }
 
 // tileRect is tile k's rectangle in content device space.
@@ -252,6 +323,7 @@ func (s *ScrollView) drawCached(canvas Canvas, effClip, vp Rect) bool {
 		noteTileBypass("not wanted")
 		s.dropCache()
 		s.dropGPULayers()
+		s.leaveHole()
 		return false
 	}
 	win := s.Window()
@@ -260,10 +332,15 @@ func (s *ScrollView) drawCached(canvas Canvas, effClip, vp Rect) bool {
 		noteTileBypass("outside paint")
 		return false
 	}
+	if win.TileBudget().Evicted() {
+		return s.drawEvicted(canvas, effClip, vp)
+	}
+	s.evicted = false
 	m := canvas.CurrentMatrix()
 	if m.B != 0 || m.C != 0 || m.A <= 0 || m.D <= 0 {
 		noteTileBypass("transformed")
 		s.dropGPULayers()
+		s.leaveHole()
 		return false
 	}
 	phys, ok := wholeDeviceRect(m.TransformRect(vp))
@@ -271,6 +348,7 @@ func (s *ScrollView) drawCached(canvas Canvas, effClip, vp Rect) bool {
 	if !ok || !ok2 || phys.Empty() {
 		noteTileBypass(fmt.Sprintf("off-pixel vp=%v content=%v", ok, ok2))
 		s.dropGPULayers()
+		s.leaveHole()
 		return false
 	}
 	c := s.cache
@@ -337,6 +415,7 @@ func (s *ScrollView) drawCached(canvas Canvas, effClip, vp Rect) bool {
 				c.disabled = true
 				s.dropCache()
 				s.dropGPULayers()
+				s.leaveHole()
 				return false
 			}
 		}
@@ -345,24 +424,36 @@ func (s *ScrollView) drawCached(canvas Canvas, effClip, vp Rect) bool {
 
 	// The tiles this frame shows, and the ones kept ready around them.
 	view := need.Add(off)
-	ready := s.readyArea(view, mc, off)
-	if s.prepareTiles(canvas, m, off, view, ready, layers, seq) {
+	ready, farOK := s.readyArea(view, mc, off)
+	if s.prepareTiles(canvas, m, off, view, ready, farOK, layers, seq) {
 		c.disabled = true
 		s.dropCache()
 		s.dropGPULayers()
+		s.leaveHole()
 		return false
 	}
 
+	cb := ca.ClipBounds()
+	painted := image.Rect(int(math.Floor(float64(cb.X))), int(math.Floor(float64(cb.Y))),
+		int(math.Ceil(float64(cb.X+cb.W))), int(math.Ceil(float64(cb.Y+cb.H))))
+	hole := false
 	if win.WantsScrollLayers() {
 		so, _ := s.layerOffsets()
 		c.noteCommit(phys, off, so)
+		hole = s.frameHole(win, s.holeWanted(canvas, win, vp, phys), phys, painted)
+		s.updateCoverRasters(canvas, win, phys, hole)
 	}
 
 	// Composite the visible tiles for this frame's clip, 1:1 in device
-	// pixels.
-	cb := ca.ClipBounds()
-	clip := image.Rect(int(math.Floor(float64(cb.X))), int(math.Floor(float64(cb.Y))),
-		int(math.Ceil(float64(cb.X+cb.W))), int(math.Ceil(float64(cb.Y+cb.H)))).Intersect(phys)
+	// pixels — or, in a page window whose host composites them
+	// (scroll_hole.go), leave the viewport transparent for it.
+	clip := painted.Intersect(phys)
+	ic, isIC := canvas.(ImmediateCanvas)
+	recording := !isIC || !ic.RastersImmediately()
+	if hole {
+		canvas.ClearRect(vp)
+		clip = image.Rectangle{}
+	}
 	for _, k := range tilesIn(clip.Add(off)) {
 		t := c.tiles[k]
 		if t == nil || t.img == nil {
@@ -373,6 +464,7 @@ func (s *ScrollView) drawCached(canvas Canvas, effClip, vp Rect) bool {
 			continue
 		}
 		t.private = false // shown from here on: shared with whatever records this frame
+		t.captured = t.captured || recording
 		sub := t.img.SubImage(dst.Add(off).Sub(tileRect(k).Min)).(*image.RGBA)
 		canvas.DrawImage(sub, Rect{
 			X: (float32(dst.Min.X) - m.TX) / m.A, Y: (float32(dst.Min.Y) - m.TY) / m.D,
@@ -454,10 +546,12 @@ func (s *ScrollView) noteCacheMem() {
 
 // readyArea is the content device area whose tiles are kept rasterized:
 // the view, a view height above and below, half a width either side,
-// within the content — narrowed (sides first) to what fits
-// contentTileBudget, as Chromium's tile manager shrinks its interest
-// area to its memory budget. The view itself is always kept.
-func (s *ScrollView) readyArea(view image.Rectangle, mc Matrix, off image.Point) image.Rectangle {
+// within the content — narrowed (sides first) to what the window's tile
+// budget grants it as "soon" tiles after the view's own, as Chromium's
+// tile manager shrinks its interest area to its memory budget. The view
+// itself is always kept. farOK is how many bytes of tiles outside that
+// area the cache may go on holding.
+func (s *ScrollView) readyArea(view image.Rectangle, mc Matrix, off image.Point) (ready image.Rectangle, farOK int64) {
 	within := func(r image.Rectangle) image.Rectangle {
 		if ext := s.contentExtent(mc, off); !ext.Empty() {
 			return r.Intersect(ext.Union(view))
@@ -466,23 +560,34 @@ func (s *ScrollView) readyArea(view image.Rectangle, mc Matrix, off image.Point)
 	}
 	mx, my := view.Dx()/2, view.Dy()
 	r := within(image.Rect(view.Min.X-mx, view.Min.Y-my, view.Max.X+mx, view.Max.Y+my))
-	if tileBytes(r) <= contentTileBudget {
-		return r
+	now := tileBytes(view)
+	// What is held outside the area asked for: kept, if there is room.
+	held := 0
+	for k, t := range s.cache.tiles {
+		if t.img != nil && !tileRect(k).Overlaps(r) {
+			held += len(t.img.Pix)
+		}
+	}
+	soonOK, farOK := s.Window().TileBudget().Reserve(s, int64(now), int64(tileBytes(r)-now), int64(held))
+	limit := now + int(soonOK)
+	if tileBytes(r) <= limit {
+		return r, farOK
 	}
 	r = within(image.Rect(view.Min.X, view.Min.Y-my, view.Max.X, view.Max.Y+my))
-	for tileBytes(r) > contentTileBudget && my > 0 {
+	for tileBytes(r) > limit && my > 0 {
 		my = my * 3 / 4
 		if my < contentTileSize {
 			my = 0
 		}
 		r = within(image.Rect(view.Min.X, view.Min.Y-my, view.Max.X, view.Max.Y+my))
 	}
-	return r
+	return r, farOK
 }
 
-// contentTileBudget bounds the bytes of the tiles a view keeps ready
-// (react.dev in a 1000×672 window at 2×: about 32 MiB).
-const contentTileBudget = 64 << 20
+// farTileReach is how far from the view, in view heights, a tile past the
+// prepaint area is still worth keeping (cc keeps tiles inside the tiling's
+// eventually rect).
+const farTileReach = 3
 
 // tileBytes is what the tiles r touches hold.
 func tileBytes(r image.Rectangle) int {
@@ -504,7 +609,7 @@ func (s *ScrollView) contentExtent(mc Matrix, off image.Point) image.Rectangle {
 // rasters of those that have none) and that those of ready are on their
 // way; it drops tiles far outside ready. True means the content needed
 // the window's GPU canvas.
-func (s *ScrollView) prepareTiles(canvas Canvas, m Matrix, off image.Point, view, ready image.Rectangle, layers []cacheLayer, seq uint64) bool {
+func (s *ScrollView) prepareTiles(canvas Canvas, m Matrix, off image.Point, view, ready image.Rectangle, farOK int64, layers []cacheLayer, seq uint64) bool {
 	c := s.cache
 	win := s.Window()
 	need := func(k image.Point, visible bool) (*contentTile, bool) {
@@ -573,21 +678,72 @@ func (s *ScrollView) prepareTiles(canvas Canvas, m Matrix, off image.Point, view
 			s.adoptTile(c, t, task, k)
 		}
 	}
-	// Drop tiles well outside the ready area, and the stale pixels of
-	// tiles out of view: they are being rasterized again, and until then
-	// nothing shows them (a scroll that reaches one first waits for its
-	// raster, like a tile never rasterized).
-	keep := ready.Inset(-contentTileSize)
+	// Tiles outside the ready area: those with current pixels stay while
+	// the budget has room for them (farOK), nearest first — a scroll that
+	// turns back, or runs ahead of the rasters, finds them. The rest go.
+	// So do the stale pixels of tiles out of view: they are being
+	// rasterized again, and until then nothing shows them (a scroll that
+	// reaches one first waits for its raster, like a tile never
+	// rasterized).
+	keep := ready
 	inView := view.Inset(-contentTileSize)
+	type farTile struct {
+		k    image.Point
+		dist int
+	}
+	var far []farTile
+	reach := farTileReach * view.Dy()
+	if view.Dy() < contentTileSize {
+		reach = farTileReach * contentTileSize
+	}
 	for k, t := range c.tiles {
 		if t.used != seq && !tileRect(k).Overlaps(keep) {
+			if d := rectDistance(tileRect(k), view); t.img != nil && !t.stale && t.pending == nil && farOK > 0 && d <= reach {
+				far = append(far, farTile{k, d})
+				continue
+			}
 			t.pending.Cancel()
+			c.retire(s.Window(), t)
 			delete(c.tiles, k)
 		} else if t.stale && !tileRect(k).Overlaps(inView) {
-			t.img, t.stale, t.private = nil, false, false
+			c.retire(s.Window(), t)
+			t.stale, t.private = false, false
+		}
+	}
+	if len(far) > 0 {
+		slices.SortFunc(far, func(a, b farTile) int {
+			if a.dist != b.dist {
+				return a.dist - b.dist
+			}
+			if a.k.Y != b.k.Y {
+				return a.k.Y - b.k.Y
+			}
+			return a.k.X - b.k.X
+		})
+		kept := int64(0)
+		for _, f := range far {
+			t := c.tiles[f.k]
+			if n := int64(len(t.img.Pix)); kept+n <= farOK {
+				kept += n
+				continue
+			}
+			c.retire(s.Window(), t)
+			delete(c.tiles, f.k)
 		}
 	}
 	return false
+}
+
+// rectDistance is how far apart a and b are (0 when they touch or
+// overlap), along the axis where they are farther.
+func rectDistance(a, b image.Rectangle) int {
+	d := 0
+	for _, v := range []int{a.Min.X - b.Max.X, b.Min.X - a.Max.X, a.Min.Y - b.Max.Y, b.Min.Y - a.Max.Y} {
+		if v > d {
+			d = v
+		}
+	}
+	return d
 }
 
 // filterPad is the margin a tile is rasterized with when the content
@@ -638,7 +794,9 @@ func (s *ScrollView) adoptTile(c *scrollCache, t *contentTile, task *RasterTask,
 		}
 	}
 	wasStale := t.stale && t.img != nil
-	t.img, t.stale = img, false
+	c.retire(s.Window(), t)
+	t.img, t.stale, t.private = img, false, false
+	t.ver, t.base, t.dirty = contentTileVer.Add(1), 0, image.Rectangle{}
 	if wasStale {
 		s.invalidateTile(k)
 	}
@@ -713,6 +871,8 @@ func (s *ScrollView) drawContentInto(window, cc Canvas, m Matrix, off image.Poin
 func (s *ScrollView) repaintDamage(window Canvas, m Matrix, off image.Point, view image.Rectangle, dev []image.Rectangle, layers []cacheLayer) bool {
 	c := s.cache
 	c.pic = nil // recorded before the damage
+	win := s.Window()
+	c.releaseRetired(win)
 	// Overlapping damage is rasterized once (cc unions a tile's
 	// invalidations into one rect before its partial raster): an antd
 	// spinner reports its box and four dots inside it, each padded for
@@ -788,17 +948,22 @@ func (s *ScrollView) repaintDamage(window Canvas, m Matrix, off image.Point, vie
 		for _, k := range ks {
 			t := c.tiles[k]
 			if !t.private {
-				// The tile's pixels may be shared by a Picture a raster
-				// worker is playing (the cache drawn into a recording):
-				// write into a copy.
-				cp := image.NewRGBA(t.img.Rect)
+				// Shown since its last repaint: the host's scroll layer or
+				// a recording may still read the buffer. Write into a copy
+				// from the pool and retire the old one (see retiredTile).
+				cp := GetPooledRGBA(t.img.Rect, false)
 				for y := 0; y < cp.Rect.Dy(); y++ {
 					copy(cp.Pix[y*cp.Stride:(y+1)*cp.Stride], t.img.Pix[y*t.img.Stride:])
 				}
+				c.retire(win, t)
 				t.img, t.private = cp, true
+				// The version shown is what this one is a repaint of.
+				t.base, t.dirty = t.ver, image.Rectangle{}
 			}
 			tr := tileRect(k)
 			r := d.Intersect(tr)
+			t.ver = contentTileVer.Add(1)
+			t.dirty = t.dirty.Union(r.Sub(tr.Min))
 			for y := r.Min.Y; y < r.Max.Y; y++ {
 				src := scratch.Pix[scratch.PixOffset(r.Min.X-area.Min.X, y-area.Min.Y):]
 				dst := t.img.Pix[t.img.PixOffset(r.Min.X-tr.Min.X, y-tr.Min.Y):]
@@ -850,6 +1015,9 @@ func (s *ScrollView) dropCache() {
 	if c := s.cache; c != nil {
 		for _, t := range c.tiles {
 			t.pending.Cancel()
+		}
+		if win := s.Window(); win != nil {
+			win.TileBudget().Release(s)
 		}
 	}
 	s.cache = nil
@@ -917,6 +1085,25 @@ func (p crossThreadProbeCanvas) QueueCrossThreadRetainedDraw(any, Rect, func(Com
 // the content cache (diagnostics and tests).
 func (s *ScrollView) ContentCached() bool {
 	return s.cache != nil && s.cache.valid && !s.cache.disabled
+}
+
+// TileBuffersForTest returns the content tiles' buffers by tile index and
+// the replaced buffers waiting for the host to adopt a later frame.
+func (s *ScrollView) TileBuffersForTest() (bufs map[image.Point]*image.RGBA, retired []*image.RGBA) {
+	c := s.cache
+	if c == nil {
+		return nil, nil
+	}
+	bufs = map[image.Point]*image.RGBA{}
+	for k, t := range c.tiles {
+		if t.img != nil {
+			bufs[k] = t.img
+		}
+	}
+	for _, r := range c.retired {
+		retired = append(retired, r.img)
+	}
+	return bufs, retired
 }
 
 // ContentTilesForTest reports the cache's tiles: how many, how many have

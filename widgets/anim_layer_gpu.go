@@ -167,7 +167,9 @@ func (s *ScrollView) drawGPULayers(canvas Canvas, effClip, vp Rect, layers []cac
 	}
 	// A page window's canvas takes only draws its host may run on another
 	// thread (RFC 0005 P3): every layer must move by a curve of time.
+	compOnly := false
 	if co, ok := canvas.(interface{ CompositorOnly() bool }); ok && co.CompositorOnly() {
+		compOnly = true
 		for _, l := range layers {
 			if l.box.compCurve == nil {
 				s.dropGPULayers()
@@ -221,8 +223,17 @@ func (s *ScrollView) drawGPULayers(canvas Canvas, effClip, vp Rect, layers []cac
 	b := set.bounds
 	area := Rect{X: float32(b.Min.X), Y: float32(b.Min.Y), W: float32(b.Dx()), H: float32(b.Dy())}
 	// With every layer's motion a curve of time, the draw reads nothing
-	// but its commit: the compositor thread may run it too.
-	if cc, ok := canvas.(CompositorOverlayCanvas); ok && set.publish() {
+	// but its commit: another thread may run it. In this window that is the
+	// compositor thread, which must leave a partly covered set alone — the
+	// 2D frame under the covers is repainted by the UI thread every frame,
+	// and the two would drift apart. A page window's draws are run by its
+	// host whatever covers them (the page repaints the covered parts and
+	// commits them); its canvas takes no other kind, so a covered set
+	// queued as a plain overlay draw was dropped there and the layer showed
+	// only where something covered it — a marquee cut off below a sticky
+	// header's shadow.
+	curved := set.publish()
+	if cc, ok := canvas.(CompositorOverlayCanvas); ok && curved && (compOnly || len(set.covers) == 0) {
 		cc.QueueCompositorOverlayDraw(s, area, set.draw)
 	} else {
 		oc.QueueRetainedOverlayDraw(s, area, set.draw)
@@ -363,9 +374,19 @@ func (s *ScrollView) collectCovers(set *gpuLayerSet) {
 	for _, r := range win.OverlaysIntersecting(area) {
 		add(r, "a window overlay")
 	}
-	for _, w := range s.vpBoxes {
-		if !isWidgetHiddenOrCollapsed(w) {
-			add(RectInWindow(w, PaintBoundsOf(w)), fmt.Sprintf("fixed/sticky %T", w))
+	// A frame that leaves the content to its host (scroll_hole.go) holds
+	// the fixed / sticky boxes with their own alpha, and the host draws
+	// them again over the layers' overlay (ScrollLayerFrame.Covers): the
+	// layers are not cut around them, and nothing of a layer is painted
+	// into the frame under them. A cut made here is in the overlay's own
+	// space — it moves with the overlay when the host scrolls ahead of the
+	// page, and opened a gap below a sticky header as wide as the scroll
+	// was fast.
+	if !s.holed {
+		for _, w := range s.vpBoxes {
+			if !isWidgetHiddenOrCollapsed(w) {
+				add(RectInWindow(w, PaintBoundsOf(w)), fmt.Sprintf("fixed/sticky %T", w))
+			}
 		}
 	}
 	child := Widget(s.Self())
@@ -493,7 +514,7 @@ type committedLayer struct {
 }
 
 // publish snapshots the layers for draw; true when every layer moves by a
-// curve of time, so the draw is compositor-safe. UI thread.
+// curve of time, so the draw reads nothing but the snapshot. UI thread.
 func (set *gpuLayerSet) publish() bool {
 	cm := &layerCommit{layers: make([]committedLayer, len(set.layers))}
 	safe := len(set.layers) > 0
@@ -510,9 +531,7 @@ func (set *gpuLayerSet) publish() bool {
 		cm.layers[i] = cl
 	}
 	set.commit.Store(cm)
-	// A covered layer needs the 2D frame repainted under its covers every
-	// frame: the UI thread drives it.
-	return safe && len(set.covers) == 0
+	return safe
 }
 
 // offset is how far the layer's tiles move at time t: from the curve when
