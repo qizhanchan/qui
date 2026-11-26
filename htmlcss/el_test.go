@@ -662,3 +662,33 @@ func TestElExplicitARIARole(t *testing.T) {
 		t.Fatalf("Role without attribute = %q, want implicit button", got)
 	}
 }
+
+// :empty sees a live element's own text (El.text): a text-leaf <span>
+// keeps no child text node, and GitHub hides its counters with
+// `.Counter:empty { display: none }`. Whitespace is content too (Chrome).
+func TestElEmptySeesOwnText(t *testing.T) {
+	eng := NewStyleEngine(`span:empty { display: none }`)
+	root := eng.NewEl("div")
+	full, empty, space := eng.NewEl("span"), eng.NewEl("span"), eng.NewEl("span")
+	full.SetTextContent("5k+")
+	space.SetTextContent(" ")
+	root.SetElementChildren([]qui.Widget{full, empty, space})
+	eng.SetRoot(root)
+	win := qui.NewTestWindow(qui.Size{W: 200, H: 200})
+	win.SetRoot(root)
+	eng.Restyle()
+	for _, c := range []struct {
+		name string
+		el   *El
+		want string
+	}{{"text", full, "inline"}, {"no text", empty, "none"}, {"whitespace", space, "inline"}} {
+		if got := c.el.ComputedStyle().Display; got != c.want {
+			t.Errorf("%s: display %q, want %q", c.name, got, c.want)
+		}
+	}
+	full.SetTextContent("")
+	eng.Restyle()
+	if got := full.ComputedStyle().Display; got != "none" {
+		t.Errorf("text removed: display %q, want none", got)
+	}
+}

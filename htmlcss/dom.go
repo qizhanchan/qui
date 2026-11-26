@@ -329,17 +329,25 @@ func isEditableNode(n *Node) bool {
 	return true
 }
 
-// isEmptyElement reports whether n has no element children and no non-whitespace
-// text (matches CSS :empty).
+// isEmptyElement reports whether n has no element children and no text,
+// whitespace included (matches CSS :empty, as Chrome does).
 func isEmptyElement(n *Node) bool {
 	if n == nil {
+		return false
+	}
+	// A live element whose only content is text keeps it on its own node
+	// (El.text) rather than in a child text node: `<span>5k+</span>`
+	// is not empty (GitHub's counters hide with :empty).
+	if n.Text != "" || n.live != nil && (n.live.text != "" || n.live.domTextSet && n.live.domText != "") {
 		return false
 	}
 	for _, c := range n.Children {
 		if c.Type == ElementNode {
 			return false
 		}
-		if c.Type == TextNode && strings.TrimSpace(c.Text) != "" {
+		// Any text, whitespace included, is content (Chrome: `<p> </p>`
+		// does not match :empty); comments are not.
+		if c.Type == TextNode && c.Text != "" {
 			return false
 		}
 	}

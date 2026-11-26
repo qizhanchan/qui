@@ -367,8 +367,10 @@ func TestEmptyPseudo(t *testing.T) {
 	if sel.matches(nthOfTag(dom, "div", 1), selectorState{}) {
 		t.Error(":empty should not match a div with text")
 	}
-	if !sel.matches(nthOfTag(dom, "div", 2), selectorState{}) {
-		t.Error(":empty should match a whitespace-only div")
+	// Whitespace is content: Chrome does not ship the Selectors 4 draft's
+	// whitespace-ignoring :empty.
+	if sel.matches(nthOfTag(dom, "div", 2), selectorState{}) {
+		t.Error(":empty should not match a whitespace-only div (Chrome)")
 	}
 }
 
