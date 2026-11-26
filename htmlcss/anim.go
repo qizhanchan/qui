@@ -318,7 +318,7 @@ func (cs *ComputedStyle) animations() []animSpec {
 // --- animated values ---
 
 // animatedProps are the properties animations drive frame by frame.
-var animatedProps = []string{"opacity", "transform", "background-color", "border-color", "box-shadow", "filter", "width", "height",
+var animatedProps = []string{"opacity", "transform", "background-color", "border-color", "color", "box-shadow", "filter", "width", "height",
 	"margin-top", "margin-right", "margin-bottom", "margin-left", "top", "right", "bottom", "left"}
 
 // insetProps are the inset longhands, in InsetPct order.
@@ -409,7 +409,7 @@ func lerpVal(prop string, a, b animVal, t float64) animVal {
 	switch prop {
 	case "opacity":
 		return animVal{f: lerp32(a.f, b.f, t)}
-	case "background-color", "border-color":
+	case "background-color", "border-color", "color":
 		return animVal{c: lerpColorPremul(a.c, b.c, t)}
 	case "box-shadow":
 		return animVal{sh: lerpShadows(a.sh, b.sh, t)}
@@ -643,6 +643,11 @@ func valueOf(prop string, cs *ComputedStyle) animVal {
 		return animVal{c: cs.Background}
 	case "border-color":
 		return animVal{c: cs.BorderColor}
+	case "color":
+		if cs.colorAnimated {
+			return animVal{c: cs.colorCascaded}
+		}
+		return animVal{c: cs.Color}
 	case "box-shadow":
 		if cs.HasShadow {
 			return animVal{sh: append([]qui.ShadowStyle{cs.Shadow}, cs.ExtraShadows...)}
@@ -688,7 +693,7 @@ func valueFromDecl(prop string, decls map[string]string, fs float32) (animVal, b
 		if o, ok := parseOpacity(v); ok {
 			return animVal{f: o}, true
 		}
-	case "background-color", "border-color":
+	case "background-color", "border-color", "color":
 		if c, ok := parseColor(v); ok {
 			return animVal{c: c}, true
 		}
@@ -801,6 +806,7 @@ type compiledFrames struct {
 	first *keyframe
 	n     int
 	fs    float32
+	vars  *propTable // the element's custom properties var() resolved against
 	props []string
 	vals  [][]animVal // [frame][prop]
 	has   [][]bool    // [frame][prop]: the frame declares prop
@@ -809,12 +815,16 @@ type compiledFrames struct {
 
 // compileFrames returns a's compiled keyframes, rebuilding them when the
 // frames (a keyframes rule change) or the font size changed.
-func (a *runAnimation) compileFrames(fs float32) *compiledFrames {
+func (a *runAnimation) compileFrames(fs float32, cs *ComputedStyle) *compiledFrames {
 	fr := a.frames
-	if c := a.compiled; c != nil && c.fs == fs && c.n == len(fr) && (len(fr) == 0 || c.first == &fr[0]) {
+	var vars *propTable
+	if cs != nil {
+		vars = cs.customProps
+	}
+	if c := a.compiled; c != nil && c.fs == fs && c.vars == vars && c.n == len(fr) && (len(fr) == 0 || c.first == &fr[0]) {
 		return c
 	}
-	c := &compiledFrames{n: len(fr), fs: fs}
+	c := &compiledFrames{n: len(fr), fs: fs, vars: vars}
 	if len(fr) > 0 {
 		c.first = &fr[0]
 	}
@@ -832,9 +842,19 @@ func (a *runAnimation) compileFrames(fs float32) *compiledFrames {
 	for i := range fr {
 		c.vals[i] = make([]animVal, len(c.props))
 		c.has[i] = make([]bool, len(c.props))
+		decls := fr[i].decls
+		for _, v := range decls {
+			if strings.Contains(v, "var(") {
+				// Keyframe values take the animated element's custom
+				// properties (css-animations-1 §3: computed per element):
+				// Apple's ribbon fades its color between var()s.
+				decls = resolveMapVars(decls, vars)
+				break
+			}
+		}
 		for j, prop := range c.props {
-			if _, ok := fr[i].decls[prop]; ok {
-				c.vals[i][j], _ = valueFromDecl(prop, fr[i].decls, fs)
+			if _, ok := decls[prop]; ok {
+				c.vals[i][j], _ = valueFromDecl(prop, decls, fs)
 				c.has[i][j] = true
 			}
 		}
@@ -999,6 +1019,7 @@ func (e *El) updateAnimations(prev, cs *ComputedStyle) {
 		return
 	}
 	now := time.Now()
+	started := false
 	st := e.anim
 	// Transitions: a property whose specified value changed.
 	if prev != nil && !prev.displayNoneFlag() {
@@ -1048,6 +1069,7 @@ func (e *El) updateAnimations(prev, cs *ComputedStyle) {
 					}
 				}
 				st.trans[prop] = tr
+				started = true
 				e.animEvent("transitionrun", prop, 0)
 			}
 		}
@@ -1099,6 +1121,7 @@ func (e *El) updateAnimations(prev, cs *ComputedStyle) {
 			if a := old[sp.name]; a != nil {
 				a.setSpec(sp, now)
 				st.anims = append(st.anims, a)
+				started = true
 				delete(old, sp.name)
 				continue
 			}
@@ -1107,6 +1130,7 @@ func (e *El) updateAnimations(prev, cs *ComputedStyle) {
 				continue
 			}
 			st.anims = append(st.anims, &runAnimation{spec: sp, frames: frames, start: now, pausedAt: now})
+			started = true
 		}
 		for name := range old {
 			e.animEvent("animationcancel", name, 0)
@@ -1118,7 +1142,15 @@ func (e *El) updateAnimations(prev, cs *ComputedStyle) {
 		// events wait for the first animation frame, as in a browser,
 		// so a script that adds its listener right after sees them.
 		st.quiet = true
-		e.tickAnimations(now)
+		// A restyle of a running animation samples it at the frame's time,
+		// as the document timeline does, not the wall clock: values that
+		// enter the cascade (color) must not run ahead of the frame that
+		// restyled them.
+		at := now
+		if !started && !st.lastTick.IsZero() {
+			at = st.lastTick
+		}
+		e.tickAnimations(at)
 		st.quiet = false
 	}
 }
@@ -1323,7 +1355,7 @@ func (e *El) sampleAnimation(a *runAnimation, now time.Time, fs float32, out map
 	}
 	if el < 0 {
 		if sp.fill == "backwards" || sp.fill == "both" {
-			a.compileFrames(fs).sampleInto(out, a.frames, 0, sp, e.lastCS)
+			a.compileFrames(fs, e.lastCS).sampleInto(out, a.frames, 0, sp, e.lastCS)
 		}
 		return false, false
 	}
@@ -1344,7 +1376,7 @@ func (e *El) sampleAnimation(a *runAnimation, now time.Time, fs float32, out map
 		}
 		if sp.fill == "forwards" || sp.fill == "both" {
 			iter := math.Max(sp.iterations, 1)
-			a.compileFrames(fs).sampleInto(out, a.frames, progressAt(1, iter-1, sp.direction), sp, e.lastCS)
+			a.compileFrames(fs, e.lastCS).sampleInto(out, a.frames, progressAt(1, iter-1, sp.direction), sp, e.lastCS)
 		}
 		return false, true
 	}
@@ -1355,7 +1387,7 @@ func (e *El) sampleAnimation(a *runAnimation, now time.Time, fs float32, out map
 		e.animEvent("animationiteration", sp.name, iter*dur.Seconds())
 	}
 	p := progressAt(iterF-iter, iter, sp.direction)
-	a.compileFrames(fs).sampleInto(out, a.frames, p, sp, e.lastCS)
+	a.compileFrames(fs, e.lastCS).sampleInto(out, a.frames, p, sp, e.lastCS)
 	return true, false
 }
 
@@ -1556,6 +1588,17 @@ func (e *El) applyAnimated(over map[string]animVal) {
 		case "background-color":
 			if e.Box.BackgroundShader == nil {
 				e.Style().Background = v.c
+			}
+		case "color":
+			// Text color is inherited: the animated value enters the
+			// cascade (animatedColor, from computeNode) and the subtree is
+			// restyled, so descendants' text follows — Apple's ribbon
+			// animates the color of a <div> whose text is in a <span>.
+			// Judge by the color in the applied style, not st.cur: the
+			// restyle samples the animation again (updateAnimations) and
+			// may have written cur already.
+			if e.engine != nil && (cs.colorAnimated != animated || animated && cs.Color != v.c) {
+				e.engine.markDirty(e)
 			}
 		case "border-color":
 			st := e.Style()

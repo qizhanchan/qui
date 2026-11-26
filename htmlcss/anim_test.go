@@ -368,3 +368,32 @@ func TestAnimationTickDamagesOnlyOnChange(t *testing.T) {
 		t.Error("steps(2) at its second step did not damage")
 	}
 }
+
+// color animates, and inherits while it does: the animated value enters the
+// cascade, so a child's text follows (Apple's ribbon animates a <div>'s
+// color; its text is in a <span>).
+func TestKeyframesColorInherits(t *testing.T) {
+	_, res := renderWeb(t, `<!doctype html><html><head><style>
+:root { --from: rgb(240, 240, 240); --to: rgb(0, 0, 0) }
+@keyframes tc { 0% { color: var(--from) } 100% { color: var(--to) } }
+#p { color: var(--from); animation: 100ms linear 0s 1 normal forwards running tc; }
+</style></head><body><div id=p><span id=s>text</span></div></body></html>`)
+	p, s := res.ByID["p"].(*El), res.ByID["s"].(*El)
+	if p.anim == nil || len(p.anim.anims) != 1 {
+		t.Fatalf("animation not started: %+v", p.anim)
+	}
+	start := p.anim.anims[0].start
+	p.tickAnimations(start.Add(50 * time.Millisecond))
+	res.Engine.FlushPendingStyles()
+	if c := s.ComputedStyle().Color; math.Abs(float64(c.R)-120.0/255) > 0.03 {
+		t.Fatalf("child color halfway = %+v, want ~rgb(120,120,120)", c)
+	}
+	p.tickAnimations(start.Add(200 * time.Millisecond))
+	res.Engine.FlushPendingStyles()
+	if c := s.ComputedStyle().Color; c.R > 0.01 {
+		t.Fatalf("child color after forwards = %+v, want black", c)
+	}
+	if c := p.ComputedStyle().Color; c.R > 0.01 {
+		t.Fatalf("own color after forwards = %+v, want black", c)
+	}
+}

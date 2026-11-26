@@ -1272,6 +1272,11 @@ func (eng *StyleEngine) childrenUnaffected(prev, cs *ComputedStyle) bool {
 	if !propTablesEqual(prev.customProps, cs.customProps) {
 		return false
 	}
+	// An animated color is no declaration (raw holds the cascade's): the
+	// children inherit the value it puts in Color.
+	if (prev.colorAnimated || cs.colorAnimated) && prev.Color != cs.Color {
+		return false
+	}
 	var inherits map[string]bool
 	if ix := eng.invIndex(); ix != nil {
 		inherits = ix.inherits

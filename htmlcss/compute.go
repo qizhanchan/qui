@@ -373,6 +373,10 @@ type ComputedStyle struct {
 	// fractions of the containing block, resolved at layout time; the
 	// matching Has* is set and the px field stays 0.
 	InsetPct [4]float32
+	// colorAnimated: Color is an animation's current value (animatedColor);
+	// colorCascaded is what the cascade gave.
+	colorAnimated bool
+	colorCascaded qui.Color
 	// anchor is the CSS anchor positioning part (anchor_position.go);
 	// nil when the element uses none of it.
 	anchor                       *anchorStyle
@@ -539,6 +543,28 @@ type matchedDecl struct {
 }
 
 func computeNode(n *Node, sheet *Stylesheet, parent *ComputedStyle) *ComputedStyle {
+	return animatedColor(n, computeNodeCascade(n, sheet, parent))
+}
+
+// animatedColor puts a running animation's or transition's color into a
+// live element's computed style (anim.go): color inherits, so it must be a
+// cascade value, not a paint override — the element's descendants take it
+// on their own restyle.
+func animatedColor(n *Node, cs *ComputedStyle) *ComputedStyle {
+	if n == nil || n.live == nil || n.live.anim == nil || cs == nil {
+		return cs
+	}
+	v, ok := n.live.anim.cur["color"]
+	if !ok {
+		return cs
+	}
+	c := *cs
+	c.colorCascaded, c.colorAnimated = cs.Color, true
+	c.Color = v.c
+	return &c
+}
+
+func computeNodeCascade(n *Node, sheet *Stylesheet, parent *ComputedStyle) *ComputedStyle {
 	rest := &restMatches{}
 	base := interpret(n, mergedDeclsRest(n, sheet, selectorState{}, rest, true, parent), parent, sheet.FontFamilies)
 	// When the sheet has interactive-state rules, compute the matching
