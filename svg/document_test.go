@@ -202,13 +202,13 @@ func TestRasterizePathWithArc(t *testing.T) {
 }
 
 func TestParseSkipsUnknownElements(t *testing.T) {
-	// Unknown <text> + <defs> should be silently consumed without
+	// Unknown <foreignObject> + <defs> should be silently consumed without
 	// breaking later siblings — real-world SVGs sometimes embed
 	// <!-- license --> comments and <defs>.
 	src := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
 		<defs><linearGradient id="g"/></defs>
 		<rect x="0" y="0" width="10" height="10" fill="black"/>
-		<text>ignored</text>
+		<foreignObject><p>ignored</p></foreignObject>
 	</svg>`
 	doc, err := ParseBytes([]byte(src))
 	if err != nil {
@@ -218,7 +218,7 @@ func TestParseSkipsUnknownElements(t *testing.T) {
 		t.Fatalf("want only rect, got %d children", len(doc.Root.Children))
 	}
 	if _, ok := doc.Root.Children[0].(*Rect); !ok {
-		t.Errorf("expected *Rect after defs+text were skipped, got %T", doc.Root.Children[0])
+		t.Errorf("expected *Rect after defs+foreignObject were skipped, got %T", doc.Root.Children[0])
 	}
 }
 

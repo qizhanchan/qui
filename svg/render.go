@@ -52,6 +52,9 @@ func rasterizeDocument(d *Document, width, height int) *image.RGBA {
 	root := d.Root
 	rootMatrix := applyElementMatrix(m.toMatrix2D(), root.Transform)
 	rootStyle := resolveStyle(defaultResolvedStyle(), root.Style)
+	ctx := &renderCtx{vw: vb.W, vh: vb.H}
+	rootStyle.ctx = ctx
+	ctx.root = rootStyle
 	rootOpacity := 1.0
 	if root.Style.Opacity.Set {
 		rootOpacity = float64(clampUnit(root.Style.Opacity.V))
@@ -74,6 +77,9 @@ func (d *Document) effectiveViewBox() ViewBox {
 	}
 	if d.Width > 0 && d.Height > 0 {
 		return ViewBox{X: 0, Y: 0, W: d.Width, H: d.Height}
+	}
+	if d.viewportW > 0 && d.viewportH > 0 {
+		return ViewBox{W: d.viewportW, H: d.viewportH}
 	}
 	return ViewBox{X: 0, Y: 0, W: 1, H: 1}
 }

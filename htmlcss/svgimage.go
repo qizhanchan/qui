@@ -44,6 +44,11 @@ func (s *svgImage) Draw(canvas qui.Canvas) {
 	}
 	b := s.Bounds()
 	dst := b
+	if doc, ok := s.src.(*svg.Document); ok {
+		// An SVG with neither viewBox nor size (an inline <svg> sized by
+		// CSS) draws in CSS px, percentages of this box.
+		doc.SetViewport(b.W, b.H)
+	}
 	if doc, ok := s.src.(*svg.Document); ok && s.fit != qui.ImageStretch {
 		iw, ih := float32(doc.Width), float32(doc.Height)
 		if iw <= 0 || ih <= 0 {

@@ -1,6 +1,7 @@
 package htmlcss
 
 import (
+	"fmt"
 	"html"
 	"strings"
 
@@ -169,7 +170,14 @@ func writeSVGEl(b *strings.Builder, e *El, root bool) {
 		// Page selectors and custom properties belong to the document's
 		// CSS engine. Pass their computed paint values to the SVG renderer.
 		style += ";color:" + colorCSS(cs.Color)
-		for _, property := range []string{"fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "fill-rule", "clip-rule", "opacity", "fill-opacity", "stroke-opacity", "stop-color", "stop-opacity", "display", "visibility"} {
+		if root {
+			// The font <text> inherits: the computed one of the <svg>.
+			style += fmt.Sprintf(";font-size:%gpx;font-weight:%d", cs.FontSize, int(cs.FontWeight))
+			if cs.FontFamily != "" && !strings.ContainsAny(cs.FontFamily, `";`) {
+				style += `;font-family:"` + cs.FontFamily + `"`
+			}
+		}
+		for _, property := range []string{"font-size", "font-family", "font-weight", "text-anchor", "dominant-baseline", "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "fill-rule", "clip-rule", "opacity", "fill-opacity", "stroke-opacity", "stop-color", "stop-opacity", "display", "visibility"} {
 			if value, ok := cs.raw[property]; ok {
 				if color, valid := parseColor(value); valid {
 					value = colorCSS(color)

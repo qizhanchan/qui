@@ -101,6 +101,15 @@ type Style struct {
 	HasDash       bool
 	DashOffset    Length
 	FillRule      FillRule
+	// Text: font-size (px; fontSizeRel is an em / % factor of the
+	// inherited size instead), family, weight, text-anchor and
+	// dominant-baseline.
+	FontSize         Length
+	fontSizeRel      float32
+	FontFamily       string
+	FontWeight       int
+	TextAnchor       TextAnchor
+	DominantBaseline DominantBaseline
 }
 
 // SetDash records dash as the explicit dash array. Empty slice with
@@ -135,6 +144,13 @@ type resolvedStyle struct {
 	Dash          []float32
 	DashOffset    float32
 	FillRule      FillRule
+
+	FontSize         float32
+	FontFamily       string
+	FontWeight       int
+	TextAnchor       TextAnchor
+	DominantBaseline DominantBaseline
+	ctx              *renderCtx
 }
 
 // defaultResolvedStyle is the SVG 1.1 initial value set, applied at the
@@ -154,6 +170,11 @@ func defaultResolvedStyle() resolvedStyle {
 		LineJoin:      LineJoinMiter,
 		MiterLimit:    4,
 		FillRule:      FillRuleNonZero,
+
+		FontSize:         16,
+		FontWeight:       400,
+		TextAnchor:       TextAnchorStart,
+		DominantBaseline: BaselineAlphabetic,
 	}
 }
 
@@ -203,6 +224,23 @@ func resolveStyle(parent resolvedStyle, child Style) resolvedStyle {
 	}
 	if child.FillRule != FillRuleInherit {
 		r.FillRule = child.FillRule
+	}
+	if child.FontSize.Set {
+		r.FontSize = child.FontSize.V
+	} else if child.fontSizeRel > 0 {
+		r.FontSize = parent.FontSize * child.fontSizeRel
+	}
+	if child.FontFamily != "" {
+		r.FontFamily = child.FontFamily
+	}
+	if child.FontWeight != 0 {
+		r.FontWeight = child.FontWeight
+	}
+	if child.TextAnchor != TextAnchorInherit {
+		r.TextAnchor = child.TextAnchor
+	}
+	if child.DominantBaseline != BaselineInherit {
+		r.DominantBaseline = child.DominantBaseline
 	}
 	return r
 }

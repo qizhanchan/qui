@@ -38,10 +38,10 @@
 // expects. Pass a zero tint (all components 0, including alpha) to
 // keep the document's authored colors.
 //
-// Scope: shapes, fills, strokes, transforms, and linear gradients. Text,
-// radial gradients, masks, clip-paths, filters, and SMIL animation are
-// deferred — they parse-and-skip without error, but render as if
-// they weren't there.
+// Scope: shapes, fills, strokes, transforms, gradients, single-line
+// <text> (text.go) and luminance <mask>s. Clip-paths, filters and SMIL
+// animation are deferred — they parse-and-skip without error, but render
+// as if they weren't there.
 package svg
 
 // Icon is a backwards-compat alias for Document. The original API

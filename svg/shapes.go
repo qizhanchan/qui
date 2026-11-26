@@ -14,6 +14,7 @@ type Rect struct {
 	elementBase
 	X, Y, W, H float32
 	RX, RY     float32
+	pct        *rectPct // percentage geometry, resolved against the viewport
 }
 
 // Circle is the <circle> element. R<=0 renders nothing.
@@ -53,24 +54,25 @@ type Polygon struct {
 func (r *Rect) Bounds() ViewBox { return ViewBox{X: r.X, Y: r.Y, W: r.W, H: r.H} }
 
 func (r *Rect) draw(d *rasterx.Dasher, m rasterx.Matrix2D, s resolvedStyle, opacity float64) {
-	if r.W <= 0 || r.H <= 0 {
+	x, y, w, h := r.geom(s.ctx)
+	if w <= 0 || h <= 0 {
 		return
 	}
-	rx, ry := normalizeRectRadii(r.RX, r.RY, r.W, r.H)
+	rx, ry := normalizeRectRadii(r.RX, r.RY, w, h)
 	add := func(p rasterx.Adder) {
 		if rx > 0 && ry > 0 {
 			// rasterx's AddRoundRect signature: minX, minY, maxX, maxY, rx, ry, rot, gapFunc, adder
 			rasterx.AddRoundRect(
-				float64(r.X), float64(r.Y),
-				float64(r.X+r.W), float64(r.Y+r.H),
+				float64(x), float64(y),
+				float64(x+w), float64(y+h),
 				float64(rx), float64(ry),
 				0, rasterx.RoundGap, p,
 			)
 			return
 		}
 		rasterx.AddRect(
-			float64(r.X), float64(r.Y),
-			float64(r.X+r.W), float64(r.Y+r.H),
+			float64(x), float64(y),
+			float64(x+w), float64(y+h),
 			0, p,
 		)
 	}
@@ -252,6 +254,9 @@ func drawElement(e Element, d *rasterx.Dasher, m rasterx.Matrix2D, s resolvedSty
 	cop := op
 	if base.Style.Opacity.Set {
 		cop = op * float64(clampUnit(base.Style.Opacity.V))
+	}
+	if base.mask != nil && drawMasked(e, base.mask, d, cm, cs, cop) {
+		return
 	}
 	e.draw(d, cm, cs, cop)
 }

@@ -61,7 +61,14 @@ func parseSVG(r io.Reader, into *Document) error {
 			break
 		}
 	}
-	resolveGradientPaints(&into.Root, collectGradients(data), collectPatterns(data))
+	gradients, patterns := collectGradients(data), collectPatterns(data)
+	resolveGradientPaints(&into.Root, gradients, patterns)
+	if masks := collectMasks(data); len(masks) > 0 {
+		for _, k := range masks {
+			resolveGradientPaints(&Group{Children: k.Children}, gradients, patterns)
+		}
+		resolveMasks(&into.Root, masks)
+	}
 	return nil
 }
 
@@ -142,14 +149,33 @@ func parseElement(dec *xml.Decoder, start xml.StartElement) (Element, error) {
 		}
 		for _, a := range start.Attr {
 			switch a.Name.Local {
-			case "x":
-				r.X = parseDimension(a.Value)
-			case "y":
-				r.Y = parseDimension(a.Value)
-			case "width":
-				r.W = parseDimension(a.Value)
-			case "height":
-				r.H = parseDimension(a.Value)
+			case "x", "y", "width", "height":
+				l := parseLen(a.Value)
+				if l.pct && r.pct == nil {
+					r.pct = &rectPct{}
+				}
+				switch a.Name.Local {
+				case "x":
+					r.X = l.v
+					if r.pct != nil {
+						r.pct.x = l
+					}
+				case "y":
+					r.Y = l.v
+					if r.pct != nil {
+						r.pct.y = l
+					}
+				case "width":
+					r.W = l.v
+					if r.pct != nil {
+						r.pct.w = l
+					}
+				default:
+					r.H = l.v
+					if r.pct != nil {
+						r.pct.h = l
+					}
+				}
 			case "rx":
 				r.RX = parseDimension(a.Value)
 			case "ry":
@@ -238,7 +264,9 @@ func parseElement(dec *xml.Decoder, start xml.StartElement) (Element, error) {
 			}
 		}
 		return p, skipTo(dec, start.End())
-	case "defs", "title", "desc", "metadata", "pattern":
+	case "text":
+		return parseText(dec, start)
+	case "defs", "mask", "title", "desc", "metadata", "pattern":
 		// Recognised-but-unused — skip the subtree so following
 		// siblings parse correctly.
 		return nil, skipTo(dec, start.End())
@@ -284,6 +312,8 @@ func applyBaseAttrs(b *elementBase, attrs []xml.Attr) error {
 				return err
 			}
 			b.Transform = t
+		case "mask":
+			b.MaskRef = parseMaskRef(a.Value)
 		case "style":
 			// handled in pass 2
 		default:
@@ -341,6 +371,16 @@ func applyPresentationAttr(s *Style, name, value string) {
 		s.DashOffset = SetLength(parseDimension(value))
 	case "fill-rule":
 		s.FillRule = parseFillRule(value)
+	case "font-size":
+		applyFontSize(s, value)
+	case "font-family":
+		s.FontFamily = firstFamily(value)
+	case "font-weight":
+		s.FontWeight = parseFontWeight(value)
+	case "text-anchor":
+		s.TextAnchor = parseTextAnchor(value)
+	case "dominant-baseline":
+		s.DominantBaseline = parseDominantBaseline(value)
 	}
 }
 

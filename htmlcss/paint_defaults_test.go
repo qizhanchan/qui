@@ -229,3 +229,33 @@ func TestInputInitialBackgroundIsTransparent(t *testing.T) {
 		t.Fatalf("initial input background obscures content: %v", c)
 	}
 }
+
+// stripe.com's Sign in button: an inline <svg> sized only by CSS (no
+// viewBox, no size) paints a var() rect through a <mask> whose <text>
+// cuts the label out — the page shows through the letters.
+func TestInlineSVGMaskTextCutout(t *testing.T) {
+	prev := webCompat
+	SetWebCompat(true)
+	defer SetWebCompat(prev)
+	win := qui.NewTestWindow(qui.Size{W: 120, H: 60})
+	res := RenderDoc(`<body style="margin:0;background:red;--bg:#fff;font:14px Arial"><svg style="display:block;width:82px;height:38px"><defs><mask id="cut"><rect x="0" y="0" width="100%" height="100%" fill="white"></rect><text x="50%" y="50%" dy="-0.5" dominant-baseline="central" text-anchor="middle" font-size="1em" fill="black">Sign in</text></mask></defs><rect x="0" y="0" width="100%" height="100%" fill="var(--bg)" mask="url(#cut)"></rect></svg></body>`, "", Options{Window: win, DocumentRoot: true, ScriptDOM: true})
+	res.Root.Layout(qui.Rect{W: 120, H: 60})
+	img := paintWhite(res.Root)
+	if c := img.RGBAAt(3, 3); !near(c, 255, 255, 255, 2) {
+		t.Fatalf("button corner %v, want the white rect", c)
+	}
+	if c := img.RGBAAt(100, 10); !near(c, 255, 0, 0, 2) {
+		t.Fatalf("outside the svg %v, want the page", c)
+	}
+	red := 0
+	for y := 10; y < 28; y++ {
+		for x := 15; x < 67; x++ {
+			if c := img.RGBAAt(x, y); c.R > 200 && c.G < 80 {
+				red++
+			}
+		}
+	}
+	if red < 40 {
+		t.Fatalf("only %d page pixels show through the label; the mask did not cut the text out", red)
+	}
+}

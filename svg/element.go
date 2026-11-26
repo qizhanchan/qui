@@ -54,6 +54,10 @@ type elementBase struct {
 	ID        string
 	Style     Style
 	Transform *Transform
+	// MaskRef is the id a mask="url(#id)" attribute names; mask is the
+	// <mask> it resolved to after parsing.
+	MaskRef string
+	mask    *Mask
 }
 
 func (b *elementBase) base() *elementBase { return b }

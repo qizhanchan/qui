@@ -163,10 +163,8 @@ func resolveGradientPaints(root *Group, gradients map[string]*paintGradient, pat
 				}
 			}
 		}
-		if g, ok := e.(*Group); ok {
-			for _, c := range g.Children {
-				walk(c)
-			}
+		for _, c := range childrenOf(e) {
+			walk(c)
 		}
 	}
 	walk(root)

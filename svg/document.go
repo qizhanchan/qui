@@ -22,6 +22,10 @@ type Document struct {
 	Root    Group
 	XMLNS   string
 
+	// viewportW/H size a document that has neither a viewBox nor a size
+	// (SetViewport).
+	viewportW, viewportH float32
+
 	mu    sync.Mutex
 	cache map[cacheKey]*image.RGBA
 	// order is cache's keys oldest-first, for eviction past
@@ -69,6 +73,20 @@ func (d *Document) invalidateCache() {
 	d.cache, d.order = nil, nil
 	d.gen++
 	d.mu.Unlock()
+}
+
+// SetViewport sizes the viewport of a document that declares neither a
+// viewBox nor a width and height — an inline <svg> sized by CSS: its user
+// unit is then one CSS px and percentages resolve against w × h. It has
+// no effect on a document that declares its own coordinate system.
+func (d *Document) SetViewport(w, h float32) {
+	if d.viewportW == w && d.viewportH == h {
+		return
+	}
+	d.viewportW, d.viewportH = w, h
+	if d.ViewBox.W <= 0 || d.ViewBox.H <= 0 {
+		d.invalidateCache()
+	}
 }
 
 // SetColor supplies the embedding element's inherited CSS color for currentColor.
