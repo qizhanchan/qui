@@ -745,3 +745,20 @@ func TestDOMGenerationMoves(t *testing.T) {
 		t.Fatalf("an unchanged attribute moved DOMGeneration")
 	}
 }
+
+// A flex row stretches an <input>'s El; its field must fill it so the text
+// centers in the taller box (GitHub's branch filter, Chrome).
+func TestStretchedInputFieldFillsItsBox(t *testing.T) {
+	_, res := renderWeb(t, `<!doctype html><html><head><style>
+body{margin:0;font:14px/20px sans-serif}
+.w{display:inline-flex;height:32px;width:300px;border:1px solid blue;box-sizing:border-box}
+.w input{display:block;border:0;padding:1px 8px;line-height:20px;font:inherit;width:100%}
+</style></head><body><span class=w><input id=i value="x"></span></body></html>`)
+	e := res.ByID["i"].(*El)
+	if b := e.Bounds(); b.H != 30 {
+		t.Fatalf("input box %v, want stretched to 30", b)
+	}
+	if kb := e.backing.Bounds(); kb.H != 30 {
+		t.Fatalf("field %v does not fill its 30px box", kb)
+	}
+}

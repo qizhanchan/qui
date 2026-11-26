@@ -4055,6 +4055,25 @@ func (e *El) hoistControlLayout(cs *ComputedStyle) {
 	bst.MinWidth, bst.MaxWidth = 0, 0
 	bst.MinWidthPct, bst.MaxWidthPct = 0, 0
 
+	// --- a declared height is the El's too: the backing keeps it (its
+	// field chrome sizes from it), and the El, the box in its parent's
+	// layout, carries it so a flex row sees a definite cross size and does
+	// not stretch it (a `height: 30px` <input> in a 30px-content row is
+	// 32px tall with its padding, overflowing, as in Chrome). ---
+	est.Height, est.HeightSet = 0, false
+	if cs.HasHeight && bst.Height > 0 {
+		est.Height, est.HeightSet = bst.Height, true
+	}
+	// A percentage height resolves against the El's containing block, so
+	// it is the El's alone; the backing fills the El (fillBackingHeight).
+	est.HeightPct = 0
+	if cs.HeightPct > 0 {
+		_, extraV := cs.boxSizingExtra()
+		est.HeightPct = cs.HeightPct
+		est.PctExtra.H = extraV + cs.HeightPctOffset
+		bst.HeightPct = 0
+	}
+
 	// --- margins are outer box → El (clear on backing) ---
 	est.Margin = cs.Margin
 	est.MarginLeftAuto, est.MarginRightAuto = cs.MarginLeftAuto, cs.MarginRightAuto
@@ -6689,6 +6708,7 @@ func (e *El) Layout(rect qui.Rect) {
 		e.updateScrollContentAt(rect.W-ins.Horizontal(), rect.H-ins.Vertical())
 	}
 	e.Box.Layout(rect)
+	e.fillBackingHeight()
 	if e.web() && e.markerWidget() != nil && e.liMarker != nil {
 		ins := e.Style().ContentInsets()
 		sz := qui.MeasureChild(e.liMarker, qui.Size{W: rect.W - ins.Horizontal()})
@@ -6701,6 +6721,29 @@ func (e *El) Layout(rect qui.Rect) {
 	if e.onFileDrop != nil && e.fileDropRelease == nil {
 		e.syncFileDropRetain()
 	}
+}
+
+// fillBackingHeight gives a text control the height its El was laid out
+// at. The El is the control's box in its parent's layout (hoistControl-
+// Layout), and a flex container may stretch it (align-items: stretch, the
+// default) past the backing's own height: the field must fill it, its text
+// centered in the taller box, as Chrome draws GitHub's branch filter (an
+// <input> stretched in an inline-flex wrapper).
+func (e *El) fillBackingHeight() {
+	switch e.backing.(type) {
+	case *widgets.Input, *widgets.Select, *widgets.TextArea:
+	default:
+		return
+	}
+	kb := e.backing.Bounds()
+	b := e.Bounds()
+	ins := e.Style().ContentInsets()
+	want := b.H - ins.Vertical()
+	if want <= kb.H+0.5 || kb.Y > b.Y+ins.Top+0.5 {
+		return
+	}
+	kb.H = want
+	e.backing.Layout(kb)
 }
 
 // maybeAutofocus honors the `autofocus` attribute once: the first layout
