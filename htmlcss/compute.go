@@ -1960,6 +1960,8 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	if v, ok := m["min-height"]; ok {
 		if pct, ok := parsePercentFraction(v); ok {
 			cs.MinHeightPct = pct
+		} else if px, frac, hasPct, ok := parseLengthPct(v, fs); ok && hasPct && frac > 0 {
+			cs.MinHeightPct, cs.minHeightPctOffset = frac, px // calc(100% - 44px)
 		} else if px, ok := parseLength(v, fs, 0); ok {
 			cs.MinHeight = px
 		}
@@ -1978,6 +1980,10 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	if v, ok := m["max-height"]; ok {
 		if pct, ok := parsePercentFraction(v); ok {
 			cs.MaxHeightPct = pct
+		} else if px, frac, hasPct, ok := parseLengthPct(v, fs); ok && hasPct && frac > 0 {
+			// calc(100% - 44px): Apple's nav flyout list was evaluated
+			// against 0 and clamped to nothing (its search field unclickable).
+			cs.MaxHeightPct, cs.maxHeightPctOffset = frac, px
 		} else if px, ok := parseLength(v, fs, 0); ok {
 			cs.MaxHeight = explicitMax(px)
 		}

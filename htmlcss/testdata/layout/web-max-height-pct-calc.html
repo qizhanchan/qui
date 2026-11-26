@@ -1,0 +1,23 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: 'GoRegular'; src: url('../../../widgets/scripts/web/go-regular.ttf'); }
+body { margin: 0; font: 14px/16px 'GoRegular'; }
+/* min-height / max-height as calc(% ± length) resolve against the
+   containing block's height (Apple's nav flyout: max-height:
+   calc(100% - 44px) under an absolutely positioned 388px panel). */
+.p { float: left; width: 100px; height: 388px; position: relative; }
+.k { height: 300px; }
+.tall { height: 500px; }
+#a { max-height: calc(100% - 44px); overflow: hidden; }
+#b { max-height: calc(100% - 44px); overflow: hidden; }
+#c { min-height: calc(50% + 10px); }
+#d { max-height: calc(25% + 3px); overflow: hidden; }
+.abs { position: absolute; top: 0; left: 0; width: 100px; height: 388px; }
+#e { margin-top: 44px; max-height: calc(100% - 44px); overflow-y: hidden; }
+</style></head><body>
+<div class="p"><div id="a"><div class="k"></div></div></div>
+<div class="p"><div id="b"><div class="tall"></div></div></div>
+<div class="p"><div id="c"></div></div>
+<div class="p"><div id="d"><div class="tall"></div></div></div>
+<div class="p"><div class="abs"><div id="e"><div class="tall"></div></div></div></div>
+</body></html>
