@@ -3790,7 +3790,8 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		e.pseudoKids = false
 		if e.flowKids == nil && (e.pbText != "" || e.paText != "" || (isFlexDisplay(cs.Display) || isGridDisplay(cs.Display)) && (e.pbCS != nil || e.paCS != nil)) &&
 			e.iconSrc == nil && !e.isImg() {
-			if len(renderableKids(e.renderKids())) > 0 || isFlexDisplay(cs.Display) || isGridDisplay(cs.Display) {
+			if len(renderableKids(e.renderKids())) > 0 || isFlexDisplay(cs.Display) || isGridDisplay(cs.Display) ||
+				e.web() && cs.Ellipsis && cs.NoWrap && (blockLevelPseudo(e.pbCS) || blockLevelPseudo(e.paCS)) {
 				// Element children: the generated content is a box beside
 				// them (a flex / grid item, or a block / inline box in the
 				// flow), never a replacement for them.
@@ -4244,7 +4245,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 	if e.isImg() {
 		return nil
 	}
-	if e.folded || len(e.renderKids()) == 0 || isFlexDisplay(cs.Display) || isGridDisplay(cs.Display) {
+	if e.folded || (len(e.renderKids()) == 0 && !e.textBesideBlockPseudo(cs)) || isFlexDisplay(cs.Display) || isGridDisplay(cs.Display) {
 		return nil // a folded element's content rides in its ancestor's run
 	}
 	elementKids, kidParents := e.flatKids(cs)
@@ -4473,6 +4474,12 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 	for i := range elementKids {
 		switch kinds[i] {
 		case kindBlock:
+			if i == 0 && pendingLead && elementKids[0] == qui.Widget(e.pseudoBefore) {
+				// A block ::before comes before the element's own text,
+				// which then starts the first run after it.
+				out = append(out, elementKids[i])
+				continue
+			}
 			flushRun()
 			out = append(out, elementKids[i])
 			continue
@@ -4498,6 +4505,25 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 	}
 	flushRun()
 	return append(out, aside...)
+}
+
+// textBesideBlockPseudo reports a text-only element with an in-flow
+// block-level ::before / ::after: the generated box is a block of its own
+// above or below the text's line box (`::before{display:block}`), not a
+// part of the text's run — buildFlow arranges it. A nowrap ellipsis text
+// keeps its Label (pseudoKids stack the boxes): runs have no ellipsis.
+func (e *El) textBesideBlockPseudo(cs *ComputedStyle) bool {
+	if !e.web() || e.text == "" || (cs.Ellipsis && cs.NoWrap) || e.iconSrc != nil || e.isControl() || e.backing != nil {
+		return false
+	}
+	return blockLevelPseudo(e.pbCS) || blockLevelPseudo(e.paCS)
+}
+
+// blockLevelPseudo: a generated box that is block-level and in flow.
+func blockLevelPseudo(pcs *ComputedStyle) bool {
+	return pcs != nil && pcs.Display != "none" && pcs.Display != "contents" && pcs.Display != "" &&
+		!strings.HasPrefix(pcs.Display, "inline") && pcs.Position != "absolute" &&
+		pcs.Position != "fixed" && pcs.Float == ""
 }
 
 // flatKids is the element's children as its layout sees them: a

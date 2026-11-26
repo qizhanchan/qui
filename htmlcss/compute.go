@@ -1865,6 +1865,15 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 		cs.Display = blockify(cs.Display)
 		cs.InlineStatic = true
 	}
+	// Flex and grid items are blockified too (css-flexbox-1 §4, css-grid-2
+	// §6.1): a <span> item lays out as a block, so a display:block
+	// ::before inside it stacks under its text instead of beside it (the
+	// bold-width reserve of GitHub's tabs), and getComputedStyle says
+	// "block" as in Chrome. A display:contents parent is no container.
+	if web && parent != nil && (isFlexDisplay(parent.Display) || isGridDisplay(parent.Display)) &&
+		cs.Display != "contents" && cs.Display != "none" {
+		cs.Display = blockify(cs.Display)
+	}
 
 	// --- border ---
 	parseBorder(m, cs, fs)
