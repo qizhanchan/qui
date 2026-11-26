@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -826,10 +827,20 @@ func (e *El) ContributesMinContent() bool {
 
 // --- mutators used by the reactive host contract ---
 
+// domGen counts element-tree and attribute mutations made through El, in
+// every document of the process.
+var domGen atomic.Uint64
+
+// DOMGeneration changes whenever an element is inserted, removed or
+// reparented or an attribute changes (through El): a host caching a live
+// query (a DOM HTMLCollection) re-runs it when this moves.
+func DOMGeneration() uint64 { return domGen.Load() }
+
 // SetElementChildren replaces the element-child list (called by the
 // reconciler's SetChildren hook), mirrors them into the backing node tree
 // for selector matching, attaches the widgets, then marks a restyle.
 func (e *El) SetElementChildren(kids []qui.Widget) {
+	domGen.Add(1)
 	old := e.elementKids
 	e.elementKids = kids
 	e.flowKids = nil // stale runs may reference removed children; restyle rebuilds
@@ -865,6 +876,7 @@ func (e *El) SetElementChildren(kids []qui.Widget) {
 // insertBefore / appendChild without rebuilding the child list: O(1) for
 // an append. child must not already be a child of e.
 func (e *El) InsertElementChild(child *El, ref *El) {
+	domGen.Add(1)
 	at := len(e.elementKids)
 	nodeAt := len(e.node.Children)
 	if ref != nil && ref.elParent == e {
@@ -902,6 +914,7 @@ func (e *El) RemoveElementChild(child *El) {
 	if child == nil || child.elParent != e {
 		return
 	}
+	domGen.Add(1)
 	if i := nodeChildIndex(e.node, child.node); i >= 0 {
 		e.node.Children = slices.Delete(e.node.Children, i, i+1)
 	}
@@ -943,6 +956,7 @@ func (e *El) setAttr(k, v string) {
 	if present && old == v {
 		return
 	}
+	domGen.Add(1)
 	e.storeAttr(k, v)
 	e.node.Attrs[k] = v
 	// An <input>'s control depends on its type. An input styled before its
@@ -1070,6 +1084,7 @@ func (e *El) RemoveAttr(k string) {
 	if !present {
 		return
 	}
+	domGen.Add(1)
 	e.dropAttr(k)
 	if e.node != nil {
 		delete(e.node.Attrs, k)

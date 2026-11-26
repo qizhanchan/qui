@@ -721,3 +721,27 @@ func TestFocusSurvivesInlineRunRebuild(t *testing.T) {
 		t.Fatalf("focus after the run was rebuilt: %T, want the input's %T", got, focused)
 	}
 }
+
+func TestDOMGenerationMoves(t *testing.T) {
+	eng := NewStyleEngine("")
+	p, c := eng.NewEl("div"), eng.NewEl("span")
+	steps := []func(){
+		func() { p.InsertElementChild(c, nil) },
+		func() { c.SetAttr("class", "x") },
+		func() { c.RemoveAttr("class") },
+		func() { p.RemoveElementChild(c) },
+	}
+	for i, step := range steps {
+		g := DOMGeneration()
+		step()
+		if DOMGeneration() == g {
+			t.Fatalf("step %d left DOMGeneration unchanged", i)
+		}
+	}
+	g := DOMGeneration()
+	c.SetAttr("id", "a")
+	c.SetAttr("id", "a") // no change
+	if DOMGeneration() != g+1 {
+		t.Fatalf("an unchanged attribute moved DOMGeneration")
+	}
+}

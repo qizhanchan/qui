@@ -106,6 +106,9 @@ type StyleEngine struct {
 	hasChangeKnown bool
 	// inHasAnchors guards markHasAnchors against marking anchors of anchors.
 	inHasAnchors bool
+	// hasMarkedFor is an element whose next markDirtyKind skips the :has()
+	// anchor search: childrenChanged did it for the changed children.
+	hasMarkedFor *El
 	// mustApply, during a scoped flush, holds the elements that were
 	// dirtied or need a reflow: they re-apply their style even when it
 	// computes the same (restyleWalk).
@@ -784,6 +787,15 @@ func (eng *StyleEngine) childrenChanged(e *El, changed []*El) {
 	}
 	switch {
 	case structural:
+		// The :has() a change of e's list can flip were marked above from
+		// the changed subtrees; e's own state for a :has() above changes
+		// with them only when its list empties or fills (:empty). Without
+		// this, marking e scanned e's whole subtree for :has() features
+		// once per removed child: React dropping a long list item by item
+		// (github's branch picker on select) froze the page, quadratic.
+		if has && len(e.elementKids) > len(changed) {
+			eng.hasMarkedFor = e // consumed by the markDirtyKind below
+		}
 		// A known change: below e only what positional pseudo-classes or
 		// sibling combinators select can restyle (Blink's sibling
 		// invalidation), not every descendant of e.
@@ -834,6 +846,8 @@ func changedKids(old, cur []qui.Widget) []*El {
 // the next frame via the window's job queue, or runs it inline when there
 // is no live window (initial mount before attach, or test mode).
 func (eng *StyleEngine) markDirtyKind(e *El, k dirtyKind) {
+	skipHas := eng.hasMarkedFor == e
+	eng.hasMarkedFor = nil
 	if eng.root == nil {
 		return // pre-mount: h.Mount does an explicit Restyle after attach
 	}
@@ -844,7 +858,7 @@ func (eng *StyleEngine) markDirtyKind(e *El, k dirtyKind) {
 		eng.noteUnknownChange(e)
 	}
 	eng.recordDirty(e, k)
-	if k >= dirtySelf && !eng.inHasAnchors && eng.hasHasRule() {
+	if k >= dirtySelf && !eng.inHasAnchors && !skipHas && eng.hasHasRule() {
 		// A change at e can flip a :has() on an ancestor (or one's
 		// preceding sibling): those anchors restyle, not a whole scope.
 		// Only the :has() whose argument e's subtree can match, unless an
