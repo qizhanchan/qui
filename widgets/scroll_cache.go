@@ -1162,3 +1162,9 @@ func (p crossThreadProbeCanvas) BackdropFilter(b Rect, s *Path, f ImageFilter) {
 }
 func (p crossThreadProbeCanvas) ClipBounds() Rect        { return probeClip(p.Canvas, false) }
 func (p crossThreadProbeCanvas) ClipBoundsLogical() Rect { return probeClip(p.Canvas, true) }
+
+// The probes intercept only their Queue* methods; text drawing looks
+// through them for the inner canvas's shaped-line routes.
+func (p gpuProbeCanvas) UnwrapCanvas() Canvas         { return p.Canvas }
+func (p retainedProbeCanvas) UnwrapCanvas() Canvas    { return p.Canvas }
+func (p crossThreadProbeCanvas) UnwrapCanvas() Canvas { return p.Canvas }

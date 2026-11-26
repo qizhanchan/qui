@@ -41,6 +41,9 @@ type (
 	// (webview's GL scissor, ScrollView dirty-region short-circuit) use it
 	// as a capability probe — every qui Canvas satisfies it.
 	ClipAware = gfx.ClipAware
+	// CanvasWrapper is a canvas wrapping another; capability probes look
+	// through it (gfx.CanvasWrapper).
+	CanvasWrapper = gfx.CanvasWrapper
 	// RoundRectClipper clips to a rounded rectangle without a layer.
 	RoundRectClipper = gfx.RoundRectClipper
 

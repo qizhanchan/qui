@@ -147,7 +147,7 @@ func DrawRichTextLayout(canvas gfx.Canvas, layout RichTextLayout, origin gfx.Rec
 					W: run.Width,
 					H: line.LineHeight,
 				}
-				if shapedCanvas, ok := canvas.(shapedLineCanvas); ok && run.Shaped != nil {
+				if shapedCanvas, ok := asShapedCanvas(canvas); ok && run.Shaped != nil {
 					shapedCanvas.DrawShapedLine(run.Shaped, runRect, run.Color, run.Font)
 				} else {
 					canvas.DrawText(run.Text, runRect, run.Color, run.Font)

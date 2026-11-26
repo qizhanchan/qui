@@ -2246,7 +2246,7 @@ func DrawInlineLine(canvas gfx.Canvas, layout InlineLayout, li int, origin gfx.R
 		}
 
 		baseline := origin.Y + line.Baseline - f.BaselineShift
-		if c, ok := canvas.(baselineLineCanvas); ok {
+		if c, ok := asBaselineCanvas(canvas); ok {
 			if shaped, ok := ShapeSingleLine([]rune(f.Text), f.Font, TextDirectionAuto); ok {
 				c.DrawShapedLineAtBaseline(shaped, r.X, baseline, f.Color, f.Font)
 			} else {

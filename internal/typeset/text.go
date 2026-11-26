@@ -610,10 +610,10 @@ func DrawTextLayout(canvas gfx.Canvas, layout TextLayout, rect gfx.Rect, color g
 				W: line.Width,
 				H: layout.LineHeight,
 			}
-			if baselineCanvas, ok := canvas.(baselineLineCanvas); ok && line.Shaped != nil && layout.CSSBaseline {
+			if baselineCanvas, ok := asBaselineCanvas(canvas); ok && line.Shaped != nil && layout.CSSBaseline {
 				above, _ := CSSInlineMetrics(fs, layout.LineHeight/fs.Size)
 				baselineCanvas.DrawShapedLineAtBaseline(line.Shaped, lineRect.X, y+above, color, fs)
-			} else if shapedCanvas, ok := canvas.(shapedLineCanvas); ok && line.Shaped != nil {
+			} else if shapedCanvas, ok := asShapedCanvas(canvas); ok && line.Shaped != nil {
 				shapedCanvas.DrawShapedLine(line.Shaped, lineRect, color, fs)
 			} else {
 				if layout.CSSBaseline {

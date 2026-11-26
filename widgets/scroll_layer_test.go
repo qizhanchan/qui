@@ -133,7 +133,7 @@ func TestPageScrollLayerScrollsWhilePageBlocked(t *testing.T) {
 type shortDoc struct{ BaseWidget }
 
 func (s *shortDoc) Measure(Size) Size { return Size{W: 300, H: 80} }
-func (s *shortDoc) Draw(c Canvas)      { c.FillRect(s.Bounds(), stripeColor(3)) }
+func (s *shortDoc) Draw(c Canvas)     { c.FillRect(s.Bounds(), stripeColor(3)) }
 
 // A page view that does not scroll commits no scroll layer, so it must not
 // leave a hole for one: a new tab, an error page or lite.cnn.com showed

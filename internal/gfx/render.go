@@ -156,6 +156,16 @@ type ClipAware interface {
 	ClipBoundsLogical() Rect
 }
 
+// CanvasWrapper is implemented by a canvas that wraps another to intercept
+// a few methods (the scroll cache's probe canvases): Unwrap returns the
+// wrapped canvas, so capability probes for optional drawing interfaces —
+// typeset's baseline-anchored shaped lines — still find what the inner
+// canvas implements. A wrapper must not override the drawing a probe
+// reaches through it.
+type CanvasWrapper interface {
+	UnwrapCanvas() Canvas
+}
+
 // Renderer drives per-frame rendering and exposes a canvas.
 type Renderer interface {
 	Begin(windowSize Size) Canvas

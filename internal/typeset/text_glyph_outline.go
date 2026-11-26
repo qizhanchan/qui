@@ -20,6 +20,39 @@ type baselineLineCanvas interface {
 	DrawShapedLineAtBaseline(*ShapedLine, float32, float32, gfx.Color, gfx.Font)
 }
 
+// asShapedCanvas / asBaselineCanvas find the optional shaped-line drawing
+// interfaces on canvas or on a canvas it wraps (gfx.CanvasWrapper): a page
+// window draws its content through probe wrappers, and missing the
+// baseline route there put text with a line-height smaller than its glyph
+// box ~3px too high (stripe.com's nav).
+func asShapedCanvas(canvas gfx.Canvas) (shapedLineCanvas, bool) {
+	for i := 0; canvas != nil && i < 8; i++ {
+		if c, ok := canvas.(shapedLineCanvas); ok {
+			return c, true
+		}
+		w, ok := canvas.(gfx.CanvasWrapper)
+		if !ok {
+			break
+		}
+		canvas = w.UnwrapCanvas()
+	}
+	return nil, false
+}
+
+func asBaselineCanvas(canvas gfx.Canvas) (baselineLineCanvas, bool) {
+	for i := 0; canvas != nil && i < 8; i++ {
+		if c, ok := canvas.(baselineLineCanvas); ok {
+			return c, true
+		}
+		w, ok := canvas.(gfx.CanvasWrapper)
+		if !ok {
+			break
+		}
+		canvas = w.UnwrapCanvas()
+	}
+	return nil, false
+}
+
 func ShapedLineCapHeight(fontSpec gfx.Font) float32 {
 	metrics := FontMetricsFor(fontSpec)
 	capHeight := float32(metrics.CapHeight.Ceil())
