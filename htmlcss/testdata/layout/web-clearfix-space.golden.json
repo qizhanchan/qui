@@ -1,0 +1,17 @@
+{
+ "fixture": "web-clearfix-space",
+ "chrome": "Chrome/158.0.8127.37",
+ "chromium": {"product":"Chrome/158.0.8127.37","revision":"@b8c2be851f62f6a394ec57955d7f31335d7cb6d4"},
+ "viewport": [640, 480],
+ "boxes": {
+  "a": [0,0,640,21],
+  "b": [0,21,640,21],
+  "c": [0,42,640,16]
+ },
+ "text": {
+  "c": [[0,43,19.47,14]]
+ },
+ "baseline": {
+  "c": 54
+ }
+}

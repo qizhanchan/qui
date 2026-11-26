@@ -4211,6 +4211,13 @@ func (e *El) buildPseudoBoxes() {
 			e.engine.unregister(*slot)
 		}
 		pe := *slot
+		if e.web() && !strings.HasPrefix(pcs.Display, "inline") && !pcs.PreserveWS && !pcs.PreserveNL &&
+			collapseText(text) == "" {
+			// A block-level box whose only content is collapsible white
+			// space has no line box: the clearfix `::after { content: " ";
+			// display: table }` is 0 tall, not a line (Apple's footer).
+			text = ""
+		}
 		pe.text = text
 		pe.node.Text = ""
 		pe.applyComputed(pcs)
