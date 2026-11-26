@@ -238,7 +238,16 @@ func (w *Window) runAnimationFrames(now time.Time) {
 	for _, fn := range cbs {
 		fn(now)
 	}
+	if len(w.rafCallbacks) > 0 {
+		w.rafStreak++
+	} else {
+		w.rafStreak = 0
+	}
 }
+
+// frameLoopStreak is how many frames in a row a requestAnimationFrame loop
+// must run before it counts as a perpetual animation (half a second).
+const frameLoopStreak = 30
 
 // tickAnimators ticks every currently-registered animator once, prunes
 // any that reported done=true, and carries forward animators that were

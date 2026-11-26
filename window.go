@@ -424,6 +424,9 @@ type Window struct {
 	pctIndefinite int
 	lastRAF       time.Time // frame time of the last callback run
 	lastRAFWall   time.Time
+	// rafStreak counts consecutive frames whose callbacks requested the
+	// next frame: a running requestAnimationFrame loop (IdleState.FrameLoop).
+	rafStreak int
 	// onFramePainted observers run after every painted frame
 	// (OnFramePainted).
 	onFramePainted hookList[func()]

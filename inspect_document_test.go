@@ -123,3 +123,35 @@ func TestWaitReadyIgnoresPerpetualAnimations(t *testing.T) {
 		t.Fatalf("wait-ready during a finite animation: %v, want timeout", err)
 	}
 }
+
+// A requestAnimationFrame loop is a perpetual animation too: it brings
+// work every frame (Stripe's script-driven hero posts style flushes and
+// tile jobs each frame), and readiness must not wait for that to stop.
+func TestWaitReadyAcceptsAFrameLoop(t *testing.T) {
+	w := NewTestWindow(Size{W: 100, H: 100})
+	markLoadedForTest(w)
+	var loop func(time.Time)
+	loop = func(time.Time) {
+		w.RequestAnimationFrame(loop)
+		w.PostJob(func() {}) // the frame's own follow-up work
+	}
+	w.RequestAnimationFrame(loop)
+	now := time.Now()
+	for i := 0; i < frameLoopStreak+2; i++ {
+		w.lastRAFWall = time.Time{}
+		now = now.Add(16 * time.Millisecond)
+		w.runAnimationFrames(now)
+	}
+	st := w.IdleState()
+	if !st.FrameLoop || st.PendingJobs == 0 || !st.IsSettled() {
+		t.Fatalf("rAF loop with per-frame jobs: %+v (settled %v)", st, st.IsSettled())
+	}
+	// One frame callback is not a loop.
+	w2 := NewTestWindow(Size{W: 100, H: 100})
+	w2.RequestAnimationFrame(func(time.Time) {})
+	w2.PostJob(func() {})
+	w2.runAnimationFrames(time.Now())
+	if st := w2.IdleState(); st.FrameLoop || st.IsSettled() {
+		t.Fatalf("a single frame callback with a job counts as settled: %+v", st)
+	}
+}

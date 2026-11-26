@@ -32,6 +32,10 @@ type IdleState struct {
 	// iteration-count: infinite). They are included in ActiveAnimators;
 	// readiness does not wait for them.
 	PerpetualAnimators int `json:"perpetualAnimators,omitempty"`
+	// FrameLoop: a requestAnimationFrame loop has asked for every frame for
+	// a while (a script-driven animation, Stripe's hero): perpetual work,
+	// like a perpetual animator.
+	FrameLoop bool `json:"frameLoop,omitempty"`
 	ActiveTickables    int `json:"activeTickables"`
 	PendingJobs        int `json:"pendingJobs"`
 	OverlayCount       int `json:"overlayCount"`
@@ -49,9 +53,13 @@ type IdleState struct {
 // IsSettled reports what readiness waits for: layout done, no job
 // queued, and no animation in progress that will end (a transition, a
 // finite CSS animation, a tween). Repaints and perpetual animations do
-// not count: a page with a spinning logo is loaded.
+// not count: a page with a spinning logo is loaded. A perpetual animation
+// (or a requestAnimationFrame loop) brings work every frame — styles to
+// flush, tiles to raster, frames to commit — so while one runs, queued
+// jobs do not count either.
 func (s IdleState) IsSettled() bool {
-	return !s.LayoutDirty && s.PendingJobs == 0 && s.ActiveAnimators-s.PerpetualAnimators == 0
+	perpetual := s.PerpetualAnimators > 0 || s.FrameLoop
+	return !s.LayoutDirty && (s.PendingJobs == 0 || perpetual) && s.ActiveAnimators-s.PerpetualAnimators == 0
 }
 
 func (s IdleState) IsIdle() bool {
@@ -98,6 +106,7 @@ func (w *Window) IdleState() IdleState {
 		ActiveAnimators:    active,
 		QuietAnimators:     quiet,
 		PerpetualAnimators: perpetual,
+		FrameLoop:          w.rafStreak >= frameLoopStreak && len(w.rafCallbacks) > 0,
 		ActiveTickables:    tickables,
 		PendingJobs:        w.PendingJobs(),
 		OverlayCount:       len(w.overlays),
