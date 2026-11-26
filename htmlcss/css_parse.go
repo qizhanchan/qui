@@ -290,6 +290,22 @@ func (c *cssParseCtx) atRule(r *csssyntax.AtRule, sheet *Stylesheet, layer int, 
 			}
 			sheet.Keyframes[name] = c.keyframes(r.Block)
 		}
+	case "position-try":
+		// css-anchor-position-1 §5.3: a named set of inset, margin, size
+		// and self-alignment declarations for position-try-fallbacks.
+		name := strings.TrimSpace(cond)
+		if r.Block == nil || !strings.HasPrefix(name, "--") {
+			return
+		}
+		decls := map[string]string{}
+		for _, ds := range c.propertyDescriptors(r.Block) {
+			d := c.declaration(ds)
+			decls[d.Property] = d.Value
+		}
+		if sheet.PositionTry == nil {
+			sheet.PositionTry = map[string]map[string]string{}
+		}
+		sheet.PositionTry[name] = decls
 	case "starting-style":
 		// css-transitions-2 §3.1: its rules style an element's starting
 		// style only — the before-change style of an element styled for

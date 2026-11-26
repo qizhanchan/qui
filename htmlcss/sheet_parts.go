@@ -90,6 +90,12 @@ func mergeSheets(parts []*Stylesheet) *Stylesheet {
 			}
 			m.Keyframes[k] = v
 		}
+		for k, v := range p.PositionTry {
+			if m.PositionTry == nil {
+				m.PositionTry = map[string]map[string]string{}
+			}
+			m.PositionTry[k] = v
+		}
 		m.FontFaces = append(m.FontFaces, p.FontFaces...)
 		m.HasHas = m.HasHas || p.HasHas
 		m.HasStarting = m.HasStarting || p.HasStarting

@@ -1,0 +1,43 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: 'GoRegular'; src: url('../../../widgets/scripts/web/go-regular.ttf'); }
+body { margin: 0; font: 14px/16px 'GoRegular'; }
+/* CSS anchor positioning (css-anchor-position-1) in a relative
+   containing block: anchor() in insets and calc(), named and default
+   anchors, logical / center / percentage / inside / outside sides,
+   fallbacks to flip-block, flip-inline and @position-try rules,
+   anchor-center. */
+.cb { position: relative; width: 400px; height: 200px; margin: 8px; border: 1px solid #999; }
+.a { position: absolute; width: 60px; height: 20px; background: #ccc; }
+.p { position: absolute; width: 50px; height: 30px; background: #f88; }
+#a1 { left: 40px; top: 40px; anchor-name: --a1; }
+#p1 { position-anchor: --a1; left: anchor(left); top: calc(anchor(bottom) + 4px); }
+#p2 { left: anchor(--a1 right); bottom: anchor(--a1 top); }
+#p3 { position-anchor: --a1; left: anchor(50%); top: anchor(center); width: 10px; height: 10px; }
+#p4 { position-anchor: --a1; right: anchor(outside); top: anchor(inside); }
+#p5 { position-anchor: --a1; left: anchor(--nope left, 7px); top: anchor(start); }
+/* Near the bottom edge: the base overflows, flip-block fits above. */
+#a2 { left: 200px; top: 160px; anchor-name: --a2; }
+#p6 { position-anchor: --a2; left: anchor(left); top: anchor(bottom); position-try-fallbacks: flip-block; }
+/* Near the right edge: flip-inline. */
+#a3 { left: 330px; top: 10px; anchor-name: --a3; }
+#p7 { position-anchor: --a3; left: anchor(right); top: anchor(top); position-try-fallbacks: flip-inline; }
+/* A named @position-try rule as the fallback; the first does not fit. */
+@position-try --below-left { top: anchor(bottom); left: auto; right: anchor(right); margin-top: 2px; }
+@position-try --up { top: auto; bottom: anchor(top); }
+#a4 { left: 340px; top: 100px; anchor-name: --a4; }
+#p8 { position-anchor: --a4; left: anchor(right); top: anchor(top); width: 70px; position-try-fallbacks: --up, --below-left; }
+/* anchor-center. */
+#a5 { left: 100px; top: 120px; anchor-name: --a5; }
+#p9 { position-anchor: --a5; top: anchor(bottom); justify-self: anchor-center; width: 30px; height: 10px; }
+</style></head><body>
+<div class="cb" id="cb1">
+  <div class="a" id="a1"></div>
+  <div class="p" id="p1"></div><div class="p" id="p2"></div><div class="p" id="p3"></div>
+  <div class="p" id="p4"></div><div class="p" id="p5"></div>
+  <div class="a" id="a2"></div><div class="p" id="p6"></div>
+  <div class="a" id="a3"></div><div class="p" id="p7"></div>
+  <div class="a" id="a4"></div><div class="p" id="p8"></div>
+  <div class="a" id="a5"></div><div class="p" id="p9"></div>
+</div>
+</body></html>

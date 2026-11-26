@@ -248,6 +248,9 @@ type Stylesheet struct {
 	FontFaces [][]Declaration
 	// Keyframes holds the @keyframes rules by name (CSS Animations).
 	Keyframes map[string][]keyframe
+	// PositionTry holds the @position-try rules by name (dashed ident):
+	// their declarations, for anchor-positioned boxes' fallbacks.
+	PositionTry map[string]map[string]string
 	// idx buckets Rules by their selectors' subject (see ruleIndex);
 	// built lazily, rebuilt when Rules changes.
 	idxMu sync.Mutex

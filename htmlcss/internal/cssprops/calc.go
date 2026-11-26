@@ -545,7 +545,14 @@ func (c *calcChecker) value(v ComponentValue) (ctype, bool) {
 		}
 		return c.sum(v.Children())
 	case KindFunction:
-		if !mathFunctions[strings.ToLower(v.Text())] {
+		name := strings.ToLower(v.Text())
+		if (name == "anchor" || name == "anchor-size") && c.tg.base == baseLength {
+			// css-anchor-position-1 §2.2 / §3.1: anchor() and anchor-size()
+			// are <length>s inside math functions (`top: calc(anchor(bottom)
+			// + 4px)`); the property's own grammar decides where they go.
+			return typeOf(baseLength), true
+		}
+		if !mathFunctions[name] {
 			return ctype{}, false
 		}
 		return c.function(v)

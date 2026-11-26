@@ -92,6 +92,49 @@ func absoluteRect(ch Widget, cb Rect, sx, sy float32) Rect {
 }
 
 func absoluteRectPos(ch Widget, pos AbsolutePosition, cb Rect, sx, sy float32) Rect {
+	if r, ok := ch.(AnchorPositionResolver); ok {
+		pos = r.ResolveAnchorPosition(pos, cb, Point{X: sx, Y: sy})
+	}
+	return AbsoluteRectWith(ch, pos, cb, Point{X: sx, Y: sy})
+}
+
+// AnchorPositionResolver is implemented by an out-of-flow widget placed
+// against other widgets (CSS anchor positioning, css-anchor-position-1):
+// each time it is placed — its containing block's layout, and for a fixed
+// box every document scroll (PlaceFixed) — it returns pos with its
+// anchor-relative insets resolved in cb's coordinates, having tried its
+// position fallbacks (AbsoluteRectWith computes a candidate's rect).
+// static is the margin-box static position.
+type AnchorPositionResolver interface {
+	ResolveAnchorPosition(pos AbsolutePosition, cb Rect, static Point) AbsolutePosition
+}
+
+// RectBetween maps r — a rect in from's coordinate space, the one its
+// Bounds live in — into to's, through the window and unclipped: every
+// scroll offset and transform between them (as a bounding rect, scale
+// kept). An anchor's border box in a positioned box's containing block.
+func RectBetween(from, to Widget, r Rect) Rect {
+	if from == nil || to == nil {
+		return r
+	}
+	a := mapToWindowClip(from, r, false, false)
+	o := mapToWindowClip(to, Rect{W: 1, H: 1}, false, false)
+	sx, sy := o.W, o.H
+	if sx <= 0 {
+		sx = 1
+	}
+	if sy <= 0 {
+		sy = 1
+	}
+	return Rect{X: (a.X - o.X) / sx, Y: (a.Y - o.Y) / sy, W: a.W / sx, H: a.H / sy}
+}
+
+// AbsoluteRectWith is the border-box rect an out-of-flow child gets in
+// containing block cb with position pos and margin-box static position
+// static — absolute placement without asking the child's
+// AnchorPositionResolver.
+func AbsoluteRectWith(ch Widget, pos AbsolutePosition, cb Rect, static Point) Rect {
+	sx, sy := static.X, static.Y
 	pos = pos.resolvedIn(cb, ch)
 	ax, ay := pos.axes(ch, cb)
 	minS, maxS := widgetMinSize(ch), widgetMaxSize(ch)

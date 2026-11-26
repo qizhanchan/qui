@@ -372,7 +372,10 @@ type ComputedStyle struct {
 	// InsetPct holds percentage insets (top, right, bottom, left) as
 	// fractions of the containing block, resolved at layout time; the
 	// matching Has* is set and the px field stays 0.
-	InsetPct                     [4]float32
+	InsetPct [4]float32
+	// anchor is the CSS anchor positioning part (anchor_position.go);
+	// nil when the element uses none of it.
+	anchor                       *anchorStyle
 	ZIndex                       int  // paint order among siblings (0 = default)
 	OverflowClip                 bool // overflow: hidden / clip
 	OverflowClipX, OverflowClipY bool // per-axis hidden / clip
@@ -1855,6 +1858,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 			cs.Left, cs.HasLeft = px, true
 		}
 	}
+	cs.anchor = parseAnchorStyle(m)
 	parseOverflow(m, cs)
 	// CSS blockifies out-of-flow (absolute/fixed) elements (css-display-3
 	// §transformations): an inline <span> with position:absolute lays out as

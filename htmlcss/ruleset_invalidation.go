@@ -273,6 +273,10 @@ func (eng *StyleEngine) ruleSetApply(oldSheet, nextSheet, removed, added *Styles
 		oldSheet.HasDisplayContents != nextSheet.HasDisplayContents {
 		return false, "dependency flags changed"
 	}
+	if !reflect.DeepEqual(oldSheet.PositionTry, nextSheet.PositionTry) {
+		// Anchored boxes read them at layout: re-place every one.
+		return false, "@position-try rules changed"
+	}
 	var keys ruleSetKeys
 	if why := keys.add(removed); why != "" {
 		return false, "removed: " + why

@@ -127,6 +127,10 @@ type StyleEngine struct {
 	// width restyle: anything that can change a cascade result. Container
 	// style caches are valid only within one generation.
 	styleGen uint64
+	// anchorIdx maps anchor-name to its elements (anchor_position.go),
+	// valid for style generation anchorIdxGen.
+	anchorIdx    map[string][]*El
+	anchorIdxGen uint64
 	// stateMemo caches ComputedStyleForState per element for one key
 	// (extend.go); stateEpoch is bumped by the host per task.
 	stateMemo    map[*El]*ComputedStyle
