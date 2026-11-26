@@ -36,6 +36,14 @@ func (s *ScrollView) holeWanted(canvas Canvas, win *Window, vp Rect, phys image.
 	if scrollHolesOff || !win.WantsScrollLayers() {
 		return false
 	}
+	// Only a view that commits a scroll layer (ScrollLayer: one that
+	// scrolls) has its content composited under the frame: a hole in one
+	// that does not leaves the host nothing to fill it with, and the page
+	// showed black (a new tab, an error page, lite.cnn.com's root view,
+	// whose page scrolls in a box inside it).
+	if _, mx := s.layerOffsets(); mx.X <= 0 && mx.Y <= 0 {
+		return false
+	}
 	ic, ok := canvas.(ImmediateCanvas)
 	if !ok || !ic.RastersImmediately() {
 		return false

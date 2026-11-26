@@ -128,3 +128,58 @@ func TestPageScrollLayerScrollsWhilePageBlocked(t *testing.T) {
 		t.Fatalf("after the page caught up: %v, want band 4 %v", got, want)
 	}
 }
+
+// shortDoc is content shorter than its view: nothing to scroll.
+type shortDoc struct{ BaseWidget }
+
+func (s *shortDoc) Measure(Size) Size { return Size{W: 300, H: 80} }
+func (s *shortDoc) Draw(c Canvas)      { c.FillRect(s.Bounds(), stripeColor(3)) }
+
+// A page view that does not scroll commits no scroll layer, so it must not
+// leave a hole for one: a new tab, an error page or lite.cnn.com showed
+// black where the host had nothing to composite.
+func TestPageThatDoesNotScrollLeavesNoHole(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	host, err := NewHeadlessWindowForTest(300, 200)
+	if err != nil {
+		t.Skip(err)
+	}
+	defer host.Destroy()
+	th := NewPageThread("test")
+	defer th.Close()
+	h := th.NewPageHost(PageHostConfig{Width: 300, Height: 200, Setup: func(w *Window) {
+		sv := NewScrollView()
+		sv.PixelScroll = true
+		sv.FixedViewport = true
+		sv.Style().Background = ColorWhite
+		d := &shortDoc{BaseWidget: NewBaseWidget()}
+		d.SetSelf(d)
+		sv.SetContentAuto(d)
+		w.SetRoot(sv)
+	}})
+	view := NewPageView(h)
+	host.SetRoot(view)
+	deadline := time.Now().Add(5 * time.Second)
+	for view.FrameSeq() < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("no frame from the page")
+		}
+		host.Step()
+		time.Sleep(2 * time.Millisecond)
+	}
+	for i := 0; i < 5; i++ {
+		host.Step()
+		time.Sleep(5 * time.Millisecond)
+	}
+	host.Invalidate()
+	host.Step()
+	img := host.Snapshot()
+	s := img.Bounds().Dx() / 300
+	if got, want := img.RGBAAt(150*s, 40*s), rgbaOf(stripeColor(3)); !nearRGBA(got, want) {
+		t.Fatalf("content pixel %v, want %v (a hole with no layer under it?)", got, want)
+	}
+	if got := img.RGBAAt(150*s, 150*s); got.R < 250 || got.G < 250 || got.B < 250 {
+		t.Fatalf("background pixel %v, want white", got)
+	}
+}
