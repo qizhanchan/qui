@@ -1,0 +1,14 @@
+<!doctype html><html><head><style>
+body{margin:0;font:14px sans-serif}
+.g{display:grid;gap:16px;width:1214px;margin-bottom:10px}
+.a{grid-template-columns:repeat(auto-fit,minmax(min(100%,284.5px),1fr))}
+.b{grid-template-columns:repeat(auto-fill,minmax(min(100%,284.5px),1fr))}
+.c{grid-template-columns:repeat(auto-fit,minmax(min(100%,284.5px),1fr));width:200px}
+.d{grid-template-columns:repeat(auto-fit,minmax(calc(50% - 100px),1fr))}
+.g>div{height:20px;background:#ccd}
+</style></head><body>
+<div class="g a" id=a><div id=a1></div><div id=a2></div></div>
+<div class="g b" id=b><div id=b1></div><div id=b2></div></div>
+<div class="g c" id=c><div id=c1></div><div id=c2></div></div>
+<div class="g d" id=d><div id=d1></div><div id=d2></div><div id=d3></div></div>
+</body></html>

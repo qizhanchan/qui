@@ -25,6 +25,11 @@ type gTrackFn struct {
 	px, pct float32
 	hasPct  bool
 	flex    float32
+	// expr is a math function of a percentage that is no px + pct*base
+	// (min(100%, 284.5px), Stripe's card grid), resolved against the base
+	// when it is known; fs is the font size its ems resolve with.
+	expr string
+	fs   float32
 }
 
 const (
@@ -63,6 +68,10 @@ func (f gTrackFn) definite(base float32, baseDefinite bool) (float32, bool) {
 		if f.hasPct {
 			if !baseDefinite {
 				return 0, false
+			}
+			if f.expr != "" {
+				v, ok := parseLength(f.expr, f.fs, base)
+				return max(v, 0), ok
 			}
 			return f.px + f.pct*base, true
 		}
@@ -105,9 +114,15 @@ func parseTrackFn(t *csssyntax.ComponentValue, fs float32, allowFlex bool) (gTra
 		}
 	case csssyntax.Function:
 		if isMathFunction(t.Value) {
-			px, frac, hasPct, ok := mathLengthPct(csssyntax.SerializeComponentValues([]csssyntax.ComponentValue{*t}), fs)
+			src := csssyntax.SerializeComponentValues([]csssyntax.ComponentValue{*t})
+			px, frac, hasPct, ok := mathLengthPct(src, fs)
 			if !ok {
-				return gTrackFn{}, false
+				// Not linear in the percentage (min / max / clamp of one):
+				// valid when it resolves against a base.
+				if _, ok := parseLength(src, fs, 100); !ok || !strings.Contains(src, "%") {
+					return gTrackFn{}, false
+				}
+				return gTrackFn{kind: gFixed, hasPct: true, expr: src, fs: fs}, true
 			}
 			return gTrackFn{kind: gFixed, px: px, pct: frac, hasPct: hasPct}, true
 		}
