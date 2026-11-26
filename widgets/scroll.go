@@ -2,6 +2,7 @@ package widgets
 
 import (
 	"image"
+	"slices"
 
 	. "github.com/qizhanchan/qui"
 )
@@ -387,6 +388,10 @@ func (s *ScrollView) Layout(rect Rect) {
 			}
 			s.vpBoxes = kept
 		}
+		// They paint over the content in stacking order, not tree order:
+		// BBC's sticky header (z-index 4000) covers the sticky nav after it
+		// (3000) that slides up behind it on scroll.
+		slices.SortStableFunc(s.vpBoxes, func(a, b Widget) int { return zIndexOf(a) - zIndexOf(b) })
 		old, placed := s.stickyBase, s.stickyPlaced
 		s.stickyBase = map[Widget]Rect{}
 		s.stickyPlaced = map[Widget]Rect{}
