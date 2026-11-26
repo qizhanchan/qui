@@ -15,8 +15,26 @@ import "time"
 //
 // Events arrive in window-logical coordinates. A filter that swallows a
 // MouseDown should usually swallow the matching MouseUp too, or a widget
-// will see a release without a press.
+// will see a release without a press. A swallowed MouseUp still ends the
+// window's own press bookkeeping (endFilteredPress): the button is up.
 type EventFilter func(Event) bool
+
+// endFilteredPress ends what a press armed at the window level when a
+// filter consumes its release: mouse capture, the text-selection drag and
+// a widget drag (cancelled — nothing was dropped). Without it the next
+// moves kept extending a selection with the button up: q-browser swallows
+// the release of a link click a page script took over (GitHub's
+// preventDefault + its own navigation), and moving the mouse then
+// "drag-selected" text.
+func (w *Window) endFilteredPress() {
+	w.mouseCaptured = nil
+	w.pressOrphaned = false
+	w.endTextSelectionDrag()
+	if w.dragCandidate != nil {
+		w.cancelDrag()
+	}
+	w.dragCancelled = false
+}
 
 type eventFilterEntry struct {
 	id int64

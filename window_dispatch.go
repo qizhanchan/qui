@@ -167,6 +167,9 @@ func (w *Window) dispatch(event Event) {
 		event = me
 	}
 	if w.runEventFilters(event) {
+		if me, ok := event.(MouseEvent); ok && me.eventType == EventMouseUp {
+			w.endFilteredPress()
+		}
 		return
 	}
 

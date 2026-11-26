@@ -263,3 +263,23 @@ func TestSelectionGapStaysInHitElement(t *testing.T) {
 		t.Errorf("margin press resolved to the off-canvas drawer")
 	}
 }
+
+// A release an event filter consumes still ends the press: q-browser
+// swallows the MouseUp of a link click a page script took over (GitHub's
+// preventDefault + client-side navigation), and the moves after it kept
+// extending a text selection with the button up.
+func TestFilteredReleaseEndsSelectionDrag(t *testing.T) {
+	w := NewTestWindow(Size{W: 400, H: 200})
+	line := placedSel("cmd/compile: fix constant folding", Rect{X: 0, Y: 0, W: 400, H: 20})
+	other := placedSel("next row", Rect{X: 0, Y: 40, W: 400, H: 20})
+	w.SetRoot(newStubGroup(Rect{W: 400, H: 200}, line, other))
+	w.AddEventFilter(func(e Event) bool { return e.Type() == EventMouseUp })
+
+	w.DispatchTestEvent(NewMouseEvent(EventMouseDown, 30, 10, MouseButtonLeft, 0))
+	w.DispatchTestEvent(NewMouseEvent(EventMouseUp, 30, 10, MouseButtonLeft, 0))
+	w.DispatchTestEvent(NewMouseEvent(EventMouseMove, 300, 50, MouseButtonLeft, 0))
+
+	if got := line.SelectedText() + other.SelectedText(); got != "" {
+		t.Fatalf("moving after a filtered release selected %q", got)
+	}
+}
