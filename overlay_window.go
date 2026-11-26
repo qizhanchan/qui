@@ -222,6 +222,12 @@ func (w *Window) relayoutDirtyOverlays() {
 // live slice mid-iteration.
 func (w *Window) notifyOverlaysResize(size Size) {
 	w.assertUIThread("Window.notifyOverlaysResize")
+	if len(w.resizeHooks) > 0 {
+		hooks := append([]resizeHookEntry(nil), w.resizeHooks...)
+		for _, h := range hooks {
+			h.fn(size)
+		}
+	}
 	if len(w.overlays) == 0 {
 		return
 	}
@@ -386,4 +392,31 @@ func (w *Window) releaseTopLevelForTransfer(widget Widget) bool {
 		return true
 	}
 	return false
+}
+
+type resizeHookEntry struct {
+	id int64
+	fn func(Size)
+}
+
+// OnResize runs fn after each change of the window's logical size, when
+// overlays get theirs (OverlayResizer) — for what follows the window
+// without being one of its overlays: a popup in a window of its own
+// re-placed against its trigger. Returns a function that removes fn.
+func (w *Window) OnResize(fn func(Size)) (remove func()) {
+	if w == nil || fn == nil {
+		return func() {}
+	}
+	w.assertUIThread("Window.OnResize")
+	w.nextHookID++
+	id := w.nextHookID
+	w.resizeHooks = append(w.resizeHooks, resizeHookEntry{id: id, fn: fn})
+	return func() {
+		for i, h := range w.resizeHooks {
+			if h.id == id {
+				w.resizeHooks = append(w.resizeHooks[:i:i], w.resizeHooks[i+1:]...)
+				return
+			}
+		}
+	}
 }

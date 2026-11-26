@@ -348,13 +348,19 @@ func (w *Window) SetRenderer(renderer Renderer) {
 	}
 	w.renderer = renderer
 	w.applyGPUHooks()
-	// An overlay panel's framebuffer must stay transparent where the widget
-	// tree drew nothing. Wire it here rather than making every caller
-	// remember: the window already knows its kind, and forgetting produces
-	// a black rectangle, which looks like a rendering bug rather than a
-	// missing call.
-	if tr, ok := renderer.(render.TransparentRenderer); ok {
-		tr.SetTransparent(w.kind == WindowOverlayPanel)
+	w.syncTransparent()
+}
+
+// syncTransparent makes the renderer of an overlay panel or a popup keep
+// its framebuffer transparent where the widget tree drew nothing (a menu's
+// rounded corners). Wired here — and where the window is built with its
+// preferred renderer — rather than making every caller remember: the window
+// already knows its kind, and forgetting produces black corners and a dark
+// rim on every antialiased edge, which looks like a rendering bug rather
+// than a missing call.
+func (w *Window) syncTransparent() {
+	if tr, ok := w.renderer.(render.TransparentRenderer); ok {
+		tr.SetTransparent(w.kind == WindowOverlayPanel || w.kind == WindowPopup)
 	}
 }
 

@@ -42,63 +42,11 @@ type portalWindow struct {
 	unactivate func()
 }
 
-// popupPool parks hidden popup windows per owner for reuse: an OS window
-// plus a GPU context per completion list is too slow. It lives on the
-// owner (Window.LocalValue): owners may run on different threads (page
-// windows, RFC 0005).
-type popupPoolKey struct{}
-
-// popupPoolState is one owner's parked windows; hooked means the owner's
-// OnClose forgets them.
-type popupPoolState struct {
-	list   []*qui.Window
-	hooked bool
-}
-
-func popupPoolOf(owner *qui.Window) *popupPoolState {
-	st, _ := owner.LocalValue(popupPoolKey{}).(*popupPoolState)
-	if st == nil {
-		st = &popupPoolState{}
-		owner.SetLocalValue(popupPoolKey{}, st)
-	}
-	return st
-}
-
-// popupPoolMax bounds the windows parked per owner.
-const popupPoolMax = 4
-
 func acquirePopupWindow(owner *qui.Window) (*qui.Window, error) {
-	pool := popupPoolOf(owner)
-	if n := len(pool.list); n > 0 {
-		w := pool.list[n-1]
-		pool.list = pool.list[:n-1]
-		return w, nil
-	}
-	w, err := qui.NewPopupWindow(owner, 1, 1)
-	if err != nil {
-		return nil, err
-	}
-	if !pool.hooked {
-		pool.hooked = true
-		// Owned windows close with their owner; forget the parked ones.
-		owner.OnClose(func() {
-			owner.SetLocalValue(popupPoolKey{}, nil)
-			owner.SetLocalValue(popupCapableKey{}, nil)
-		})
-	}
-	return w, nil
+	return qui.AcquirePopupWindow(owner)
 }
 
-func releasePopupWindow(owner, w *qui.Window) {
-	w.Hide()
-	w.SetRoot(nil)
-	pool, _ := owner.LocalValue(popupPoolKey{}).(*popupPoolState)
-	if pool == nil || !pool.hooked || len(pool.list) >= popupPoolMax {
-		w.Close()
-		return
-	}
-	pool.list = append(pool.list, w)
-}
+func releasePopupWindow(owner, w *qui.Window) { qui.ReleasePopupWindow(owner, w) }
 
 // newPortalWindow mounts host as the root of a popup window owned by
 // owner, or returns nil when the platform has none (the caller then uses
@@ -335,10 +283,6 @@ func clampInto(r, area qui.Rect) qui.Rect {
 	return r
 }
 
-// popupCapableKey memoizes on an owner (LocalValue) whether OwnWindow
-// portals get a window there.
-type popupCapableKey struct{}
-
 // OwnWindowAvailable reports whether an OwnWindow portal of the runtime
 // rendering now (or of window, when given) gets its own popup window, as
 // opposed to falling back to the overlay — for content that lays itself
@@ -350,17 +294,5 @@ func OwnWindowAvailable(window *qui.Window) bool {
 			window = r.window
 		}
 	}
-	if window == nil {
-		return false
-	}
-	if ok, known := window.LocalValue(popupCapableKey{}).(bool); known {
-		return ok
-	}
-	w, err := acquirePopupWindow(window)
-	ok := err == nil
-	if ok {
-		releasePopupWindow(window, w)
-	}
-	window.SetLocalValue(popupCapableKey{}, ok)
-	return ok
+	return qui.PopupWindowsAvailable(window)
 }

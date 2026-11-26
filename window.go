@@ -88,6 +88,8 @@ type Window struct {
 	// added first. nextHookID numbers filters and focus listeners so their
 	// removers stay valid as other entries come and go.
 	eventFilters []eventFilterEntry
+	// resizeHooks run after a logical size change (OnResize).
+	resizeHooks []resizeHookEntry
 	nextHookID   int64
 	// focusVisible mirrors CSS :focus-visible's input-modality heuristic:
 	// true while the user drives with the keyboard (Tab / Shift+Tab, any
@@ -505,6 +507,7 @@ func newWindowFromConfig(plat platformApp, cfg platformWindowConfig) (*Window, e
 		w.pacePaints = true
 	}
 	w.renderer = w.preferredRenderer(w.renderer)
+	w.syncTransparent()
 	// Whether the OS window has keyboard focus right now; onFocus tracks
 	// it from here on. Asked, not assumed: a process launched from a
 	// terminal is not necessarily the active app.

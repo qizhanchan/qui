@@ -1176,8 +1176,9 @@ func (cb *Select) openDropdown() {
 	popup.ClickThrough = true
 	// Measure against the window width so rows report their intrinsic text
 	// width (rather than being constrained — and clipped — to the trigger).
-	winW := w.Size().W
-	size := list.Measure(Size{W: winW, H: w.Size().H})
+	room := popup.room(w, Point{X: InteractionBoundsOf(cb).X, Y: InteractionBoundsOf(cb).Y})
+	winW := room.W
+	size := list.Measure(Size{W: winW, H: room.H})
 	if cb.native() {
 		// Raw-HTML <select>: widen the dropdown to fit the widest option
 		// (e.g. full font names like "Times New Roman") like a browser does,
@@ -1242,14 +1243,14 @@ func (cb *Select) alignSelectedRow(popup *Popup, list *menuListView, row int) {
 		return
 	}
 	anchor := InteractionBoundsOf(cb)
-	pb := popup.Bounds()
+	pb := popup.Bounds() // the rows' space: the popup's own window, if it has one
 	rb := list.rows[row].Bounds()
 	y := anchor.Y + anchor.H/2 - (rb.Y - pb.Y) - rb.H/2
 	lead, _, _ := cb.nativeInsets()
 	x := anchor.X + lead - (rb.X - pb.X + menuLabelOffset(list.style))
-	win := w.Size()
-	y = max(min(y, win.H-pb.H-popupEdge), popupEdge)
-	x = max(min(x, win.W-pb.W-popupEdge), popupEdge)
+	room := popup.room(w, Point{X: anchor.X, Y: anchor.Y})
+	y = max(min(y, room.Y+room.H-pb.H-popupEdge), room.Y+popupEdge)
+	x = max(min(x, room.X+room.W-pb.W-popupEdge), room.X+popupEdge)
 	popup.RelayoutAt(x, y, Size{W: pb.W, H: pb.H})
 }
 
