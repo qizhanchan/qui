@@ -4959,7 +4959,10 @@ func inlineHasContent(e *El, styles ...*ComputedStyle) bool {
 // filters and box-changing :hover variants still need a widget of their
 // own. Width / height do not apply to inline boxes at all.
 func spanFoldable(cs *ComputedStyle) bool {
-	if cs.HasShadow || cs.Gradient != nil || textBackgroundClip(cs) || cs.HasOpacity || cs.Transform != nil ||
+	// opacity: 1 (`all: unset` declares it) changes nothing a span can't
+	// draw: Apple's empty `#globalheader { all: unset }` became an atomic
+	// box and a 25px line above the page.
+	if cs.HasShadow || cs.Gradient != nil || textBackgroundClip(cs) || cs.HasOpacity && cs.Opacity < 1 || cs.Transform != nil ||
 		cs.Filter != nil || cs.ClipPath != nil || cs.Mask != nil || cs.BackdropFilter != nil {
 		return false
 	}

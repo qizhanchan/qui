@@ -1,0 +1,17 @@
+{
+ "fixture": "web-inline-opacity-one",
+ "chrome": "Chrome/158.0.8127.37",
+ "chromium": {"product":"Chrome/158.0.8127.37","revision":"@b8c2be851f62f6a394ec57955d7f31335d7cb6d4"},
+ "viewport": [640, 480],
+ "boxes": {
+  "g": [0,0,0,0],
+  "h": [0,0,0,0],
+  "m": [0,0,640,25]
+ },
+ "text": {
+  "m": [[0,2,37.27,20]]
+ },
+ "baseline": {
+  "m": 18
+ }
+}
