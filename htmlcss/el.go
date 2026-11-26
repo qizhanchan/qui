@@ -4421,6 +4421,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 		var ib *widgets.InlineBox
 		if poolUsed < len(e.inlinePool) {
 			ib = e.inlinePool[poolUsed]
+			keepFocusAcross(ib)
 			ib.Clear()
 		} else {
 			ib = widgets.NewInlineBox()
@@ -8392,4 +8393,43 @@ func (e *El) DamageLabel() string {
 		s += "#" + id
 	}
 	return s
+}
+
+// keepFocusAcross is called before ib's children are detached to be laid
+// out again — a restyle rebuilding an inline run re-adds the same
+// controls. Detaching drops the window's keyboard focus from a control in
+// the run (the <input> a script just focused: GitHub's branch filter took
+// no keys until clicked); hand it back once the run is rebuilt, unless
+// something else took the focus meanwhile.
+func keepFocusAcross(ib qui.Widget) {
+	win := widgetWindowOf(ib)
+	if win == nil {
+		return
+	}
+	f := win.Focused()
+	if f == nil {
+		return
+	}
+	inside := false
+	for w := f; w != nil; w = w.Parent() {
+		if w == ib {
+			inside = true
+			break
+		}
+	}
+	if !inside {
+		return
+	}
+	win.PostJob(func() {
+		if win.Focused() == nil {
+			win.SetFocus(f) // refused if f did not come back
+		}
+	})
+}
+
+func widgetWindowOf(w qui.Widget) *qui.Window {
+	if ww, ok := w.(interface{ Window() *qui.Window }); ok {
+		return ww.Window()
+	}
+	return nil
 }

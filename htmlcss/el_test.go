@@ -692,3 +692,32 @@ func TestElEmptySeesOwnText(t *testing.T) {
 		t.Errorf("text removed: display %q, want none", got)
 	}
 }
+
+// A restyle that rebuilds an inline run detaches and re-adds its controls;
+// the keyboard focus a script gave an <input> in the run must survive it
+// (GitHub's branch filter, focused on open, took no keys until clicked).
+func TestFocusSurvivesInlineRunRebuild(t *testing.T) {
+	eng := NewStyleEngine(`.big { font-size: 20px }`)
+	p := eng.NewEl("p")
+	label := eng.NewEl("span")
+	label.SetTextContent("Find ")
+	in := eng.NewEl("input")
+	in.SetAttr("type", "text")
+	p.SetElementChildren([]qui.Widget{label, in})
+	eng.SetRoot(p)
+	win := qui.NewTestWindow(qui.Size{W: 400, H: 300})
+	win.SetRoot(p)
+	eng.Restyle()
+	p.Layout(qui.Rect{W: 400, H: 300})
+	if !in.RequestFocus() {
+		t.Fatal("input did not take focus")
+	}
+	focused := win.Focused()
+	p.SetAttr("class", "big") // restyle: the run is rebuilt
+	eng.Restyle()
+	p.Layout(qui.Rect{W: 400, H: 300})
+	win.DrainJobsForTest()
+	if got := win.Focused(); got != focused {
+		t.Fatalf("focus after the run was rebuilt: %T, want the input's %T", got, focused)
+	}
+}
