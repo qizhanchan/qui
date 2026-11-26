@@ -111,28 +111,53 @@ func inspectWindow(w *qui.Window) *DOMTree {
 
 // projectTree builds the DOMTree from an already-captured AX tree (UI
 // goroutine: it reads live elements).
+//
+// Structure comes from the element tree itself (RFC 0008 decision 5): the
+// AX tree only locates each document in the window — the first element on
+// an AX path is a document's root, and an element found below a non-El
+// widget inside another element (an <iframe>'s content document) is a
+// nested one — and lends each element its role, state, bounds and
+// visibility. So the DOM shows what the AX tree leaves out: <head> and
+// its <style>/<script>/<link>, comments, display:none and
+// visibility:hidden subtrees, and text as the source (scripts) has it.
 func projectTree(w *qui.Window, ax *qui.AccessibilityTree) *DOMTree {
 	out := &DOMTree{
 		DevicePixelRatio: ax.DevicePixelRatio,
 		WindowSize:       qui.Rect{X: ax.WindowSize.X, Y: ax.WindowSize.Y, W: ax.WindowSize.W, H: ax.WindowSize.H},
 	}
+	idx := map[qui.NodeID]*qui.AXNode{}
+	var index func(n *qui.AXNode)
+	index = func(n *qui.AXNode) {
+		if n == nil {
+			return
+		}
+		idx[n.NodeID] = n
+		for _, c := range n.Children {
+			index(c)
+		}
+	}
+	index(ax.Root)
+	for _, ov := range ax.Overlays {
+		index(ov)
+	}
+	built := map[*El]*DOMNode{}
 	out.Root = &DOMNode{NodeID: w.DocumentNodeID(), Tag: "#document", Layer: "root", Visible: true}
-	out.Root.Children = domForest(ax.Root, "root")
+	out.Root.Children = domForest(ax.Root, "root", idx, built)
 	assignPaths(out.Root, "")
 	for _, ov := range ax.Overlays {
 		layer := ov.Layer
 		frag := &DOMNode{NodeID: qui.WidgetSyntheticNodeID(ov.Widget(), "#document-fragment"), Tag: "#document-fragment", Layer: layer, Visible: true}
-		frag.Children = domForest(ov, layer)
+		frag.Children = domForest(ov, layer, idx, built)
 		assignPaths(frag, "")
 		out.Overlays = append(out.Overlays, frag)
 	}
 	return out
 }
 
-// domForest walks an AX subtree and returns the top-level DOMNodes found
-// (El widgets), with El descendants nested beneath them regardless of any
-// intervening non-El widgets.
-func domForest(ax *qui.AXNode, layer string) []*DOMNode {
+// domForest walks an AX subtree for the documents in it: each element not
+// yet projected starts one (projectElTree), attached under the element
+// whose subtree the walk is in — or returned as a root.
+func domForest(ax *qui.AXNode, layer string, idx map[qui.NodeID]*qui.AXNode, built map[*El]*DOMNode) []*DOMNode {
 	var roots []*DOMNode
 	var walk func(n *qui.AXNode, parent *DOMNode)
 	walk = func(n *qui.AXNode, parent *DOMNode) {
@@ -141,13 +166,17 @@ func domForest(ax *qui.AXNode, layer string) []*DOMNode {
 		}
 		cur := parent
 		if el, ok := n.Widget().(*El); ok {
-			d := projectEl(el, n, layer)
-			if parent != nil {
-				parent.Children = append(parent.Children, d)
+			if d, done := built[el]; done {
+				cur = d // inside a projected document: keep our place in it
 			} else {
-				roots = append(roots, d)
+				d := projectElTree(el, layer, idx, built)
+				if parent != nil {
+					parent.Children = append(parent.Children, d)
+				} else {
+					roots = append(roots, d)
+				}
+				cur = d
 			}
-			cur = d
 		}
 		for _, c := range n.Children {
 			walk(c, cur)
@@ -157,23 +186,37 @@ func domForest(ax *qui.AXNode, layer string) []*DOMNode {
 	return roots
 }
 
-// projectEl builds a DOMNode from a live El, taking structural facts
-// (bounds, visibility, state) from the AX node so the DOM view stays
-// consistent with the widget-level /tree, and DOM facts (tag, classes,
-// attributes, text, computed display) from the element itself.
+// projectElTree projects el and its element subtree — every child the
+// element tree holds, rendered or not.
+func projectElTree(el *El, layer string, idx map[qui.NodeID]*qui.AXNode, built map[*El]*DOMNode) *DOMNode {
+	d := projectEl(el, idx[qui.WidgetNodeID(el)], layer)
+	built[el] = d
+	for _, k := range el.elementKids {
+		if ke, ok := k.(*El); ok {
+			d.Children = append(d.Children, projectElTree(ke, layer, idx, built))
+		}
+	}
+	return d
+}
+
+// projectEl builds a DOMNode from a live El: DOM facts (tag, classes,
+// attributes, text, computed display) from the element, rendered facts
+// (role, state, bounds, visibility) from its AX node — nil for an element
+// that renders nothing (display:none, <head>, a hidden subtree), which is
+// then not visible and has no bounds.
 func projectEl(el *El, ax *qui.AXNode, layer string) *DOMNode {
 	d := &DOMNode{
-		NodeID:  ax.NodeID,
-		Tag:     el.tag,
-		Role:    ax.Role,
-		State:   ax.State,
-		Bounds:  qui.Rect{X: ax.Bounds.X, Y: ax.Bounds.Y, W: ax.Bounds.W, H: ax.Bounds.H},
-		Visible: ax.Visible,
-		Layer:   layer,
-		el:      el,
-		ax:      ax,
+		NodeID: qui.WidgetNodeID(el),
+		Tag:    el.tag,
+		Layer:  layer,
+		el:     el,
+		ax:     ax,
 	}
-	if el.node != nil {
+	if ax != nil {
+		d.Role, d.State, d.Visible = ax.Role, ax.State, ax.Visible
+		d.Bounds = qui.Rect{X: ax.Bounds.X, Y: ax.Bounds.Y, W: ax.Bounds.W, H: ax.Bounds.H}
+	}
+	if el.node != nil && !el.isTextSeg() && !el.IsComment() {
 		d.ID = el.node.ID()
 		d.Classes = el.node.Classes()
 		// A snapshot, not the live map: this walk runs on the agent's
@@ -188,21 +231,30 @@ func projectEl(el *El, ax *qui.AXNode, layer string) *DOMNode {
 			d.Attrs[k] = v
 		}
 	}
-	if el.isTextSeg() {
-		d.Text = collapseText(el.text)
-	} else if len(el.elementKids) == 0 && el.text != "" {
+	switch {
+	case el.isTextSeg():
+		// The text as the document (and its scripts) have it, not the
+		// collapsed run it renders.
+		d.Text = el.text
+		if el.domTextSet {
+			d.Text = el.domText
+		}
+	case el.IsComment():
+		d.Text = el.text
+	case len(el.elementKids) == 0 && el.text != "":
 		d.Text = el.text
 	}
 	if el.lastCS != nil {
 		d.Display = el.lastCS.Display
 	}
-	// Form controls render through a backing edit widget that the
-	// projection collapses away; surface its editing state on the
-	// element's own DOM node. Read it from the AX subtree (already
-	// computed, and populated regardless of how the control was
-	// constructed) rather than el.backing, so /dom and /tree agree.
-	d.TextState = backingTextState(ax)
-	d.Options = backingOptions(ax)
+	if ax != nil {
+		// Form controls render through a backing edit widget that the
+		// projection collapses away; surface its editing state on the
+		// element's own DOM node, from the AX subtree (populated however
+		// the control was built) so the DOM and AX views agree.
+		d.TextState = backingTextState(ax)
+		d.Options = backingOptions(ax)
+	}
 	// The backing Select only knows display labels; the submitted
 	// <option value> lives on the element.
 	if len(d.Options) == len(el.selectValues) {
@@ -342,6 +394,14 @@ func (t *DOMTree) Query(selector string) ([]*DOMNode, error) {
 		if !matched || !matchesText(d, needles) {
 			continue
 		}
+		if len(needles) > 0 {
+			// A text locator finds what a user can see: an element that
+			// does not render is no candidate (nor the innermost match
+			// that would shadow its visible ancestor).
+			if shown, _ := rendered(d.el); !shown {
+				continue
+			}
+		}
 		out = append(out, d)
 	}
 	// With a text locator, keep only the innermost matches — an ancestor's
@@ -447,10 +507,25 @@ func matchesText(d *DOMNode, needles []string) bool {
 // textContent concatenates the element's own text and all descendants',
 // space-separated (DOM textContent, modulo whitespace normalization by
 // the caller).
+//
+// It is the text a user sees, for :has-text: comments, <script>/<style>/
+// <template> bodies and subtrees that do not render (display:none,
+// visibility:hidden) contribute nothing — the projection holds them all
+// since it reads the element tree, not the rendered one.
 func (d *DOMNode) textContent() string {
 	var sb strings.Builder
 	var walk func(n *DOMNode)
 	walk = func(n *DOMNode) {
+		if n.el != nil {
+			if n.el.IsComment() || budgetedBody(n.Tag) {
+				return
+			}
+			if !n.el.isTextSeg() {
+				if shown, kids := rendered(n.el); !shown && !kids {
+					return
+				}
+			}
+		}
 		if n.Text != "" {
 			sb.WriteString(n.Text)
 			sb.WriteByte(' ')

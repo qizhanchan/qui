@@ -325,6 +325,10 @@ type Window struct {
 	locals map[any]any
 	// isPageWindow: a PageHost's window (set before it is registered).
 	isPageWindow bool
+	// Documents and content the agent reports (inspect_document.go).
+	docStatusMu sync.Mutex
+	docStatus   map[string]func() DocumentStatus
+	targetInfo  atomic.Pointer[TargetInfo]
 	// pacePaints: a page window on a free-running page thread paints at
 	// most once per frame interval; lastPagePaint is when it last did.
 	pacePaints    bool

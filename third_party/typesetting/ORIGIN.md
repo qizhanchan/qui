@@ -31,6 +31,14 @@ Only qui's text layers import it (`internal/typeset`, `internal/render`,
    is ignored for such fonts so a recycled buffer can never overwrite the
    font. qui loads every font this way (`internal/typeset`).
 
+4. **Spaces take the first face that has them** (`shaping/input.go`,
+   `splitByFace`): upstream never switches face on a space, so the space
+   after a CJK word was shaped with the CJK fallback's (narrow) space.
+   Chrome shapes with the primary font first, so the space stays in it;
+   now a space separator (Zs) resolves its face like any other rune. Keeps
+   shaped widths equal to summed per-rune advances (editor carets).
+   `fonts/jetbrainsmono/cjk_space_test.go`.
+
 Patches 1–3 were checked together against upstream v0.3.4: identical
 outlines and advances for 6000 glyphs × 4 weights of SFNS.ttf and
 SFNSItalic.ttf.

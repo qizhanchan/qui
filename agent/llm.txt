@@ -6,7 +6,8 @@ Protocol): domains of methods and events, JSON-RPC messages. If you know
 CDP, most of DOM / CSS / Accessibility / Input / Page / Overlay works the
 way you expect. qui adds an Agent domain built for you — start there.
 
-There is no JavaScript. Nothing evaluates code; you observe, act and wait.
+qui itself has no JavaScript: you observe, act and wait. (An app that
+embeds a JS engine — the q-browser — may add its own domains.)
 
 ------------------------------------------------------------------
 THE 30-SECOND VERSION
@@ -45,17 +46,52 @@ as "Authorization: Bearer <token>").
 
 A freshly started app may still be laying out its first frame (the
 snapshot is a root with no bounds). Run `qui-agent wait-ready`
-(Agent.waitForReady) first: it returns once the window has been laid
-out and painted (readyState "complete") and gone idle. CDP clients get
-the same milestones as Page.domContentEventFired / loadEventFired, or
-Page.lifecycleEvent after Page.setLifecycleEventsEnabled — which replays
-milestones already reached, as Chrome does.
+(Agent.waitForReady) first, and again after an action that navigates.
+It returns once
+  - the window has been laid out and painted (readyState "complete"),
+  - every document in it is complete — an htmlcss tree with no image
+    still loading; a browser page whose load event has fired (a
+    navigation counts as loading from the moment it is asked for) —
+  - and it has settled: layout done, no job queued, no animation in
+    progress that will end. Perpetual animations (CSS iteration-count:
+    infinite) and repaints do not count; Agent.waitForIdle waits for the
+    screen to stop changing altogether.
+The result lists documents[] {source, url, readyState, pending}; a
+timeout says which condition failed (hint, documents, idleState).
+CDP clients get the window milestones as Page.domContentEventFired /
+loadEventFired, or Page.lifecycleEvent after
+Page.setLifecycleEventsEnabled — which replays milestones already
+reached, as Chrome does.
 
 Transports, same methods on both:
-  POST /rpc                     {"method", "params", "target"?} → {"result"} | {"error"}
+  POST /rpc                     {"method", "params", "target"?, "maxBytes"?} → {"result"} | {"error"}
   WebSocket /devtools/browser/x app-level session (CDP-style, with sessionId)
   WebSocket /devtools/page/<targetId>  a session bound to one window
 Discovery: GET /json/version, /json/list, /json/protocol (the schema).
+
+TARGETS. Every window is a target ("window-1"). A browser tab's page
+runs in a page window of its own: Target.getTargets lists it with its
+url, title and parentId (the window showing it); the parent lists
+childTargets. A call without a target goes to the only window — or, when
+that window shows exactly one page, to the page (default: true marks
+it). With several app windows a call must name one (ambiguous_target).
+Every snapshot header and every error (data.target) names the window
+the call ran against.
+
+OUTPUT BUDGET. A one-shot call (POST /rpc, the CLI, MCP) returns at most
+maxBytes: 64 KB by default (MCP 32 KB; qui-agent -max-bytes N; 0 =
+unlimited; WebSocket sessions are unlimited unless they ask). Nothing
+is cut silently:
+  - snapshot, DOM.getDocument and DOM.getOuterHTML keep the top levels
+    and each list's first rows, and put a marker where the rest was:
+      … 214 more rows, 9.8 KB, from @900 — snapshot root=@812
+    (getDocument: a node with childNodeCount and no children was
+    collapsed; getOuterHTML: <!-- qui: N nodes … omitted … -->). The
+    result's "omitted" counts what was left out. Long text fields are
+    cut with "…(+N chars)" and <style>/<script> bodies become their size
+    (DOM.getOuterHTML {rawText: true} keeps them) — only when the whole
+    result would not fit; what fits comes back untouched.
+  - any other call over the budget fails with too_large and its size.
 
 ------------------------------------------------------------------
 NODES AND REFS
@@ -71,6 +107,35 @@ is gone (re-rendered away, dialog closed). Take a new snapshot. A ref
 never silently points at a different node.
 
 SNAPSHOT — Agent.snapshot / qui-agent snapshot
+
+Two views of the same nodes (refs are shared):
+
+DOCUMENT VIEW (view "dom", qui-agent snapshot -dom) — the default for a
+window with htmlcss content. One row per element, written as a CSS
+selector you can copy:
+
+  # window-2 "GitHub - golang/go" https://github.com/golang/go 1280x783
+  # view dom: rows are tag#id.class[attr] — …; coords=window; scrollY=0/1759
+  - header.HeaderMktg+2[role="banner"] [ref=@29]
+    - div.menu@35 > nav.Nav[aria-label="Global"] [ref=@37]
+      - button.Button[type="button"] "Products" [ref=@41] [haspopup]
+      - a.NavLink[href="/pricing"] "Pricing" [ref=@543]
+  - footer.footer [ref=@900] [offscreen]
+  # hidden: 87 subtrees (display:none, visibility:hidden) — snapshot all=true shows them
+
+  tag#id.c1.c2+N (more classes)  [attr="v"] for href src type name role
+  aria-label placeholder alt for data-testid · "own text", or
+  name="…" (the accessible name) when the element has no text of its own
+  · [ref=@N] · [states] · : value · options=[a*, b]
+  A wrapper with no text, no role and one child shares its child's row:
+  div.menu@35 > nav… — each segment keeps its own @ref. Text nodes are
+  not rows. Every rendered element has a row, offscreen ones too
+  ([offscreen]); viewport=true folds what is off screen into markers.
+  An <svg> row counts its shapes ({N svg elements}); <style>/<script>
+  rows show their size. Native widgets around the documents keep their
+  accessibility rows, so a mixed window shows both.
+
+ACCESSIBILITY VIEW (view "ax", -ax) — the default for native windows:
 
   # window-1 "Settings" 780x560
   - dialog "Confirm" [ref=@88] layer=modal[0]
@@ -171,11 +236,18 @@ their own target, so a wait is for what an action CAUSES.
 ERRORS
 ------------------------------------------------------------------
 
-error.data.reason tells you what to do:
-  no_match         nothing matched — snapshot, adjust the selector
+error.data.reason tells you what to do (data.target names the window
+the call ran against):
+  no_match         nothing matched — snapshot, adjust the selector. If
+                   data.matchesIn lists other windows, the selector
+                   matches there: you addressed the wrong window
   stale_node       the @ref's node is gone — snapshot again
-  modal_blocked    a dialog covers the target — handle it, or address
-                   the dialog with :layer(modal)
+  modal_blocked    a modal dialog takes the point — handle it, or
+                   address the dialog with :layer(modal)
+  obscured         something else would receive a real click there;
+                   data.interceptor {nodeId, desc, layer, bounds,
+                   visible, point} says what — scroll it clear, close
+                   it, or pass another point
   not_visible      matched, but hidden (collapsed tab, display:none)
   disabled         the control is disabled
   not_text_target  fill/type on something that takes no text; nothing
@@ -187,6 +259,8 @@ error.data.reason tells you what to do:
                    attach a session, or qui-agent -target window-2
   target_closed    no such window / session
   invalid_params   wrong or unknown parameter names
+  too_large        the result is over maxBytes (data.bytes): narrow the
+                   call, or pass "maxBytes": 0 next to "method"
   unsupported      no such method (GET /json/protocol lists them)
 
 ------------------------------------------------------------------

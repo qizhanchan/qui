@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qizhanchan/qui"
@@ -81,11 +82,17 @@ type StyleEngine struct {
 	partTexts  []string
 	partSheets []*Stylesheet
 	partCache  sheetPartCache
-	cssJoined  bool              // cssSrc holds the joined part texts
-	opts       Options           // BaseDir (img resolution) + Window (select backing)
-	root       *El               // main-tree root (holds the window for invalidation)
-	roots      map[*El]bool      // every top-level element: main root + portal/dialog roots
-	dirty      map[*El]dirtyKind // elements mutated since the last flush
+	cssJoined  bool         // cssSrc holds the joined part texts
+	opts       Options      // BaseDir (img resolution) + Window (select backing)
+	root       *El          // main-tree root (holds the window for invalidation)
+	roots      map[*El]bool // every top-level element: main root + portal/dialog roots
+	// pendingLoads: resource requests still in flight (document_status.go).
+	pendingLoads map[*pendingRequest]struct{}
+	// ownerWin is the window the engine's tree lives in, readable from any
+	// goroutine: the document-status provider runs on every window's UI
+	// goroutine and must not touch another window's engine (a page thread's).
+	ownerWin atomic.Pointer[qui.Window]
+	dirty    map[*El]dirtyKind // elements mutated since the last flush
 	// reflow holds elements whose own style stands but whose arranged
 	// children (inline flow runs) must be rebuilt: their children list
 	// changed, or an inline child folded into their runs did.
@@ -243,6 +250,7 @@ func (eng *StyleEngine) radioGroup(name string, member *El) *widgets.RadioGroup 
 // NewStyleEngine parses css once into a reusable engine (default viewport).
 func NewStyleEngine(css string) *StyleEngine {
 	eng := &StyleEngine{web: webCompat, sheet: ParseCSS(css), viewportH: defaultViewport()[1], cssSrc: css, roots: map[*El]bool{}}
+	registerEngine(eng)
 	return eng
 }
 
@@ -255,7 +263,9 @@ func newStyleEngineSize(css string, vp viewportSize) *StyleEngine {
 	if vp[1] <= 0 {
 		vp[1] = defaultViewport()[1]
 	}
-	return &StyleEngine{web: webCompat, sheet: parseCSSIn(css, vp), viewportW: vp[0], viewportH: vp[1], cssSrc: css, roots: map[*El]bool{}}
+	eng := &StyleEngine{web: webCompat, sheet: parseCSSIn(css, vp), viewportW: vp[0], viewportH: vp[1], cssSrc: css, roots: map[*El]bool{}}
+	registerEngine(eng)
+	return eng
 }
 
 // viewport is the size this document's vw / vh units and @media resolve

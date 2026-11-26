@@ -61,7 +61,16 @@ func (e *El) loadExternal(src string) (res ImageResource, ok bool) {
 	if rl == nil || src == "" {
 		return ImageResource{}, false
 	}
-	res = rl.Image(src, func() { e.resourceReady() })
+	var done func()
+	res = rl.Image(src, func() {
+		if done != nil {
+			done()
+		}
+		e.resourceReady()
+	})
+	if res.Pending {
+		done = e.engine.notePending(src) // the document is not complete yet
+	}
 	return res, true
 }
 

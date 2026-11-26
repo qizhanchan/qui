@@ -911,8 +911,8 @@ type elAnimations struct {
 	cur        map[string]animVal // what is on screen for animated props
 	// over is the tick's merged animated values, kept between ticks so a
 	// running animation samples without allocating (tickAnimations).
-	over map[string]animVal
-	changed    bool               // the last tick changed cur (Tick damages only then)
+	over    map[string]animVal
+	changed bool // the last tick changed cur (Tick damages only then)
 	// sized marks width / height the animations have written a length
 	// to (and must put back when they let go).
 	sized     map[string]bool
@@ -1148,6 +1148,22 @@ type elAnimator struct {
 	// inLayer: this tick's change was inside an active animated layer's
 	// subtree and was handed to that layer (see Tick).
 	inLayer bool
+}
+
+// Perpetual implements qui.PerpetualAnimator: every animation running on
+// the element repeats forever (or is paused) and no transition is in
+// flight — nothing here will finish by itself.
+func (a *elAnimator) Perpetual() bool {
+	an := a.e.anim
+	if an == nil || len(an.trans) > 0 || len(an.anims) == 0 {
+		return false
+	}
+	for _, r := range an.anims {
+		if !r.ended && !r.spec.paused && !math.IsInf(r.spec.iterations, 1) {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *elAnimator) Tick(now time.Time) (qui.Rect, bool) {

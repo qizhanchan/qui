@@ -65,6 +65,7 @@ type PageView struct {
 func NewPageView(h *PageHost) *PageView {
 	v := &PageView{BaseWidget: NewBaseWidget(), host: h}
 	v.SetSelf(v)
+	h.view.Store(v)
 	h.OnFrame(v.frameCommitted)
 	h.OnCursor(func(CursorShape) {
 		if w := v.win.Load(); w != nil {

@@ -29,16 +29,128 @@ var ErrNoMatch = errors.New("qui: selector matched no widget")
 var ErrAmbiguous = errors.New("qui: selector matched multiple widgets")
 
 // ErrModalBlocked is returned when a click / hover / focus action
-// would hit a widget that's currently shielded by a modal overlay.
-// The blocking overlay's path is in BlockingPath so the agent can
-// dismiss it or address it directly.
+// would hit a widget that's currently shielded by a modal overlay: the
+// point lands in (or is swallowed by) the topmost modal. Interceptor is
+// what received the point instead, so the agent can dismiss it or
+// address it directly. Any other occlusion is ErrObscured.
 type ErrModalBlocked struct {
-	Target       string
+	Target string
+	// BlockingPath is Interceptor.Desc, kept for callers that read it.
 	BlockingPath string
+	Interceptor  *Interceptor
 }
 
 func (e *ErrModalBlocked) Error() string {
 	return fmt.Sprintf("qui: target %q is blocked by modal %s", e.Target, e.BlockingPath)
+}
+
+// ErrObscured is returned when an action's point would land on something
+// other than its target — an overlapping element, a sticky header, a
+// transparent cover — outside any modal. The decision is the real input
+// path's (Window.hitTestAll, the same hit test a mouse press uses), so a
+// real click at that point would also miss the target.
+type ErrObscured struct {
+	Target      string
+	Interceptor *Interceptor
+}
+
+func (e *ErrObscured) Error() string {
+	desc := "another widget"
+	if e.Interceptor != nil {
+		desc = e.Interceptor.Desc
+	}
+	return fmt.Sprintf("qui: target %q is obscured by %s", e.Target, desc)
+}
+
+// Interceptor describes what an action's point reached instead of its
+// target. NodeID and Desc name the nearest element (a widget with a
+// description: an htmlcss element, a widget with an ID); Hit is the type
+// of the widget the hit test actually returned, which may be plumbing
+// inside that element.
+type Interceptor struct {
+	NodeID  NodeID `json:"nodeId"`
+	Desc    string `json:"desc" desc:"tag#id.class for an htmlcss element, else the widget type (#id)"`
+	Hit     string `json:"hit" desc:"type of the widget the hit test returned"`
+	Layer   string `json:"layer" desc:"root | overlay[N] | modal[N]"`
+	Bounds  Rect   `json:"bounds" desc:"window coordinates"`
+	Visible bool   `json:"visible"`
+	Point   Point  `json:"point" desc:"the window point the action aimed at"`
+}
+
+// InspectDescriber is implemented by widgets that describe themselves to
+// inspection tools — htmlcss elements answer "a#nav.item.active". Root
+// cannot import htmlcss; this is the seam.
+type InspectDescriber interface {
+	InspectDesc() string
+}
+
+// InspectDescOf describes widget the way agent errors do: its
+// InspectDesc (htmlcss: tag#id.class), else its type and #id.
+func InspectDescOf(widget Widget) string {
+	if widget == nil {
+		return "<nil>"
+	}
+	return inspectDesc(widget)
+}
+
+// inspectDesc describes widget for an error or a listing: its own
+// InspectDesc, else its type and #id.
+func inspectDesc(widget Widget) string {
+	if d, ok := widget.(InspectDescriber); ok {
+		if s := d.InspectDesc(); s != "" {
+			return s
+		}
+	}
+	s := widgetTypeName(widget)
+	if i := strings.LastIndexByte(s, '.'); i >= 0 {
+		s = s[i+1:]
+	}
+	if id := WidgetID(widget); id != "" {
+		s += "#" + id
+	}
+	return s
+}
+
+// describeInterceptor builds the Interceptor for hit, the widget a hit
+// test at point returned.
+func (w *Window) describeInterceptor(hit Widget, point Point) *Interceptor {
+	el := hit
+	for c := hit; c != nil; c = c.Parent() {
+		if _, ok := c.(InspectDescriber); ok {
+			el = c
+			break
+		}
+		if WidgetID(c) != "" {
+			el = c
+			break
+		}
+	}
+	layer, _ := w.layerOf(el)
+	return &Interceptor{
+		NodeID:  WidgetNodeID(el),
+		Desc:    inspectDesc(el),
+		Hit:     widgetTypeName(hit),
+		Layer:   layer,
+		Bounds:  InteractionBoundsOf(el),
+		Visible: !isWidgetEffectivelyHidden(el),
+		Point:   point,
+	}
+}
+
+// layerOf names the layer widget lives in, as the AX tree does ("root",
+// "overlay[N]", "modal[N]" for the topmost modal), and reports whether
+// that layer is the topmost modal.
+func (w *Window) layerOf(widget Widget) (string, bool) {
+	modal := w.topModalIndex()
+	for i, ov := range w.overlays {
+		if widgetInSubtree(ov, widget) {
+			if i == modal {
+				return fmt.Sprintf("modal[%d]", i), true
+			}
+			return fmt.Sprintf("overlay[%d]", i), false
+		}
+	}
+	return "root", false
 }
 
 // ErrDisabled is returned when a click / hover would land on a control
@@ -941,11 +1053,14 @@ func (w *Window) assertReachable(target Widget, selector string, point Point) er
 		return fmt.Errorf("qui: no widget at %v for target %q", point, selector)
 	}
 	if !widgetIsDescendant(hit, target) && !widgetIsDescendant(target, hit) {
-		blocking := ""
-		if hit != nil {
-			blocking = widgetTypeName(hit)
+		ic := w.describeInterceptor(hit, point)
+		// A modal blocks when the point landed in the topmost modal's
+		// layer: on its content, or swallowed by the modal guard in
+		// hitTestAll (which returns the modal overlay itself).
+		if _, modal := w.layerOf(hit); modal {
+			return &ErrModalBlocked{Target: selector, BlockingPath: ic.Desc, Interceptor: ic}
 		}
-		return &ErrModalBlocked{Target: selector, BlockingPath: blocking}
+		return &ErrObscured{Target: selector, Interceptor: ic}
 	}
 	return nil
 }

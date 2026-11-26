@@ -15,6 +15,10 @@ import (
 	"github.com/qizhanchan/qui/agent/client"
 )
 
+// mcpMaxBytes is the MCP server's output budget per call: a tool result
+// lands in the model's context whole, so it is tighter than the CLI's.
+const mcpMaxBytes = 32 << 10
+
 // An MCP server (Model Context Protocol, stdio transport) over the qui
 // protocol. Tool names follow chrome-devtools-mcp / Playwright MCP —
 // take_snapshot, click, fill, take_screenshot, wait_for — so an agent that
@@ -23,10 +27,11 @@ import (
 // schema; a handful of curated tools cover screenshots, console, HTML,
 // styles, targets and the inspect picker.
 
-const mcpInstructions = `Drive a running qui desktop app (Go GUI). Start with take_snapshot: it prints the UI one node per line with [ref=@N].
+const mcpInstructions = `Drive a running qui desktop app (Go GUI). Start with take_snapshot: it prints the UI one node per line with [ref=@N]; HTML/CSS content comes as tag#id.class[attr] rows you can copy into a CSS selector (view "ax" gives roles and accessible names instead).
+Output is budgeted: a row "… N more rows — snapshot root=@N" stands for what was left out; take_snapshot with that root reads it.
 Act with click / fill / type / press / select_option, passing an @ref from the snapshot (or a CSS / [role=…][name=…] selector) as "target".
 Each action auto-waits for its target and reports what changed (focus, new overlays, tree hash). Errors carry a reason:
-no_match / stale_node (re-snapshot), modal_blocked (handle the dialog), not_text_target (pick a control).
+no_match / stale_node (re-snapshot), modal_blocked (handle the dialog), obscured (something else covers the target: see data.interceptor), not_text_target (pick a control), too_large (narrow the call).
 take_screenshot with annotate:true labels every node with its @ref. get_styles explains CSS; list_console_messages shows logs and panics.`
 
 type mcpServer struct {

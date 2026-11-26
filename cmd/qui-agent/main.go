@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -33,19 +34,24 @@ import (
 
 const usageText = `qui-agent — drive a running qui app (start it with QUI_AGENT=1)
 
-usage: qui-agent [-app NAME | -sock PATH | -tcp HOST:PORT] [-target ID] <command> [args]
+usage: qui-agent [-app NAME | -sock PATH | -tcp HOST:PORT] [-target ID] [-max-bytes N] <command> [args]
 
 finding the app
   -app NAME        the app's discovery name (default: the only running app)
   -sock PATH       a Unix socket (also QUI_AGENT_SOCK)
   -tcp HOST:PORT   a TCP listener; token from -token or QUI_AGENT_TOKEN
   -target ID       the window (from 'targets') when the app has several
+  -max-bytes N     output budget per call (default: the server's, 64 KB; mcp: 32 KB;
+                   0 = unlimited). Reads collapse subtrees into "… N rows" markers
+                   to fit; other calls over it fail with too_large
 
 observe
   apps                          running apps
   targets                       the app's windows
-  snapshot [ROOT] [-all] [-depth N] [-json]
-                                the UI as text, one [ref=@N] per node
+  snapshot [ROOT] [-dom | -ax] [-viewport] [-all] [-depth N] [-json]
+                                the UI as text, one [ref=@N] per node; htmlcss
+                                content as tag#id.class[attr] rows (-dom, the
+                                default there), native widgets by role (-ax)
   query SELECTOR                every node it matches: nodeId, role, name
   html [TARGET]                 the live tree serialized as HTML
   styles TARGET                 matched rules, computed values, box model
@@ -86,7 +92,7 @@ Every action auto-waits up to 1s for its target and prints what changed.
 `
 
 type globals struct {
-	app, sock, tcp, token, target string
+	app, sock, tcp, token, target, maxBytes string
 }
 
 func main() {
@@ -110,6 +116,16 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	r := &runner{c: client.NewClient(ep), ctx: ctx, target: g.target}
+	if g.maxBytes != "" {
+		n, err := strconv.Atoi(g.maxBytes)
+		if err != nil || n < 0 {
+			fail(fmt.Errorf("-max-bytes wants a byte count (0 = unlimited), got %q", g.maxBytes))
+		}
+		r.c.MaxBytes = &n
+	} else if cmd == "mcp" {
+		n := mcpMaxBytes
+		r.c.MaxBytes = &n
+	}
 	if cmd == "mcp" {
 		if err := serveMCP(ctx, r, os.Stdin, os.Stdout); err != nil {
 			fail(err)
@@ -126,7 +142,7 @@ func parseGlobals(args []string) (globals, []string) {
 	for i := 0; i < len(args); i++ {
 		a := strings.TrimPrefix(args[i], "-")
 		name, val, hasVal := strings.Cut(strings.TrimPrefix(a, "-"), "=")
-		ptr := map[string]*string{"app": &g.app, "sock": &g.sock, "tcp": &g.tcp, "token": &g.token, "target": &g.target}[name]
+		ptr := map[string]*string{"app": &g.app, "sock": &g.sock, "tcp": &g.tcp, "token": &g.token, "target": &g.target, "max-bytes": &g.maxBytes}[name]
 		if !strings.HasPrefix(args[i], "-") || ptr == nil {
 			return g, args[i:]
 		}
@@ -148,6 +164,20 @@ func fail(err error) {
 		fmt.Fprintf(os.Stderr, "qui-agent: %s\n", re.Error())
 		if hint, _ := re.Data["hint"].(string); hint != "" {
 			fmt.Fprintf(os.Stderr, "  hint: %s\n", hint)
+		}
+		// The rest of the error's data says where to look next: what
+		// intercepted a click, which other window a selector matches, how
+		// big a refused result was.
+		keys := make([]string, 0, len(re.Data))
+		for k := range re.Data {
+			if k != "hint" && k != "reason" && k != "blockingPath" {
+				keys = append(keys, k)
+			}
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			b, _ := json.Marshal(re.Data[k])
+			fmt.Fprintf(os.Stderr, "  %s: %s\n", k, b)
 		}
 	} else {
 		fmt.Fprintf(os.Stderr, "qui-agent: %v\n", err)
@@ -235,14 +265,28 @@ func (r *runner) run(cmd string, args []string) error {
 	case "targets":
 		return r.act("Target.getTargets", nil)
 	case "snapshot":
-		var all, asJSON bool
+		var all, asJSON, dom, ax, viewport bool
 		var depth int
 		pos := flags(cmd, args, func(fs *flag.FlagSet) {
 			fs.BoolVar(&all, "all", false, "keep hidden nodes and plumbing")
 			fs.IntVar(&depth, "depth", 0, "max depth")
 			fs.BoolVar(&asJSON, "json", false, "nested JSON tree")
+			fs.BoolVar(&dom, "dom", false, "the document view (default for htmlcss content)")
+			fs.BoolVar(&ax, "ax", false, "the accessibility view (roles and names)")
+			fs.BoolVar(&viewport, "viewport", false, "dom view: only what is on screen")
 		})
 		p := map[string]any{"all": all, "maxDepth": depth}
+		switch {
+		case dom && ax:
+			return errors.New("snapshot: -dom and -ax exclude each other")
+		case dom:
+			p["view"] = "dom"
+		case ax:
+			p["view"] = "ax"
+		}
+		if viewport {
+			p["viewport"] = true
+		}
 		if len(pos) > 0 {
 			p["root"] = pos[0]
 		}

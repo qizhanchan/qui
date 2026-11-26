@@ -56,6 +56,9 @@ func RenderDoc(htmlSrc, cssSrc string, opts Options) RenderResult {
 	}
 	eng := newStyleEngineSize(css, viewportSize{vw, opts.ViewportHeight})
 	eng.opts = opts
+	if opts.Window != nil {
+		eng.ownerWin.Store(opts.Window)
+	}
 	if opts.Web {
 		eng.web = true
 	}

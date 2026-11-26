@@ -306,6 +306,9 @@ type PageHost struct {
 	closed  atomic.Bool
 	crashed atomic.Bool
 	hidden  atomic.Bool
+	// view is the PageView showing the page (one per host), for the agent's
+	// target tree (Window.EmbeddingWindow).
+	view atomic.Pointer[PageView]
 
 	// The committed frame (page_frame.go): the page window's last
 	// presented frame as tiles. presentCPU replaces the tiles whose pixels

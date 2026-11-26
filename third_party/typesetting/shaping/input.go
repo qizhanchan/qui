@@ -11,6 +11,7 @@ import (
 	"github.com/qizhanchan/qui/third_party/typesetting/language"
 	"golang.org/x/image/math/fixed"
 	"golang.org/x/text/unicode/bidi"
+	"unicode"
 )
 
 type Input struct {
@@ -410,7 +411,13 @@ func splitByFace(input Input, availableFaces Fontmap, buffer []Input) []Input {
 		// We can safely ignore characters if we have a face or if there is more text,
 		// but we must force the choice of a face if we still don't have one and we reach
 		// the final rune. Otherwise strings like all-whitespace are never assigned a face.
-		if ignoreFaceChange(r) && (currentInput.Face != nil || i < input.RunEnd-1) {
+		// qui: a space separator is not glued to the run before it: it gets
+		// the first face that has it, as in Chrome (which shapes with the
+		// primary font and falls back only for the glyphs it lacks). Glued,
+		// the space after a CJK word took the CJK fallback's narrow space,
+		// so shaped widths no longer matched per-rune advances.
+		if ignoreFaceChange(r) && (currentInput.Face != nil || i < input.RunEnd-1) &&
+			!(currentInput.Face != nil && unicode.Is(unicode.Zs, r)) {
 			// add the rune to the current input
 			continue
 		}

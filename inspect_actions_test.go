@@ -607,3 +607,67 @@ func TestHoverAt_SwitchesMenuBarMenuUnderPopup(t *testing.T) {
 		t.Fatalf("open menu = %d after hovering Edit, want 1", mb.OpenIndex())
 	}
 }
+
+// An element covering the target outside any modal is reported as
+// obscured — not modal_blocked — and names what covers it. The decision
+// matches the real input path: a hit test at the reported point returns
+// the interceptor, so a real click there would miss the target too.
+func TestClick_ObscuredNamesInterceptor(t *testing.T) {
+	w := qui.NewTestWindow(qui.Size{W: 400, H: 300})
+	clicked := 0
+	btn := widgets.NewButton("Submit", func() { clicked++ })
+	btn.SetID("submit")
+	cover := widgets.NewBox(qui.FlexLayout{})
+	cover.SetID("cover")
+	root := qui.NewContainer(&qui.AbsoluteLayout{}, btn, cover)
+	w.SetRoot(root)
+	root.Layout(qui.Rect{W: 400, H: 300})
+	btn.Layout(qui.Rect{X: 10, Y: 10, W: 80, H: 30})
+	cover.Layout(qui.Rect{X: 0, Y: 0, W: 200, H: 100})
+
+	err := w.Click("#submit", qui.ClickOptions{})
+	var ob *qui.ErrObscured
+	if !errors.As(err, &ob) {
+		t.Fatalf("expected ErrObscured, got %v", err)
+	}
+	var mb *qui.ErrModalBlocked
+	if errors.As(err, &mb) {
+		t.Fatal("an ordinary cover reported as a modal")
+	}
+	ic := ob.Interceptor
+	if ic == nil || ic.Desc != "Box#cover" || ic.Layer != "root" || ic.NodeID != qui.WidgetNodeID(cover) {
+		t.Fatalf("interceptor = %+v, want Box#cover in root", ic)
+	}
+	if hit := w.HitTestForTest(ic.Point); hit != qui.Widget(cover) {
+		t.Fatalf("real hit test at %v = %T, want the cover", ic.Point, hit)
+	}
+	if clicked != 0 {
+		t.Errorf("OnClick fired through the cover: %d", clicked)
+	}
+	if pe := qui.ProtocolErrorFor(err); pe.Reason != "obscured" || pe.Data["interceptor"] == nil {
+		t.Errorf("protocol error = %+v, want reason obscured with an interceptor", pe)
+	}
+}
+
+// A modal's interceptor reports the modal layer.
+func TestClick_ModalBlockedNamesLayer(t *testing.T) {
+	w := qui.NewTestWindow(qui.Size{W: 400, H: 300})
+	btn := widgets.NewButton("Submit", func() {})
+	btn.SetID("submit")
+	root := qui.NewContainer(qui.FlexLayout{})
+	root.SetSelf(root)
+	root.AddChild(btn)
+	w.SetRoot(root)
+	root.Layout(qui.Rect{W: 400, H: 300})
+	btn.Layout(qui.Rect{X: 10, Y: 10, W: 80, H: 30})
+	d := widgets.NewDialog("Confirm", widgets.NewLabel("body"))
+	d.SetSelf(d)
+	w.PushOverlay(d)
+	d.Layout(qui.Rect{X: 0, Y: 0, W: 400, H: 300})
+
+	err := w.Click("#submit", qui.ClickOptions{})
+	var mb *qui.ErrModalBlocked
+	if !errors.As(err, &mb) || mb.Interceptor == nil || mb.Interceptor.Layer != "modal[0]" {
+		t.Fatalf("err = %v (%+v), want modal_blocked in modal[0]", err, mb)
+	}
+}

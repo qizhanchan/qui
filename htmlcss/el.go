@@ -2221,6 +2221,9 @@ func typeFormatHint(inputType string) string {
 // next touches it — a headless test window never runs one.
 func (e *El) SetWindow(w *qui.Window) {
 	e.Box.SetWindow(w)
+	if w != nil && e.elParent == nil && e.engine != nil {
+		e.engine.ownerWin.Store(w) // a document root attached: its window owns it
+	}
 	if w != nil && e.tag == "select" && e.backing == nil {
 		e.markDirty()
 	}
@@ -6217,6 +6220,48 @@ func (e *El) VisibilityHidden() bool {
 		return true
 	}
 	return e.effectiveHidden(e.ancestorStateVariant())
+}
+
+// PointerTransparent implements qui.PointerTransparency: CSS
+// pointer-events:none, and — because visibility inherits — an element
+// whose computed visibility is hidden (CSS 2 §11.2: an invisible box
+// "is not a target of pointer events"). Only the element itself declines:
+// hit testing still descends, so a descendant that declares
+// visibility:visible stays a target, as in browsers.
+//
+// Hit testing prunes the subtree of the element that DECLARES hidden
+// (VisibilityHidden), but a positioned descendant is hit-tested as a
+// layer of its stacking root, not through that ancestor — github's
+// closed nav dropdown (visibility:hidden, absolute) has position:relative
+// cells whose images used to take clicks meant for the page under them.
+func (e *El) PointerTransparent() bool {
+	if e.Box.PointerTransparent() {
+		return true
+	}
+	return e.inheritsVisibilityHidden()
+}
+
+// inheritsVisibilityHidden reports a computed visibility of hidden that
+// comes from an ancestor (the element's own declaration is
+// VisibilityHidden). It walks up to the nearest element that declares
+// visibility, resolving each one's hover / ancestor-state variants the
+// way paint does, so an open :hover dropdown is visible here too.
+func (e *El) inheritsVisibilityHidden() bool {
+	if e == nil || e.lastCS == nil || e.lastCS.Visibility == "" {
+		return false // computed visible (the common case: no walk)
+	}
+	if e.effectiveHidden(e.ancestorStateVariant()) {
+		return true // declared here; reached directly as a stacking layer
+	}
+	for p := e.elParent; p != nil && p.lastCS != nil; p = p.elParent {
+		if p.effectiveHidden(p.ancestorStateVariant()) {
+			return true
+		}
+		if p.lastCS.Visibility == "" {
+			return false // p (or an ancestor) declares visible
+		}
+	}
+	return false
 }
 
 // ancestorStateSensitive reports whether an ancestor-state UNION variant

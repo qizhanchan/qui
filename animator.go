@@ -24,3 +24,11 @@ type Animator interface {
 	Tick(now time.Time) (dirty Rect, done bool)
 	Stop()
 }
+
+// PerpetualAnimator is implemented by animators that may never finish on
+// their own — a CSS animation with iteration-count: infinite. Perpetual
+// reports whether that is the case right now. Agent readiness
+// (Window.WaitReady) does not wait for them; WaitIdle still does.
+type PerpetualAnimator interface {
+	Perpetual() bool
+}

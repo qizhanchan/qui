@@ -34,6 +34,11 @@ type Endpoint struct {
 type Client struct {
 	ep   Endpoint
 	http *http.Client
+	// MaxBytes, when set, is sent as every call's output budget (0 =
+	// unlimited); nil leaves the server's default for one-shot calls
+	// (64 KB). Budgeted reads collapse subtrees into markers to fit;
+	// others fail with reason too_large.
+	MaxBytes *int
 }
 
 // NewClient returns a client for ep.
@@ -115,7 +120,11 @@ type rpcReply struct {
 // Call runs one method over HTTP. target picks a window ("" = the only one).
 // The raw result is returned; errors from the server are *RemoteError.
 func (c *Client) Call(ctx context.Context, method string, params any, target string) (json.RawMessage, error) {
-	body, err := json.Marshal(map[string]any{"method": method, "params": params, "target": target})
+	msg := map[string]any{"method": method, "params": params, "target": target}
+	if c.MaxBytes != nil {
+		msg["maxBytes"] = *c.MaxBytes
+	}
+	body, err := json.Marshal(msg)
 	if err != nil {
 		return nil, err
 	}
