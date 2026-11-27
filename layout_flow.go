@@ -350,7 +350,10 @@ func edgeMargin(w Widget, bottom bool) marginRun {
 		if in := c.Style().ContentInsets(); in.Top != 0 || in.Bottom != 0 {
 			break // an empty leaf with a border or padding separates them
 		}
-		if MeasureChild(c, Size{W: max(1, w.Bounds().W)}).H != 0 {
+		// Only "is it empty?" is asked, often before w has a width: a probe,
+		// not the width c is laid out at — a query container must not
+		// restyle its subtree for it (measureIntrinsic).
+		if measureIntrinsic(c, Size{W: max(1, w.Bounds().W)}, MeasureChild).H != 0 {
 			break
 		}
 		// Its other margin adjoins too: the margins of an empty block
