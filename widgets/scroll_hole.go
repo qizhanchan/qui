@@ -208,7 +208,12 @@ func (s *ScrollView) holeScrolled(dx, dy float32, before []Rect) {
 			if known {
 				win.InvalidateCompositeRect(was)
 			} else if i < len(before) {
+				// Not seen by a scroll yet: the frame holds it where it
+				// was before this one — before[i] taken back by the
+				// scroll — and the content under the old placement
+				// through the new offset is new to the frame too.
 				win.InvalidateCompositeRect(before[i])
+				win.InvalidateCompositeRect(moved(before[i]).Intersect(vpWin))
 			}
 			win.InvalidateCompositeRect(now)
 		}

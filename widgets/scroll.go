@@ -439,6 +439,7 @@ func (s *ScrollView) placeViewportBoxes() {
 	}
 	scroll := Point{X: view.X - cr.X, Y: view.Y - cr.Y}
 	for _, w := range s.vpBoxes {
+		was := w.Bounds()
 		switch ViewportPositioningOf(w) {
 		case ViewportFixed:
 			PlaceFixed(w, view, scroll)
@@ -452,6 +453,28 @@ func (s *ScrollView) placeViewportBoxes() {
 				w.Layout(r)
 			}
 			s.stickyPlaced[w] = r
+		}
+		if now := w.Bounds(); now.X != was.X || now.Y != was.Y {
+			dropMovedScrollerTiles(w)
+		}
+	}
+}
+
+// dropMovedScrollerTiles invalidates the content tiles of the scroll views
+// inside a viewport box the scroll just moved. Their tiles hold the content
+// at its content coordinates, and the box moves through them — a stuck
+// sticky box goes down the document as it scrolls — without damaging it
+// (the move is a re-placement, see scrolled): drawn as they were, the old
+// tiles showed the box's content where it used to be (GitHub's diff file
+// tree, a sticky overflow:auto sidebar, slid up under the header and out
+// of view).
+func dropMovedScrollerTiles(w Widget) {
+	if sv, ok := w.(*ScrollView); ok && sv.cache != nil {
+		sv.cache.invalidateAll()
+	}
+	if cl, ok := w.(ChildLister); ok {
+		for _, k := range cl.ChildList() {
+			dropMovedScrollerTiles(k)
 		}
 	}
 }
