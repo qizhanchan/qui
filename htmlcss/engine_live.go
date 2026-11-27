@@ -47,7 +47,10 @@ type StyleEngine struct {
 	// varRebased, during a scoped flush: the computed styles whose children
 	// see only custom property changes (var_invalidation.go);
 	// varChangeMemo shares their rule tables by changed names.
-	varRebased    map[*ComputedStyle]*varChange
+	varRebased map[*ComputedStyle]*varChange
+	// share: the computed styles of the current pass by parent style and
+	// declarations (style_share.go); renewed with memo.
+	share         *styleShare
 	varChangeMemo map[string]*varChange
 	// inlineFlush: schedule is flushing inline (no window, or a headless
 	// one); inlineAgain: something was dirtied meanwhile.
@@ -648,6 +651,7 @@ func (eng *StyleEngine) siblingHasAnchorsBelow(e *El) bool {
 
 var (
 	structFeats    = []string{"p:struct"}
+	emptyFeats     = []string{"p:struct", "p:empty"}
 	styleAttrFeats = []string{"a:style"}
 	definedFeats   = []string{"p:defined"}
 )
@@ -848,14 +852,22 @@ func (eng *StyleEngine) childrenChanged(e *El, changed []*El) {
 		// A known change: below e only what positional pseudo-classes or
 		// sibling combinators select can restyle (Blink's sibling
 		// invalidation), not every descendant of e.
+		// Its list emptied or filled: `.a:empty + .b` reads that from
+		// e's siblings, so the scope is its parent's.
+		feats, kind := structFeats, dirtySelf
+		if len(e.elementKids) <= len(changed) {
+			if ix := eng.invIndex(); ix != nil && ix.emptySibling {
+				feats, kind = emptyFeats, dirtyParent
+			}
+		}
 		if eng.recording == nil && !eng.siblingHasAnchorsBelow(e) {
 			// (A :has() over siblings — `.a:has(+ .b)` — reads the child
 			// list from the anchors' side; that stays a full scope.)
-			eng.recording, eng.recordingFeats = e, structFeats
-			eng.markDirtyKind(e, dirtySelf)
+			eng.recording, eng.recordingFeats = e, feats
+			eng.markDirtyKind(e, kind)
 			eng.recording, eng.recordingFeats = nil, nil
 		} else {
-			eng.markDirtyKind(e, dirtySelf)
+			eng.markDirtyKind(e, kind)
 		}
 	default:
 		// e's own style stands; its arrangement of the new list doesn't
@@ -1282,13 +1294,22 @@ func (eng *StyleEngine) computeMemo(n *Node, parent *ComputedStyle) *ComputedSty
 		eng.memo = map[cascadeMemoKey]*ComputedStyle{}
 		eng.memoPass = eng.pass
 		eng.customEqual = nil
+		if debugStyle && eng.share != nil && eng.share.hits+eng.share.misses > 50 {
+			fmt.Fprintf(os.Stderr, "style: share hits=%d misses=%d unshareable=%d classes=%d full=%d fullhits=%d\n",
+				eng.share.hits, eng.share.misses, eng.share.skipped, eng.share.nClasses, len(eng.share.full), eng.share.fullHits)
+		}
+		var inherits map[string]bool
+		if ix := eng.invIndex(); ix != nil {
+			inherits = ix.inherits
+		}
+		eng.share = newStyleShare(inherits)
 	}
 	k := cascadeMemoKey{n, parent}
 	if cs, ok := eng.memo[k]; ok {
 		return cs
 	}
 	eng.stats.Cascades++
-	cs := computeNode(n, eng.sheet, parent)
+	cs := computeNode(n, eng.sheet, parent, eng.share)
 	eng.memo[k] = cs
 	return cs
 }
@@ -1393,17 +1414,7 @@ func (eng *StyleEngine) childrenUnaffectedProps(prev, cs *ComputedStyle) bool {
 	if ix := eng.invIndex(); ix != nil {
 		inherits = ix.inherits
 	}
-	changed := func(k string) bool {
-		if inherits["all"] || inherits[k] || childReadsParentProp[k] || cssprops.Inherited(k) || strings.HasPrefix(k, "--") {
-			return true
-		}
-		for _, sh := range []string{"padding", "margin", "border", "inset", "overflow"} {
-			if strings.HasPrefix(k, sh) && inherits[sh] {
-				return true
-			}
-		}
-		return false
-	}
+	changed := func(k string) bool { return childVisibleProp(inherits, k) }
 	for k, v := range cs.raw {
 		if pv, ok := prev.raw[k]; (!ok || pv != v) && changed(k) {
 			return false
@@ -1415,6 +1426,22 @@ func (eng *StyleEngine) childrenUnaffectedProps(prev, cs *ComputedStyle) bool {
 		}
 	}
 	return true
+}
+
+// childVisibleProp reports whether a child's computed style can depend on
+// its parent's value of property k: inherited, read by the child's
+// cascade (childReadsParentProp), a custom property, or the target of an
+// `inherit` somewhere in the sheet (inherits, invIndex).
+func childVisibleProp(inherits map[string]bool, k string) bool {
+	if inherits["all"] || inherits[k] || childReadsParentProp[k] || cssprops.Inherited(k) || strings.HasPrefix(k, "--") {
+		return true
+	}
+	for _, sh := range [...]string{"padding", "margin", "border", "inset", "overflow"} {
+		if strings.HasPrefix(k, sh) && inherits[sh] {
+			return true
+		}
+	}
+	return false
 }
 
 // childReadsParentProp are the non-inherited properties whose parent value
@@ -1438,7 +1465,7 @@ func inheritView(cs *ComputedStyle) *ComputedStyle {
 		return nil
 	}
 	v := *cs
-	v.customPropsID = nil
+	v.customPropsID, v.restOf = nil, nil
 	// The state variants carry the element's sizes as well.
 	v.Hover, v.Focus, v.Active, v.FocusVisible = inheritView(cs.Hover), inheritView(cs.Focus), inheritView(cs.Active), inheritView(cs.FocusVisible)
 	v.AncestorHover, v.AncestorFocus, v.AncestorActive = inheritView(cs.AncestorHover), inheritView(cs.AncestorFocus), inheritView(cs.AncestorActive)
@@ -1822,7 +1849,7 @@ func widgetStyleView(cs *ComputedStyle) *ComputedStyle {
 		return nil
 	}
 	v := *cs
-	v.customProps = nil
+	v.customProps, v.restOf = nil, nil
 	v.Hover, v.Focus, v.Active, v.FocusVisible = widgetStyleView(cs.Hover), widgetStyleView(cs.Focus), widgetStyleView(cs.Active), widgetStyleView(cs.FocusVisible)
 	v.AncestorHover, v.AncestorFocus, v.AncestorActive = widgetStyleView(cs.AncestorHover), widgetStyleView(cs.AncestorFocus), widgetStyleView(cs.AncestorActive)
 	return &v
@@ -2009,7 +2036,7 @@ func layoutViewInto(v, cs *ComputedStyle) {
 	v.AppRegion = ""
 	// The declarations and custom properties are already resolved into the
 	// fields above.
-	v.raw, v.customProps, v.customPropsID = nil, nil, nil
+	v.raw, v.customProps, v.customPropsID, v.restOf = nil, nil, nil, nil
 	v.Hover, v.Focus, v.Active, v.FocusVisible = nil, nil, nil, nil
 	v.AncestorHover, v.AncestorFocus, v.AncestorActive = nil, nil, nil
 }

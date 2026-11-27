@@ -4620,7 +4620,12 @@ func blockLevelPseudo(pcs *ComputedStyle) bool {
 // the same way) take its place. parents[i] is the style each child
 // inherits from (this element's, or a contents child's).
 func (e *El) flatKids(cs *ComputedStyle) (kids []qui.Widget, parents []*ComputedStyle) {
-	if e.engine == nil || e.engine.sheet == nil || !e.engine.sheet.HasDisplayContents && len(e.engine.shadowRoots) == 0 {
+	// Before the mount nothing is styled (cs is nil): the first Restyle
+	// applies every element and flattens its display:contents children
+	// then. Styling each child here to look for one ran the whole
+	// document's cascade a first time against no parent, for nothing.
+	unstyled := cs == nil && e.engine != nil && e.engine.root == nil
+	if unstyled || e.engine == nil || e.engine.sheet == nil || !e.engine.sheet.HasDisplayContents && len(e.engine.shadowRoots) == 0 {
 		parents = make([]*ComputedStyle, len(e.renderKids()))
 		for i := range parents {
 			parents[i] = cs
@@ -6386,7 +6391,7 @@ func (e *El) inheritsVisibilityHidden() bool {
 // changes anything the draw path can apply — visibility, text color /
 // decoration, or a box decoration.
 func ancestorStateSensitive(base, v *ComputedStyle) bool {
-	return v != nil && (v.Hidden != base.Hidden ||
+	return v != nil && v.restOf != base && (v.Hidden != base.Hidden ||
 		v.Color != base.Color || v.Underline != base.Underline || v.LineThrough != base.LineThrough ||
 		boxDecorationsDiffer(base, v))
 }
@@ -6525,7 +6530,7 @@ func (e *El) notifyStateDeps() {
 // boundary and so starts the transition (react.dev's cards scale and tilt
 // on `.group:hover` over 300ms).
 func stateRestyleDiffers(base, v *ComputedStyle) bool {
-	if base == nil || v == nil {
+	if base == nil || v == nil || v.restOf == base {
 		return false
 	}
 	return stateLayoutDiffers(base, v) || paintSwapMisses(base, v)
@@ -6535,7 +6540,7 @@ func stateRestyleDiffers(base, v *ComputedStyle) bool {
 // the draw-time state swap does not carry, or one the resting style
 // transitions (the swap would jump instead of transitioning).
 func paintSwapMisses(base, v *ComputedStyle) bool {
-	if base == nil || v == nil {
+	if base == nil || v == nil || v.restOf == base {
 		return false
 	}
 	for _, p := range [...]string{"transform", "translate", "rotate", "scale", "opacity", "filter",
@@ -6557,7 +6562,7 @@ func paintSwapMisses(base, v *ComputedStyle) bool {
 // stateLayoutDiffers reports whether the state variant v lays out
 // differently from the resting style base (paint-only changes excluded).
 func stateLayoutDiffers(base, v *ComputedStyle) bool {
-	if base == nil || v == nil {
+	if base == nil || v == nil || v.restOf == base {
 		return false
 	}
 	return !layoutEqual(base, v, false)

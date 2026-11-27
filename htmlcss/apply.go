@@ -1108,6 +1108,19 @@ func fontFrom(cs *ComputedStyle) qui.Font {
 // into a single Label (all children are text / text-like inline).
 // textContent returns the concatenated descendant text.
 func textContent(n *Node) string {
+	// A <style>, a <script>, a <td> of one line: the one text node's own
+	// string, not a copy of it (megabytes for an inlined sheet).
+	switch len(n.Children) {
+	case 0:
+		if n.Type == TextNode {
+			return n.Text
+		}
+		return ""
+	case 1:
+		if c := n.Children[0]; c.Type == TextNode {
+			return c.Text
+		}
+	}
 	var sb strings.Builder
 	var walk func(*Node)
 	walk = func(x *Node) {

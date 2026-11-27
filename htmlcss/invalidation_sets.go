@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -223,6 +224,21 @@ func (s *invSet) hits(n *Node) bool {
 // subjects a change of it can restyle below the changed element.
 type invIndex struct {
 	sets map[string]*invSet
+	// structBy holds the "p:struct" subjects again, keyed by the element
+	// whose position among its siblings the selector reads: the compound
+	// carrying the positional pseudo-class or reached through a sibling
+	// combinator ("c:name", "i:name", "t:name"), or "*" when it has no
+	// name, the position is read inside a pseudo-class argument, or what
+	// is read is the changed element's own emptiness. A child list change
+	// concerns the children of that list: below each of them only the
+	// sets of its own names restyle (structSets) — `tr:first-child td` is
+	// no reason to re-match every <td> of a document when <body> gets
+	// another child.
+	structBy map[string]*invSet
+	// emptySibling: some selector reads :empty next to a sibling
+	// combinator — the emptiness of an element then reaches its
+	// siblings (structBy[":empty"] holds the subjects below them).
+	emptySibling bool
 	// off disables the cutoff for sheets whose descendant styles depend on
 	// ancestors in ways the sets do not describe (counters, container
 	// style queries).
@@ -233,7 +249,7 @@ type invIndex struct {
 }
 
 func newInvIndex() *invIndex {
-	return &invIndex{sets: map[string]*invSet{}, inherits: map[string]bool{}}
+	return &invIndex{sets: map[string]*invSet{}, structBy: map[string]*invSet{}, inherits: map[string]bool{}}
 }
 
 // addFeatures collects the class / id / attribute features of a compound
@@ -317,6 +333,7 @@ func (ix *invIndex) addSelector(sel Selector) {
 	}
 	feats := map[string]bool{}
 	last := len(sel.parts) - 1
+	var structKeys []string
 	for i, part := range sel.parts {
 		if i < last {
 			// A sibling combinator or positional pseudo-class left of the
@@ -326,6 +343,9 @@ func (ix *invIndex) addSelector(sel Selector) {
 				feats["p:struct"] = true
 			}
 			addFeatures(part.sel, feats, "p:struct")
+			if k := structKeyOf(part); k != "" {
+				structKeys = append(structKeys, k)
+			}
 			continue
 		}
 		// On the subject's own compound they concern only the children of
@@ -357,6 +377,85 @@ func (ix *invIndex) addSelector(sel Selector) {
 		}
 		s.addSelector(sel, f == "p:struct", f == "p:struct")
 	}
+	if !ix.emptySibling && sel.readsEmpty() && sel.hasSiblingCombinator() {
+		ix.emptySibling = true
+	}
+	if feats["p:struct"] {
+		if len(structKeys) == 0 {
+			structKeys = append(structKeys, "*") // read somewhere this did not place
+		}
+		for _, k := range structKeys {
+			s := ix.structBy[k]
+			if s == nil {
+				s = newInvSet()
+				ix.structBy[k] = s
+			}
+			s.addSelector(sel, true, true)
+		}
+	}
+}
+
+// structKeyOf is the structBy key of a non-subject compound that reads an
+// element's position among its siblings ("" when it reads none): its first
+// class, id or type when the position is its own element's, else "*".
+func structKeyOf(part compound) string {
+	own := isSiblingComb(part.comb)
+	rest := part.sel
+	rest.pseudos = nil
+	for _, ps := range part.sel.pseudos {
+		switch {
+		case ps.kind == pseudoEmpty:
+			// The emptiness of the element whose list changed, which only
+			// a sibling combinator carries to subjects (outside it).
+			return ":empty"
+		case isStructuralPseudo(ps.kind):
+			own = true
+		default:
+			rest.pseudos = append(rest.pseudos, ps)
+		}
+	}
+	// Inside a pseudo-class argument the position read may be another
+	// element's (an ancestor in `:is(.a:first-child .b)`, a descendant in
+	// `:has()`): no one element to key by.
+	probe := map[string]bool{}
+	addFeatures(rest, probe, "p:struct")
+	if probe["p:struct"] {
+		return "*"
+	}
+	if !own {
+		return ""
+	}
+	switch {
+	case len(part.sel.classes) > 0:
+		return "c:" + strings.ToLower(part.sel.classes[0])
+	case part.sel.id != "":
+		return "i:" + strings.ToLower(part.sel.id)
+	case part.sel.tag != "" && part.sel.tag != "*":
+		return "t:" + strings.ToLower(part.sel.tag)
+	}
+	return "*"
+}
+
+// structSets appends the structBy sets an element with n's names can be
+// the positional element of.
+func (ix *invIndex) structSets(n *Node, out []*invSet) []*invSet {
+	if len(ix.structBy) == 0 || n == nil {
+		return out
+	}
+	add := func(k string) {
+		if s := ix.structBy[k]; s != nil {
+			out = append(out, s)
+		}
+	}
+	add("*")
+	add("t:" + strings.ToLower(n.Tag))
+	if id := n.ID(); id != "" {
+		add("i:" + strings.ToLower(id))
+	}
+	for _, c := range n.classFields() {
+		add("c:" + strings.ToLower(c))
+	}
+	return out
 }
 
 // invIndex returns the engine's index over author and framework rules,
@@ -374,6 +473,18 @@ func (eng *StyleEngine) invIndex() *invIndex {
 	}
 	ix := newInvIndex()
 	ix.addRules(eng.sheet.Rules)
+	// The UA sheet inherits too (`td { vertical-align: inherit }`): a
+	// non-inherited property a child reads from its parent all the same.
+	base, web := uaStylesheets()
+	for _, ua := range [...]*Stylesheet{base, web} {
+		for i := range ua.Rules {
+			for _, d := range ua.Rules[i].Declarations {
+				if strings.EqualFold(strings.TrimSpace(d.Value), "inherit") {
+					ix.inherits[strings.ToLower(d.Property)] = true
+				}
+			}
+		}
+	}
 	frameworkCSS.mu.RLock()
 	ix.addRules(frameworkCSS.rules)
 	frameworkCSS.mu.RUnlock()
@@ -494,6 +605,22 @@ func (p *invPolicy) hits(n *Node) bool {
 // re-matches its subtree unless it is a known change; a known change below
 // adds its sets; an unknown dirty element re-matches everything below it.
 func (eng *StyleEngine) childPolicy(e *El, pol *invPolicy, root bool) *invPolicy {
+	next := eng.childPolicyOwn(e, pol, root)
+	// e is a child of a list that changed: its position among its
+	// siblings may have, and with it what positional rules select below
+	// it — the sets keyed by its names.
+	if next != nil && pol != nil && eng.flushIdx != nil && e.node != nil && len(pol.kidsOf) > 0 &&
+		slices.Contains(pol.kidsOf, e.node.Parent) {
+		if sets := eng.flushIdx.structSets(e.node, nil); len(sets) > 0 {
+			with := &invPolicy{kidsOf: next.kidsOf}
+			with.sets = append(append(with.sets, next.sets...), sets...)
+			next = with
+		}
+	}
+	return next
+}
+
+func (eng *StyleEngine) childPolicyOwn(e *El, pol *invPolicy, root bool) *invPolicy {
 	ch, dirty := eng.flushChanges[e]
 	if !dirty {
 		if root {
@@ -513,8 +640,16 @@ func (eng *StyleEngine) childPolicy(e *El, pol *invPolicy, root bool) *invPolicy
 		next.kidsOf = append(next.kidsOf, pol.kidsOf...)
 	}
 	for _, f := range ch.feats {
-		if f == "p:struct" && e.node != nil {
-			next.kidsOf = append(next.kidsOf, e.node)
+		if f == "p:struct" {
+			// The children restyle (kidsOf); below each, what its own
+			// position can select (childPolicy, structSets).
+			if e.node != nil {
+				next.kidsOf = append(next.kidsOf, e.node)
+			}
+			continue
+		}
+		if f == "p:empty" {
+			continue // its siblings: rootPolicy
 		}
 		if s := eng.flushIdx.sets[f]; s != nil {
 			next.sets = append(next.sets, s)
@@ -549,11 +684,28 @@ func (eng *StyleEngine) rootPolicy(e *El) *invPolicy {
 			return nil
 		}
 		for _, f := range ch.feats {
+			switch f {
+			case "p:struct":
+				// Its children, and what is below them: childPolicy.
+				if ke.node != nil {
+					next.kidsOf = append(next.kidsOf, ke.node)
+				}
+				continue
+			case "p:empty":
+				// Its emptiness: its siblings, and below them the subjects
+				// of the rules that read it.
+				if e.node != nil {
+					next.kidsOf = append(next.kidsOf, e.node)
+				}
+				for _, k := range [...]string{":empty", "*"} {
+					if s := eng.flushIdx.structBy[k]; s != nil {
+						next.sets = append(next.sets, s)
+					}
+				}
+				continue
+			}
 			if s := eng.flushIdx.sets[f]; s != nil {
 				next.sets = append(next.sets, s)
-			}
-			if f == "p:struct" && ke.node != nil {
-				next.kidsOf = append(next.kidsOf, ke.node)
 			}
 		}
 	}

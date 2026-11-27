@@ -265,7 +265,7 @@ func subtreeHasQueryContainer(e *El) bool {
 // last laid out. Without one (or before its first layout) they fall back
 // to the small viewport units, as in CSS Containment 3 §6. GitHub sizes
 // its hero media with `min(100cqw - 4rem, 71.25rem)`.
-func resolveContainerUnits(n *Node, m map[string]string) map[string]string {
+func resolveContainerUnits(n *Node, m map[string]string) (resolved map[string]string, container bool) {
 	var out map[string]string
 	var ctx *unitContext
 	marked := false
@@ -293,9 +293,9 @@ func resolveContainerUnits(n *Node, m map[string]string) map[string]string {
 		out[k] = nv
 	}
 	if out == nil {
-		return m
+		return m, marked
 	}
-	return out
+	return out, marked
 }
 
 // containerUnitContext is the conversion data for viewport and container

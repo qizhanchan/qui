@@ -463,6 +463,15 @@ type ComputedStyle struct {
 	// declarations. Propagated to children so var() resolves down the tree.
 	customProps   *propTable
 	customPropsID *byte
+	// restOf, on a state variant no state rule changes: the resting style
+	// it is a copy of. Comparing such a variant with its resting style is
+	// then a pointer test instead of a walk over both (most elements'
+	// seven variants are such copies).
+	restOf *ComputedStyle
+	// cqUnits: a value was resolved against the element's query
+	// containers (cqw, cqi …) — it depends on which elements those are,
+	// not only on the parent style and the declarations (styleShare).
+	cqUnits bool
 }
 
 // isVisualBox reports whether the element carries box decorations or
@@ -542,8 +551,12 @@ type matchedDecl struct {
 	rule int
 }
 
-func computeNode(n *Node, sheet *Stylesheet, parent *ComputedStyle) *ComputedStyle {
-	return animatedColor(n, computeNodeCascade(n, sheet, parent))
+func computeNode(n *Node, sheet *Stylesheet, parent *ComputedStyle, share ...*styleShare) *ComputedStyle {
+	var sc *styleShare
+	if len(share) > 0 {
+		sc = share[0]
+	}
+	return animatedColor(n, computeNodeCascade(n, sheet, parent, sc))
 }
 
 // animatedColor puts a running animation's or transition's color into a
@@ -564,9 +577,12 @@ func animatedColor(n *Node, cs *ComputedStyle) *ComputedStyle {
 	return &c
 }
 
-func computeNodeCascade(n *Node, sheet *Stylesheet, parent *ComputedStyle) *ComputedStyle {
+func computeNodeCascade(n *Node, sheet *Stylesheet, parent *ComputedStyle, sc *styleShare) *ComputedStyle {
 	rest := &restMatches{}
-	base := interpret(n, mergedDeclsRest(n, sheet, selectorState{}, rest, true, parent), parent, sheet.FontFamilies)
+	// shared: base is the share cache's (other elements hold it): the
+	// state variants go on a copy, itself shared by the elements whose
+	// variants come out the same (styleShare.full).
+	base, shared := cascadeStyle(n, sheet, selectorState{}, rest, true, parent, sc)
 	// When the sheet has interactive-state rules, compute the matching
 	// variant(s) too — the built widget swaps to them while the element is
 	// hovered / focused / pressed. Each variant inherits from the parent's
@@ -584,23 +600,58 @@ func computeNodeCascade(n *Node, sheet *Stylesheet, parent *ComputedStyle) *Comp
 	// Framework rules are not in the mask; their fw* wants force the
 	// cascade instead.
 	mask := sheet.stateMask(n)
-	resting := *base
+	// The variants, in the order of fullKey.v; restMark stands for the
+	// shared copy of the resting style.
+	var slot [7]*ComputedStyle
+	optIn := base.FocusOptIn
 	// fw is whether a framework state rule concerns n in this state; a
 	// variant without one whose author state rules all match exactly as at
 	// rest (`.x:hover` on a node that is not .x, an ancestor-state union
 	// with no ancestor-state rule matching) is a copy of base too.
 	// Unchanged variants share one read-only copy of the resting style:
 	// ComputedStyle is large and an element can carry up to seven variants.
-	var restCopy *ComputedStyle
-	variant := func(need, fw bool, st selectorState) *ComputedStyle {
-		if !need || !fw && !stateRulesDiffer(n, sheet, st, rest) {
-			if restCopy == nil {
-				cp := resting
-				restCopy = &cp
-			}
-			return restCopy
+	// A variant is decided by which candidate rules match in its state.
+	// Only the rules a state can switch for this node are matched again
+	// (stateSwitchable, found once); a variant whose matches come out as at
+	// rest is the shared copy, and one whose matches equal an earlier
+	// variant's is that variant — :hover rules alone give Hover, Active
+	// (pressed implies hovered) and often AncestorHover the same style.
+	// Each used to run its own cascade and interpret: half of all style
+	// time on a page of links and buttons.
+	var active []int32
+	activeKnown := false
+	type computedVariant struct {
+		spec []int32
+		cs   *ComputedStyle
+	}
+	var variants []computedVariant
+	stateSpec := func(st selectorState) ([]int32, bool) {
+		if !activeKnown {
+			active, activeKnown = stateSwitchable(n, sheet, rest), true
 		}
-		return interpret(n, mergedDeclsRest(n, sheet, st, rest, false, parent), parent, sheet.FontFamilies)
+		return stateSpecs(n, sheet, st, rest, active)
+	}
+	variant := func(need, fw bool, st selectorState) *ComputedStyle {
+		var spec []int32
+		differs := false
+		if need {
+			spec, differs = stateSpec(st)
+		}
+		if !need || !fw && !differs {
+			return restMark
+		}
+		if !fw {
+			for _, v := range variants {
+				if slices.Equal(v.spec, spec) {
+					return v.cs
+				}
+			}
+		}
+		cs, _ := cascadeStyle(n, sheet, st, &restMatches{spec: spec, full: true}, false, parent, sc)
+		if !fw {
+			variants = append(variants, computedVariant{spec, cs})
+		}
+		return cs
 	}
 	hover, focus := mask&stateHover != 0, mask&stateFocus != 0
 	if sheet.HasHover || fwHover {
@@ -608,23 +659,28 @@ func computeNodeCascade(n *Node, sheet *Stylesheet, parent *ComputedStyle) *Comp
 		// (hovering an element hovers its ancestors), so `.row:hover .del`
 		// also lands in .del's own Hover variant — and `.a:hover .b:hover`
 		// works when the cursor is on .b.
-		base.Hover = variant(hover || fwHover, fwHover, selectorState{hover: true})
+		slot[0] = variant(hover || fwHover, fwHover, selectorState{hover: true})
 	}
 	if sheet.HasFocus || fwFocus {
-		base.Focus = variant(focus || fwFocus, fwFocus, selectorState{focus: true})
-		base.FocusOptIn = true
+		slot[1] = variant(focus || fwFocus, fwFocus, selectorState{focus: true})
+		optIn = true
 		if sheet.HasFocusWithin {
 			// Only when a :focus-within rule exists can it be the sole
 			// reason for the focus variant. With no focus rule among n's
 			// candidates both cascades are the resting one.
-			base.FocusOptIn = (focus || fwFocus) &&
-				(fwFocus || stateRulesDiffer(n, sheet, selectorState{focus: true, noFocusWithin: true}, rest)) && !maps.Equal(
-				mergedDecls(n, sheet, selectorState{focus: true, noFocusWithin: true}),
-				mergedDecls(n, sheet, selectorState{}))
+			if focus || fwFocus {
+				st := selectorState{focus: true, noFocusWithin: true}
+				spec, differs := stateSpec(st)
+				optIn = (fwFocus || differs) && !maps.Equal(
+					mergedDeclsRest(n, sheet, st, &restMatches{spec: spec, full: true}, false),
+					mergedDeclsRest(n, sheet, selectorState{}, &restMatches{spec: rest.spec, full: true}, false))
+			} else {
+				optIn = false
+			}
 		}
 	}
 	if sheet.HasFocusVisible || fwFocusVisible {
-		base.FocusVisible = variant(focus || mask&stateFocusVisible != 0 || fwFocusVisible, fwFocusVisible || fwFocus,
+		slot[2] = variant(focus || mask&stateFocusVisible != 0 || fwFocusVisible, fwFocusVisible || fwFocus,
 			selectorState{focus: true, focusVisible: true})
 	}
 	if sheet.HasActive || fwActive {
@@ -632,7 +688,7 @@ func computeNodeCascade(n *Node, sheet *Stylesheet, parent *ComputedStyle) *Comp
 		// propagate to ancestor compounds in matching, keeping `.btn:hover`
 		// under an `.btn:active` press and `.row:hover .btn:active` while
 		// the row is hovered.
-		base.Active = variant(hover || mask&stateActive != 0 || fwActive, fwActive || fwHover,
+		slot[3] = variant(hover || mask&stateActive != 0 || fwActive, fwActive || fwHover,
 			selectorState{hover: true, active: true})
 	}
 	// The ancestor-state UNION variants: only NON-subject compounds are
@@ -641,15 +697,46 @@ func computeNodeCascade(n *Node, sheet *Stylesheet, parent *ComputedStyle) *Comp
 	// such rule matches this node, so their delta is a no-op — see
 	// hasStateBoxVariant / textStateDiffers / El.linkAncestorState.
 	if sheet.HasAncestorHover {
-		base.AncestorHover = variant(hover || fwHover, fwHover, selectorState{ancestorHover: true})
+		slot[4] = variant(hover || fwHover, fwHover, selectorState{ancestorHover: true})
 	}
 	if sheet.HasAncestorFocus {
 		// On a non-subject compound :focus-visible acts as :focus.
-		base.AncestorFocus = variant(focus || mask&stateFocusVisible != 0 || fwFocus || fwFocusVisible, fwFocus || fwFocusVisible,
+		slot[5] = variant(focus || mask&stateFocusVisible != 0 || fwFocus || fwFocusVisible, fwFocus || fwFocusVisible,
 			selectorState{ancestorFocus: true})
 	}
 	if sheet.HasAncestorActive {
-		base.AncestorActive = variant(mask&stateActive != 0 || fwActive, fwActive, selectorState{ancestorActive: true})
+		slot[6] = variant(mask&stateActive != 0 || fwActive, fwActive, selectorState{ancestorActive: true})
+	}
+	key := fullKey{base: base, v: slot, optIn: optIn}
+	if shared {
+		if full := sc.full[key]; full != nil {
+			sc.fullHits++
+			return full
+		}
+		cp := *base
+		// Children inherit from the resting style: the copy is of its
+		// inheritance class whatever its variants.
+		sc.class[&cp] = sc.classOf(base)
+		base = &cp
+	}
+	// Unchanged variants share one read-only copy of the resting style:
+	// ComputedStyle is large and an element can carry up to seven variants.
+	var restCopy *ComputedStyle
+	for i, v := range slot {
+		if v == restMark {
+			if restCopy == nil {
+				cp := *base // before any variant is set on it
+				cp.restOf = base
+				restCopy = &cp
+			}
+			slot[i] = restCopy
+		}
+	}
+	base.Hover, base.Focus, base.FocusVisible, base.Active = slot[0], slot[1], slot[2], slot[3]
+	base.AncestorHover, base.AncestorFocus, base.AncestorActive = slot[4], slot[5], slot[6]
+	base.FocusOptIn = optIn
+	if shared {
+		sc.full[key] = base
 	}
 	return base
 }
@@ -723,6 +810,13 @@ func pseudoStyle(n *Node, sheet *Stylesheet, which string, parent *ComputedStyle
 func pseudoStyleContent(n *Node, sheet *Stylesheet, which string, parent *ComputedStyle) (cs *ComputedStyle, content string, has bool) {
 	merged := pseudoDecls(n, sheet, which)
 	if merged == nil {
+		return nil, "", false
+	}
+	if _, declared := merged["content"]; !declared && (which == "before" || which == "after") {
+		// No content, no box (css-content-3 §2: `content` computes to
+		// none on ::before / ::after): nothing to interpret. A reset such
+		// as `*, ::before, ::after { box-sizing: border-box }` matches the
+		// pseudo-elements of every element on most pages.
 		return nil, "", false
 	}
 	// A pseudo-element starts as an inline box, regardless of its
@@ -880,7 +974,82 @@ func mergedDecls(n *Node, sheet *Stylesheet, st selectorState) map[string]string
 // restMatches records, per candidate rule of a node, the best matching
 // specificity at rest (-1 = no match), so the node's state variants can
 // skip re-matching rules that use no state pseudo.
-type restMatches struct{ spec []int32 }
+type restMatches struct {
+	spec []int32
+	// full: spec is every candidate rule's match in the state it is used
+	// for (stateSpecs): nothing is matched again.
+	full bool
+}
+
+// allStatesOn turns every interactive-state pseudo on, on the subject and
+// on every other compound: a rule whose state pseudos are all plain (not
+// inside :not() / :has() / :is()) and which does not match under it
+// matches in no state.
+var allStatesOn = selectorState{hover: true, focus: true, focusWithin: true, active: true, focusVisible: true,
+	ancestorHover: true, ancestorFocus: true, ancestorActive: true}
+
+// stateSwitchable lists the positions, among n's candidate rules, of the
+// rules whose match an interactive state can change: those using a state
+// pseudo that match at rest (a state may be the only thing keeping one on
+// through :not()), carry a state pseudo inside a pseudo-class argument, or
+// match with every state on.
+func stateSwitchable(n *Node, sheet *Stylesheet, rest *restMatches) []int32 {
+	cands := sheet.candidateRules(n)
+	if rest == nil || len(rest.spec) != len(cands) {
+		return nil
+	}
+	ix := sheet.ruleIndex()
+	var active []int32
+	for k, ri := range cands {
+		if ix.states[ri] == 0 {
+			continue
+		}
+		rule := &sheet.Rules[ri]
+		if rule.Starting || !matchesContainers(n, rule.Containers) {
+			continue // off in every state
+		}
+		if rest.spec[k] >= 0 || !ix.statePlain[ri] {
+			active = append(active, int32(k))
+			continue
+		}
+		for _, sel := range rule.Selectors {
+			if sel.matches(n, allStatesOn) {
+				active = append(active, int32(k))
+				break
+			}
+		}
+	}
+	return active
+}
+
+// stateSpecs returns the best matching specificity of each of n's
+// candidate rules under st — rest's, with the active rules matched again
+// — and whether any differs from rest. Without a difference it returns
+// rest's own slice.
+func stateSpecs(n *Node, sheet *Stylesheet, st selectorState, rest *restMatches, active []int32) ([]int32, bool) {
+	cands := sheet.candidateRules(n)
+	if rest == nil || len(rest.spec) != len(cands) {
+		return nil, true
+	}
+	spec := rest.spec
+	differs := false
+	for _, k := range active {
+		best := -1
+		for _, sel := range sheet.Rules[cands[k]].Selectors {
+			if sel.matches(n, st) {
+				a, b, c := sel.specificity()
+				best = max(best, min(a, 99)*10000+min(b, 99)*100+min(c, 99))
+			}
+		}
+		if int32(best) != rest.spec[k] {
+			if !differs {
+				spec, differs = slices.Clone(rest.spec), true
+			}
+			spec[k] = int32(best)
+		}
+	}
+	return spec, differs
+}
 
 // stateRulesDiffer reports whether any of n's candidate author rules that
 // use a state pseudo matches differently under st than it did at rest
@@ -912,18 +1081,28 @@ func stateRulesDiffer(n *Node, sheet *Stylesheet, st selectorState, rest *restMa
 
 // mergedDeclsRest is mergedDecls recording (record) or reusing rest.
 func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMatches, record bool, parents ...*ComputedStyle) map[string]string {
-	if sheet.hasMemo != nil && st.hasMemo == nil && st.resting() {
-		st.hasMemo = sheet.hasMemo
-	}
 	// The matched declarations are scratch: reuse a buffer across calls
 	// (growing it per element was a fifth of a heavy page's cascade).
 	bufp := declBufPool.Get().(*[]matchedDecl)
-	decls := (*bufp)[:0]
-	defer func() {
-		clear(decls) // drop the strings it references
-		*bufp = decls[:0]
-		declBufPool.Put(bufp)
-	}()
+	decls := collectDecls(n, sheet, st, rest, record, (*bufp)[:0])
+	merged := foldDecls(n, sheet, decls, parents...)
+	putDeclBuf(bufp, decls)
+	return merged
+}
+
+func putDeclBuf(bufp *[]matchedDecl, decls []matchedDecl) {
+	clear(decls) // drop the strings it references
+	*bufp = decls[:0]
+	declBufPool.Put(bufp)
+}
+
+// collectDecls appends the declarations that apply to n in state st, in
+// cascade order (lowest priority first): everything of the cascade that
+// depends on which rules match. foldDecls turns them into values.
+func collectDecls(n *Node, sheet *Stylesheet, st selectorState, rest *restMatches, record bool, decls []matchedDecl) []matchedDecl {
+	if sheet.hasMemo != nil && st.hasMemo == nil && st.resting() {
+		st.hasMemo = sheet.hasMemo
+	}
 
 	// Tier 0: the user-agent stylesheet (ua_sheet.go).
 	if n.Tag == "#shadow-root" || n.Tag == "slot" {
@@ -952,7 +1131,8 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 	cands := sheet.candidateRules(n)
 	var states []uint8
 	reuse := rest != nil && !record && len(rest.spec) == len(cands)
-	if reuse {
+	full := reuse && rest.full
+	if reuse && !full {
 		states = sheet.ruleIndex().states
 	}
 	if record && rest != nil {
@@ -968,7 +1148,7 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 		}
 		best := -1
 		var ba, bb, bc int
-		if reuse && states[ri] == 0 {
+		if full || reuse && states[ri] == 0 {
 			if sp := rest.spec[k]; sp >= 0 {
 				best = int(sp)
 				ba, bb, bc = best/10000, best/100%100, best%100
@@ -1007,7 +1187,12 @@ func mergedDeclsRest(n *Node, sheet *Stylesheet, st selectorState, rest *restMat
 	slices.SortStableFunc(decls, func(a, b matchedDecl) int {
 		return compareCascade(a, b)
 	})
+	return decls
+}
 
+// foldDecls is the cascaded value of each property for n's declarations
+// in cascade order (collectDecls).
+func foldDecls(n *Node, sheet *Stylesheet, decls []matchedDecl, parents ...*ComputedStyle) map[string]string {
 	// Fold in cascade order. A shorthand evicts every longhand (and
 	// sub-shorthand) of its family that an EARLIER declaration set, so a
 	// longhand surviving next to its shorthand is known to come later —
@@ -1134,7 +1319,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	m, customReverts := takeCustomReverts(m)
 	customProps, customPropsID := buildCustomPropTable(parent, m, customReverts)
 	m = resolveMapVars(m, customProps)
-	m = resolveContainerUnits(n, m)
+	m, cqUnits := resolveContainerUnits(n, m)
 	inheritRegisteredProps(m, parent)
 	colorInherited := m["color"] == "inherit" || m["color"] == "unset"
 	lineHeightInherited := m["line-height"] == "inherit" || m["line-height"] == "unset" || m["font"] == "inherit"
@@ -1150,7 +1335,7 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	if v, ok := m["font-size"]; ok {
 		m["font-size"] = absolutizeLengths(v, unitsRem|unitsFont|unitsRootFont|unitsLh|unitsRlh, parentUnits)
 	}
-	cs := &ComputedStyle{raw: m, customProps: customProps, customPropsID: customPropsID, Direction: "ltr", web: web}
+	cs := &ComputedStyle{raw: m, customProps: customProps, customPropsID: customPropsID, Direction: "ltr", web: web, cqUnits: cqUnits}
 	if parent != nil {
 		cs.rootUnits = parent.rootUnits
 	}

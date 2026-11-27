@@ -354,6 +354,9 @@ func (eng *StyleEngine) rebaseVars(e *El, parent *ComputedStyle, vc *varChange) 
 				if nv == nil {
 					return nil
 				}
+				if nv.restOf == cs {
+					nv.restOf = &nc // still a copy of its (re-based) resting style
+				}
 				*v = nv
 			}
 		}

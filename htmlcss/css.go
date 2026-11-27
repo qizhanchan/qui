@@ -673,6 +673,33 @@ func (sheet *Stylesheet) addRule(rule Rule) {
 	}
 }
 
+// stateInArgs reports whether an interactive-state pseudo sits inside a
+// pseudo-class argument anywhere in the selector.
+func (s Selector) stateInArgs() bool {
+	isState := func(k pseudoKind) bool {
+		return k == pseudoHover || k == pseudoFocus || k == pseudoFocusVisible || k == pseudoActive
+	}
+	for _, part := range s.parts {
+		for _, ps := range part.sel.pseudos {
+			for _, a := range ps.args {
+				for _, ap := range a.parts {
+					if simpleHasPseudoFunc(ap.sel, isState) {
+						return true
+					}
+				}
+			}
+		}
+		for _, a := range part.sel.slotArgs {
+			for _, ap := range a.parts {
+				if simpleHasPseudoFunc(ap.sel, isState) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // hasPseudo reports whether any compound (including the argument of :not)
 // carries kind. Keeping this on the parsed selector avoids error-prone text
 // scanning and makes nested supported simple selectors safe too.
@@ -855,6 +882,29 @@ func isStructuralPseudo(kind pseudoKind) bool {
 		pseudoFirstOfType, pseudoLastOfType, pseudoOnlyOfType, pseudoNthOfType, pseudoNthLastOfType,
 		pseudoEmpty:
 		return true
+	}
+	return false
+}
+
+// readsEmpty reports whether the selector reads :empty anywhere, pseudo-class
+// arguments included.
+func (s Selector) readsEmpty() bool {
+	for _, part := range s.parts {
+		for _, ps := range part.sel.pseudos {
+			if ps.kind == pseudoEmpty {
+				return true
+			}
+			for _, a := range ps.args {
+				if a.readsEmpty() {
+					return true
+				}
+			}
+		}
+		for _, a := range part.sel.slotArgs {
+			if a.readsEmpty() {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -2250,6 +2300,10 @@ type ruleIndex struct {
 	// states[i] is the interactive-state pseudos rule i uses anywhere in
 	// any selector (stateHover | …), for stateMask.
 	states []uint8
+	// statePlain[i]: rule i's state pseudos all sit directly on a compound,
+	// none inside a pseudo-class argument (:not(:hover), :has(:focus)), so
+	// turning states on can only add matches (stateSwitchable).
+	statePlain []bool
 	// stateSels[i] are rule i's selectors with a state pseudo on a
 	// non-subject compound (Stylesheet.stateSelsFor); nil for most rules.
 	stateSels [][]stateSel
@@ -2272,7 +2326,11 @@ const (
 
 func buildRuleIndex(rules []Rule) *ruleIndex {
 	ix := &ruleIndex{n: len(rules), byClass: map[string][]int{}, byID: map[string][]int{}, byTag: map[string][]int{},
-		byAttr: map[string][]int{}, states: make([]uint8, len(rules)), stateSels: make([][]stateSel, len(rules))}
+		byAttr: map[string][]int{}, states: make([]uint8, len(rules)), stateSels: make([][]stateSel, len(rules)),
+		statePlain: make([]bool, len(rules))}
+	for i := range ix.statePlain {
+		ix.statePlain[i] = true
+	}
 	if len(rules) > 0 {
 		ix.first = &rules[0]
 	}
@@ -2297,6 +2355,9 @@ func buildRuleIndex(rules []Rule) *ruleIndex {
 			}
 			if ss, ok := newStateSel(sel); ok {
 				ix.stateSels[i] = append(ix.stateSels[i], ss)
+			}
+			if ix.statePlain[i] && sel.stateInArgs() {
+				ix.statePlain[i] = false
 			}
 			sub := sel.parts[len(sel.parts)-1].sel
 			if len(sub.slotArgs) > 0 || sub.partName != "" {

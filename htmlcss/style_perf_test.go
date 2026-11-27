@@ -1,6 +1,7 @@
 package htmlcss
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -331,5 +332,73 @@ func TestInlineFlushDoesNotRecurse(t *testing.T) {
 	}
 	if kid.lastCS == nil || inner.lastCS == nil {
 		t.Fatal("the animated element lost its style")
+	}
+}
+
+// A child list change re-matches, below each child of the list, only the
+// subjects of positional rules that child can be the positional element of.
+func TestStructuralSetsKeyedByPositionalElement(t *testing.T) {
+	for _, css := range []string{
+		`.marker:first-child b { color: #ff0000 } b { color: #000000 }`,
+		`.marker:first-child b { color: #ff0000 } .hd:empty + .tl b { color: #00ff00 } b { color: #000000 }`,
+	} {
+		structuralKeyed(t, css, strings.Contains(css, ":empty"))
+	}
+}
+
+func structuralKeyed(t *testing.T, css string, empty bool) {
+	eng, body, s1, s2, p1, _, p3, _ := scopedFixture(t, css)
+	bs := map[*El]*El{}
+	for _, p := range []*El{p1, p3} {
+		b := eng.NewEl("b")
+		b.SetTextContent("x")
+		p.SetElementChildren([]qui.Widget{b})
+		bs[p] = b
+	}
+	p3.SetClass("marker")
+	s1.SetClass("hd")
+	s2.SetClass("tl")
+	eng.FlushPendingStyles()
+	if c := bs[p3].lastCS.Color; c.R < 0.9 {
+		t.Fatalf("b under .marker:first-child = %+v, want red", c)
+	}
+	// <body> gets another child: no <b> is below a child that carries a
+	// positional compound's name.
+	before := eng.styled
+	extra := eng.NewEl("p")
+	extra.SetTextContent("tail")
+	body.SetElementChildren(append(append([]qui.Widget(nil), body.elementKids...), extra))
+	eng.FlushPendingStyles()
+	if n := eng.styled - before; n > 5 && !empty {
+		t.Errorf("appending to <body> restyled %d elements, want its children only", n)
+	}
+	// The positional element itself moves: its subjects follow.
+	first := eng.NewEl("p")
+	first.SetTextContent("zero")
+	rest := append([]qui.Widget(nil), s2.elementKids...)
+	s2.SetElementChildren(append([]qui.Widget{first}, rest...))
+	eng.FlushPendingStyles()
+	if c := bs[p3].lastCS.Color; c.R > 0.1 {
+		t.Errorf("b after .marker stopped being first = %+v, want black", c)
+	}
+	s2.SetElementChildren(rest)
+	eng.FlushPendingStyles()
+	if c := bs[p3].lastCS.Color; c.R < 0.9 {
+		t.Errorf("b after .marker is first again = %+v, want red", c)
+	}
+	if !empty {
+		return
+	}
+	// Emptiness reaches subjects outside the changed element, through a
+	// sibling combinator.
+	s1.SetElementChildren(nil)
+	eng.FlushPendingStyles()
+	if c := bs[p3].lastCS.Color; c.G < 0.9 {
+		t.Errorf("b under .hd:empty + .tl = %+v, want green", c)
+	}
+	s1.SetElementChildren([]qui.Widget{p1})
+	eng.FlushPendingStyles()
+	if c := bs[p3].lastCS.Color; c.G > 0.1 {
+		t.Errorf("b after .hd filled again = %+v, want red", c)
 	}
 }

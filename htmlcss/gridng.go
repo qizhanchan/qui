@@ -176,8 +176,16 @@ func parseTrackSize(t *csssyntax.ComponentValue, fs float32) (gTrack, bool) {
 	return gTrack{min: fn, max: fn}, true
 }
 
-// parseTrackList parses grid-template-columns / -rows (none → empty).
+// parseTrackList parses grid-template-columns / -rows (none → empty). The
+// parse is remembered by value (grid_memo.go): a grid builds for every
+// measure and layout of its container, and re-parsing its templates each
+// time was a third of what laying out a GitHub conversation allocated.
 func parseTrackList(src string, fs float32) gTrackList {
+	l := trackListMemo.get(trackListKey{src, fs}, func() gTrackList { return parseTrackListSrc(src, fs) })
+	return l.clone() // callers append to what expand returns
+}
+
+func parseTrackListSrc(src string, fs float32) gTrackList {
 	var l gTrackList
 	src = strings.TrimSpace(src)
 	if src == "" || strings.EqualFold(src, "none") || strings.HasPrefix(strings.ToLower(src), "subgrid") || strings.HasPrefix(strings.ToLower(src), "masonry") {
@@ -380,6 +388,10 @@ type gLine struct {
 }
 
 func parseGridLine(v string) gLine {
+	return gridLineMemo.get(v, func() gLine { return parseGridLineSrc(v) })
+}
+
+func parseGridLineSrc(v string) gLine {
 	v = strings.TrimSpace(v)
 	if v == "" || strings.EqualFold(v, "auto") {
 		return gLine{auto: true}
@@ -704,7 +716,17 @@ func (g cssGrid) items(children []qui.Widget) []*gItem {
 func (g cssGrid) fs() float32 { return max(g.cs.FontSize, 0) }
 
 // areas parses grid-template-areas: the named areas' rectangles.
+// (The names map is shared between calls: read-only.)
 func gridAreas(v string) (rows, cols int, names map[string][4]int) {
+	a := gridAreasMemo.get(v, func() gridAreasParse {
+		var a gridAreasParse
+		a.rows, a.cols, a.names = gridAreasSrc(v)
+		return a
+	})
+	return a.rows, a.cols, a.names
+}
+
+func gridAreasSrc(v string) (rows, cols int, names map[string][4]int) {
 	v = strings.TrimSpace(v)
 	if v == "" || strings.EqualFold(v, "none") {
 		return 0, 0, nil
