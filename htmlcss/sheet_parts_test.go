@@ -42,16 +42,15 @@ func TestMergeSheetsEqualsParse(t *testing.T) {
 	for i := 0; i+5 <= len(css); i += 5 {
 		group := css[i : i+5]
 		parts := make([]*Stylesheet, len(group))
-		layered := false
 		for j, text := range group {
 			parts[j] = parseCSSIn(text, vp)
-			layered = layered || parts[j].layered
-		}
-		if layered {
-			continue // layer ranks are document-wide: SetCSSSheets parses the join
 		}
 		got := mergeSheets(parts)
 		want := parseCSSIn(strings.Join(group, "\n"), vp)
+		// The layer tables are the parse's bookkeeping; the ranks they
+		// gave the rules are compared.
+		got.layerNames, got.layerParent, got.layerIDs = nil, nil, nil
+		want.layerNames, want.layerParent, want.layerIDs = nil, nil, nil
 		if !reflect.DeepEqual(got, want) {
 			gv, wv := reflect.ValueOf(got).Elem(), reflect.ValueOf(want).Elem()
 			field := func(v reflect.Value) any { // unexported fields too
@@ -67,6 +66,37 @@ func TestMergeSheetsEqualsParse(t *testing.T) {
 	}
 	if checked < 10 {
 		t.Fatalf("only %d groups checked", checked)
+	}
+}
+
+// Cascade layers rank across the parts as across the joined text: a name
+// a later part repeats is the same layer, sublayers rank below their
+// layer, anonymous layers are each their own. (GitHub's Primer CSS is
+// layered; each stylesheet a script added parsed all 3 MB again.)
+func TestMergeSheetsRanksLayersAcrossParts(t *testing.T) {
+	vp := viewportSize{1280, 800}
+	group := []string{
+		`@layer base, components; .x { color: red }`,
+		`@layer components { .y { color: blue } } @layer base { .z { color: green } }`,
+		`@layer base.reset { .r { color: black } } @layer { .anon { color: gray } } @layer utilities { .u { color: pink } }`,
+		`@layer { .anon2 { color: white } } @layer components.card { .c { color: teal } } .plain { color: navy }`,
+	}
+	parts := make([]*Stylesheet, len(group))
+	for j, text := range group {
+		parts[j] = parseCSSIn(text, vp)
+	}
+	got := mergeSheets(parts)
+	want := parseCSSIn(strings.Join(group, "\n"), vp)
+	if len(got.Rules) != len(want.Rules) {
+		t.Fatalf("%d rules, want %d", len(got.Rules), len(want.Rules))
+	}
+	for i := range want.Rules {
+		if got.Rules[i].Layer != want.Rules[i].Layer {
+			t.Errorf("rule %d (%v): layer rank %d, want %d", i, want.Rules[i].Selectors, got.Rules[i].Layer, want.Rules[i].Layer)
+		}
+	}
+	if !got.layered {
+		t.Error("the merge is not marked layered")
 	}
 }
 
@@ -129,15 +159,26 @@ func TestSetCSSSheets(t *testing.T) {
 		t.Error("reordered sheets did not restyle the whole document")
 	}
 
-	// A sheet with cascade layers is parsed with the rest (layer ranks
-	// are document-wide).
+	// A sheet with cascade layers stays a part: the merge ranks the
+	// layers over all parts.
 	eng.SetCSSSheets([]string{"@layer a { p { color: #0000ff } }", base})
 	eng.FlushPendingStyles()
-	if eng.partsMode {
-		t.Error("layered sheets stayed in parts mode")
+	if !eng.partsMode {
+		t.Error("layered sheets left parts mode")
 	}
 	if c := p1.lastCS.Color; c.R > 0.1 || c.B > 0.1 {
 		t.Errorf("p1 color = %+v, want black (unlayered beats layered)", c)
+	}
+	// A later sheet's layer ranks above an earlier one's.
+	eng.SetCSSSheets([]string{"@layer a { p { color: #0000ff } }", "@layer b { p { color: #00ff00 } }"})
+	eng.FlushPendingStyles()
+	if c := p1.lastCS.Color; c.G < 0.9 || c.B > 0.1 {
+		t.Errorf("p1 color = %+v, want green (layer b after a)", c)
+	}
+	eng.SetCSSSheets([]string{"@layer b, a;", "@layer a { p { color: #0000ff } }", "@layer b { p { color: #00ff00 } }"})
+	eng.FlushPendingStyles()
+	if c := p1.lastCS.Color; c.B < 0.9 || c.G > 0.1 {
+		t.Errorf("p1 color = %+v, want blue (a declared after b by the first sheet)", c)
 	}
 
 	// SetCSS leaves parts mode.

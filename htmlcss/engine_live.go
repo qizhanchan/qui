@@ -44,6 +44,16 @@ import (
 //   - a stylesheet containing :has() promotes a dirty element to its
 //     top-level root, because a descendant mutation can change any ancestor.
 type StyleEngine struct {
+	// varRebased, during a scoped flush: the computed styles whose children
+	// see only custom property changes (var_invalidation.go);
+	// varChangeMemo shares their rule tables by changed names.
+	varRebased    map[*ComputedStyle]*varChange
+	varChangeMemo map[string]*varChange
+	// inlineFlush: schedule is flushing inline (no window, or a headless
+	// one); inlineAgain: something was dirtied meanwhile.
+	inlineFlush, inlineAgain bool
+	// stateSelBuf is linkAncestorState's scratch list of state selectors.
+	stateSelBuf []stateSel
 	// web is this document's web-compatibility mode (Chrome semantics:
 	// CSS initial values, web metrics, blockified unknown tags…), fixed
 	// when the engine is created from SetWebCompat's default (RFC 0006
@@ -64,11 +74,17 @@ type StyleEngine struct {
 	// prepareShadowTrees last looked (distributeSlots may run earlier, for
 	// assignedSlot / assignedNodes).
 	distributionChanged bool
-	slotChange          func(*El)
-	allowDeclarative    bool
-	shadowRoots         []*El
-	shadowSheetDirty    bool
-	sheet               *Stylesheet
+	// shadowDirtyHosts are the hosts whose shadow tree changed (slot
+	// distribution, style sheet) since the last style pass.
+	shadowDirtyHosts map[*El]bool
+	slotChange       func(*El)
+	allowDeclarative bool
+	shadowRoots      []*El
+	shadowSheetDirty bool
+	// shadowDocOnly: the combined sheet is dirty only because the document's
+	// sheet parts changed, already invalidated rule by rule (SetCSSSheets).
+	shadowDocOnly bool
+	sheet         *Stylesheet
 	// scriptProps are CSS.registerProperty() registrations, which outlive
 	// stylesheet changes and win over @property (applyScriptProperties).
 	scriptProps map[string]PropertyDef
@@ -82,10 +98,19 @@ type StyleEngine struct {
 	partTexts  []string
 	partSheets []*Stylesheet
 	partCache  sheetPartCache
-	cssJoined  bool         // cssSrc holds the joined part texts
-	opts       Options      // BaseDir (img resolution) + Window (select backing)
-	root       *El          // main-tree root (holds the window for invalidation)
-	roots      map[*El]bool // every top-level element: main root + portal/dialog roots
+	partMerged *Stylesheet // the document's merged parts (eng.sheet without shadow trees)
+	// The document sheet and the shadow trees' sheets as parsed for the
+	// combined sheet (prepareShadowTrees): the document's own source when
+	// not in parts mode, and each shadow tree's <style> text.
+	docParse     *Stylesheet
+	docParseSrc  string
+	docParseVP   viewportSize
+	shadowParses map[string]*Stylesheet
+	shadowParsVP viewportSize
+	cssJoined    bool         // cssSrc holds the joined part texts
+	opts         Options      // BaseDir (img resolution) + Window (select backing)
+	root         *El          // main-tree root (holds the window for invalidation)
+	roots        map[*El]bool // every top-level element: main root + portal/dialog roots
 	// pendingLoads: resource requests still in flight (document_status.go).
 	pendingLoads map[*pendingRequest]struct{}
 	// ownerWin is the window the engine's tree lives in, readable from any
@@ -271,6 +296,17 @@ func newStyleEngineSize(css string, vp viewportSize) *StyleEngine {
 		vp[1] = defaultViewport()[1]
 	}
 	eng := &StyleEngine{web: webCompat, sheet: parseCSSIn(css, vp), viewportW: vp[0], viewportH: vp[1], cssSrc: css, roots: map[*El]bool{}}
+	registerEngine(eng)
+	return eng
+}
+
+// newStyleEngineParts is newStyleEngineSize for a document whose CSS text
+// css is parts joined in order: the parts parse through the shared cache.
+func newStyleEngineParts(css string, parts []string, vp viewportSize) *StyleEngine {
+	if vp[1] <= 0 {
+		vp[1] = defaultViewport()[1]
+	}
+	eng := &StyleEngine{web: webCompat, sheet: parseDocumentCSS(parts, vp), viewportW: vp[0], viewportH: vp[1], cssSrc: css, roots: map[*El]bool{}}
 	registerEngine(eng)
 	return eng
 }
@@ -613,6 +649,7 @@ func (eng *StyleEngine) siblingHasAnchorsBelow(e *El) bool {
 var (
 	structFeats    = []string{"p:struct"}
 	styleAttrFeats = []string{"a:style"}
+	definedFeats   = []string{"p:defined"}
 )
 
 // markAttributeDirty avoids widening an unrelated diagnostic/ARIA attribute
@@ -762,6 +799,13 @@ func (eng *StyleEngine) childrenChanged(e *El, changed []*El) {
 		eng.slotChange(e)
 	}
 	eng.reflowRunOwner(e)
+	if eng.root == nil {
+		// Before the mount nothing is styled and nothing can be marked
+		// (markDirtyKind): the first Restyle styles the whole tree.
+		// Looking for the :has() anchors and positional rules each new
+		// child list concerns was a fifth of building a large document.
+		return
+	}
 	has, _, structural := eng.sheetFlags()
 	if structural {
 		// Only matters when a structural rule concerns e or a child.
@@ -914,7 +958,27 @@ func (eng *StyleEngine) schedule() {
 		return
 	}
 	if win == nil || win.IsHeadless() {
-		eng.flush()
+		// No frame to wait for: flush now. A flush can dirty what it styles
+		// — an animated color enters the cascade, and the restyle samples
+		// the animation again (applyAnimated) — so a schedule from inside
+		// it must not flush again on the spot: with no frame clock every
+		// sample is a later instant, and a document out of its window (the
+		// page a navigation just replaced) recursed until the stack ran
+		// out. It runs again after the flush instead, a bounded number of
+		// times; what is still dirty then waits for the next mutation.
+		if eng.inlineFlush {
+			eng.inlineAgain = true
+			return
+		}
+		eng.inlineFlush = true
+		for round := 0; ; round++ {
+			eng.inlineAgain = false
+			eng.flush()
+			if !eng.inlineAgain || round >= 3 {
+				break
+			}
+		}
+		eng.inlineFlush, eng.inlineAgain = false, false
 		return
 	}
 	if eng.pending {
@@ -978,6 +1042,9 @@ func (eng *StyleEngine) flush() {
 		defer eng.logFlush(len(eng.dirty), time.Now(), eng.styled, eng.applied, eng.pass)()
 	}
 	if eng.prepareShadowTrees() {
+		if debugStyle {
+			eng.lastFlushWhy = "shadow trees changed"
+		}
 		eng.Restyle()
 		return
 	}
@@ -1033,7 +1100,11 @@ func (eng *StyleEngine) flush() {
 					ch = strings.Join(c.feats, "|")
 				}
 			}
-			fmt.Fprintf(&b, "%s.%.30s[k%d %s → %s] ", e.tag, e.attrs["class"], k, ch, e.restyleScope().tag)
+			scope := "-"
+			if r := e.restyleScope(); r != nil {
+				scope = r.tag
+			}
+			fmt.Fprintf(&b, "%s.%.30s[k%d %s → %s] ", e.tag, e.attrs["class"], k, ch, scope)
 		}
 		fmt.Fprintf(os.Stderr, "style: dirty %s\n", b.String())
 	}
@@ -1089,6 +1160,9 @@ func (eng *StyleEngine) flush() {
 		if p := s.inheritParent(); p != nil && p.lastCS == nil {
 			// The scope's inheritance source hasn't been computed yet —
 			// only before the first full pass reaches it. Play safe.
+			if debugStyle {
+				eng.lastFlushWhy = "scope <" + s.tag + "> under an unstyled <" + p.tag + ">"
+			}
 			eng.Restyle()
 			return
 		}
@@ -1132,6 +1206,7 @@ func (eng *StyleEngine) flush() {
 		eng.scoped, eng.mustApply = false, nil
 		eng.flushChanges, eng.flushIdx, eng.dirtyBelow, eng.parentEq = nil, nil, nil, nil
 		eng.styleInputs = nil
+		eng.varRebased, eng.varChangeMemo = nil, nil
 		eng.walkPol, eng.walkRoot = nil, nil
 	}()
 	eng.countersChanged = false
@@ -1243,6 +1318,17 @@ func (eng *StyleEngine) restyleAttrScope(e *El, parent *ComputedStyle) {
 	if prev != nil && (eng.childrenUnaffected(prev, cs) || reflect.DeepEqual(inheritView(prev), inheritView(cs))) {
 		return
 	}
+	// No selector reads the style attribute (markStyleAttr): below e no
+	// match changes, only what is inherited — an empty policy, under which
+	// a descendant recomputes only when its parent's style is not
+	// equivalent to the one it was styled against, and is re-based when
+	// that is a custom property it does not read (noteVarChange).
+	savedPol, savedRoot := eng.walkPol, eng.walkRoot
+	eng.walkPol, eng.walkRoot = nil, e
+	if eng.flushIdx != nil {
+		eng.walkPol = &invPolicy{}
+		eng.noteVarChange(e, parent, parent, prev, cs)
+	}
 	for _, kid := range e.renderKids() {
 		if ke, ok := kid.(*El); ok {
 			eng.restyleWalk(ke, cs)
@@ -1251,6 +1337,7 @@ func (eng *StyleEngine) restyleAttrScope(e *El, parent *ComputedStyle) {
 	for k := range e.styleKids {
 		eng.restyleWalk(k, cs)
 	}
+	eng.walkPol, eng.walkRoot = savedPol, savedRoot
 	if e.inlineSVG != nil {
 		e.RefreshInlineSVG()
 	}
@@ -1286,6 +1373,12 @@ func (eng *StyleEngine) childrenUnaffected(prev, cs *ComputedStyle) bool {
 	if !propTablesEqual(prev.customProps, cs.customProps) {
 		return false
 	}
+	return eng.childrenUnaffectedProps(prev, cs)
+}
+
+// childrenUnaffectedProps is childrenUnaffected leaving the custom
+// properties aside.
+func (eng *StyleEngine) childrenUnaffectedProps(prev, cs *ComputedStyle) bool {
 	// An animated color is no declaration (raw holds the cascade's): the
 	// children inherit the value it puts in Color.
 	if (prev.colorAnimated || cs.colorAnimated) && prev.Color != cs.Color {
@@ -1377,13 +1470,35 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 			if parent == e.lastCS {
 				return
 			}
-		} else if !pol.hits(e.node) && eng.parentEquivalent(e.cascadeParent, parent) {
-			eng.stats.Skipped++
-			if len(pol.sets) == 0 && !eng.dirtyBelow[e] && !slices.Contains(pol.kidsOf, e.node) {
-				return // nothing below can change
+			if vc := eng.varRebased[parent]; vc != nil && parent != nil && eng.sameInput(e.lastCS, vc.old) {
+				// Its parent changed in custom properties only: text shows none.
+				e.cascadeParent, e.lastCS = parent, parent
+				e.styledPass, e.styledIn = eng.pass, e.elParent
+				return
 			}
-			eng.walkKids(e, e.lastCS, pol)
-			return
+		} else if !pol.hits(e.node) {
+			if vc := eng.varRebased[parent]; vc != nil && parent != nil && eng.sameInput(e.cascadeParent, vc.old) {
+				// The parent's custom properties changed and nothing else a
+				// child reads: an element that reads none of them keeps its
+				// style over the new table.
+				if cs := eng.rebaseVars(e, parent, vc); cs != nil {
+					eng.stats.Skipped++
+					next := *vc
+					next.old = e.lastCS
+					eng.varRebased[cs] = &next
+					e.cascadeParent, e.lastCS = parent, cs
+					e.styledPass, e.styledIn = eng.pass, e.elParent
+					eng.walkKids(e, cs, pol)
+					return
+				}
+			} else if eng.parentEquivalent(e.cascadeParent, parent) {
+				eng.stats.Skipped++
+				if len(pol.sets) == 0 && !eng.dirtyBelow[e] && !slices.Contains(pol.kidsOf, e.node) {
+					return // nothing below can change
+				}
+				eng.walkKids(e, e.lastCS, pol)
+				return
+			}
 		}
 	}
 	oldParent := e.cascadeParent
@@ -1425,6 +1540,9 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 	e.styledIn = e.elParent
 	e.structRel = !e.isTextSeg() && eng.structRelevant(e.node)
 	prev := e.lastCS
+	if !e.isTextSeg() && e.stateBase == nil {
+		eng.noteVarChange(e, oldParent, parent, prev, cs)
+	}
 	// A scoped walk reaches the whole subtree of what changed, but an
 	// element that is not itself dirty and computes the very style it has
 	// keeps its widgets as they are (Chrome restyles only what the change

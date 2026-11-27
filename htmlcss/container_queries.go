@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/qizhanchan/qui"
@@ -354,25 +355,43 @@ func containerStyleQuery(c *Node) func(name, value string, hasValue bool) mqResu
 // containerQueryName is an @container prelude's container name: a leading
 // <custom-ident> — not the `not` / `and` / `or` of the query that follows
 // (`@container not (min-width: 64rem)`), nor a style() function.
-func containerQueryName(prelude string) string {
+func containerQueryName(prelude string) string { return parsedContainerPrelude(prelude).name }
+
+// containerPrelude is an @container prelude parsed once: its container
+// name and the query after it. Rules are matched against containers for
+// every element and every container width a layout probes; parsing the
+// prelude text each time was a tenth of a GitHub pull request page's
+// first layout.
+type containerPrelude struct {
+	name  string
+	query []csssyntax.ComponentValue // read only: shared by every caller
+}
+
+var containerPreludes sync.Map // prelude string → *containerPrelude
+
+func parsedContainerPrelude(prelude string) *containerPrelude {
+	if p, ok := containerPreludes.Load(prelude); ok {
+		return p.(*containerPrelude)
+	}
+	p := &containerPrelude{}
 	vs := trimCalcTokens(csssyntax.ParseComponentValues(prelude))
-	if len(vs) == 0 || vs[0].Type != csssyntax.Ident {
-		return ""
+	p.query = vs
+	if len(vs) > 0 && vs[0].Type == csssyntax.Ident {
+		switch strings.ToLower(vs[0].Value) {
+		case "not", "and", "or", "none":
+		default:
+			p.name = vs[0].Value
+			p.query = trimCalcTokens(vs[1:]) // the container name (matched by the caller)
+		}
 	}
-	switch strings.ToLower(vs[0].Value) {
-	case "not", "and", "or", "none":
-		return ""
-	}
-	return vs[0].Value
+	got, _ := containerPreludes.LoadOrStore(prelude, p)
+	return got.(*containerPrelude)
 }
 
 // evalContainerCondition evaluates a container prelude's query: an
 // optional container name, then a <container-query>.
 func evalContainerCondition(prelude string, env mqEnv) bool {
-	vs := trimCalcTokens(csssyntax.ParseComponentValues(prelude))
-	if containerQueryName(prelude) != "" {
-		vs = trimCalcTokens(vs[1:]) // the container name (matched by the caller)
-	}
+	vs := parsedContainerPrelude(prelude).query
 	if len(vs) == 0 {
 		return true
 	}

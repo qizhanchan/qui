@@ -20,6 +20,7 @@ func (e *El) AttachShadow(mode string) *El {
 	e.engine.unregister(r)
 	e.engine.shadowRoots = append(e.engine.shadowRoots, r)
 	e.engine.shadowSheetDirty = true
+	e.engine.noteShadowHostDirty(e)
 	e.engine.distributionDirty = true
 	// A label leaf becomes a real light-DOM text node when a root is attached.
 	if e.text != "" {
@@ -38,6 +39,7 @@ func (e *El) SetShadowCSS(css string) {
 	}
 	e.shadowCSS = css
 	e.engine.shadowSheetDirty = true
+	e.engine.noteShadowHostDirty(e.shadowHost)
 	e.markDirty()
 }
 func (eng *StyleEngine) SetSlotChangeHandler(f func(*El)) { eng.slotChange = f }
@@ -135,7 +137,7 @@ func (eng *StyleEngine) distributeSlots() {
 			}
 			if !found && len(s.assigned) > 0 {
 				s.assigned = nil
-				eng.distributionChanged = true
+				eng.noteDistributionChanged(h)
 				if eng.slotChange != nil {
 					eng.slotChange(s)
 				}
@@ -163,7 +165,7 @@ func (eng *StyleEngine) distributeSlots() {
 			}
 			s.assigned = ns
 			if changed {
-				eng.distributionChanged = true
+				eng.noteDistributionChanged(h)
 			}
 			if changed && eng.slotChange != nil {
 				eng.slotChange(s)
@@ -172,58 +174,110 @@ func (eng *StyleEngine) distributeSlots() {
 	}
 }
 
-// It reports whether anything a scoped restyle cannot follow changed since
-// the last call: a slot's assigned nodes (which re-parents rendering and
-// inheritance) or the combined sheet. Otherwise a mutation inside or
-// around a shadow tree restyles only its own scope, as without one.
+// prepareShadowTrees brings slot distribution and the combined sheet up to
+// date before a style pass, marking dirty the hosts whose shadow tree
+// changed. It reports whether the whole document must restyle (never, now:
+// every change names its hosts).
 func (eng *StyleEngine) prepareShadowTrees() (changed bool) {
 	if len(eng.shadowRoots) == 0 {
 		return false
 	}
 	eng.distributeSlots()
-	changed = eng.distributionChanged
 	eng.distributionChanged = false
+	eng.shadowDocOnly = false
+	// What changed in a shadow tree — its style sheet, its slots' assigned
+	// nodes — styles that tree, its host (:host) and the host's slotted
+	// children (::slotted, inheritance through the slot): the host's
+	// subtree in the flat tree. Those hosts restyle, like Blink's
+	// tree-scoped invalidation; the document around them keeps its styles.
+	// Restyling the whole document for every attachShadow made a page of
+	// custom elements (GitHub: a dozen upgrade after load) pay for a full
+	// restyle several times over.
+	hosts := eng.shadowDirtyHosts
+	eng.shadowDirtyHosts = nil
 	for _, r := range eng.shadowRoots {
 		if !r.shadowCSSOverride {
 			css := collectShadowStyles(r)
 			if css != r.shadowCSS {
 				r.shadowCSS = css
 				eng.shadowSheetDirty = true
+				if hosts == nil {
+					hosts = map[*El]bool{}
+				}
+				hosts[r.shadowHost] = true
 			}
+		}
+	}
+	for h := range hosts {
+		if h != nil && h.engine == eng {
+			eng.recordDirty(h, dirtySelf)
+			eng.noteUnknownChange(h)
 		}
 	}
 	if !eng.shadowSheetDirty {
-		return changed
+		return false
 	}
 	eng.shadowSheetDirty = false
-	// Parse the whole source once to retain all selector dependency flags. Bind
-	// each selector to its originating tree afterwards, without rewriting CSS.
-	src := eng.cssText()
-	counts := []int{len(parseCSSIn(src, eng.viewport()).Rules)}
-	for _, r := range eng.shadowRoots {
-		src += "\n" + r.shadowCSS
-		counts = append(counts, len(parseCSSIn(r.shadowCSS, eng.viewport()).Rules))
+	// The document's own rules change through SetCSS / SetCSSSheets, which
+	// invalidate what the change reaches or restyle the document themselves;
+	// a root's rules through AttachShadow / SetShadowCSS, which mark the
+	// host. Here the sheet is only rebuilt.
+	// The combined sheet is the document's parts and then each shadow
+	// tree's, merged from their parses (as parsing the whole text would
+	// give, dependency flags and layer ranks included), every selector
+	// bound to its tree. Parsing the joined text instead cost GitHub's
+	// pull request page — 3 MB of document CSS — two full parses on every
+	// shadow root attached and every stylesheet a script added.
+	vp := eng.viewport()
+	var docParts []*Stylesheet
+	if eng.partsMode {
+		docParts = eng.partSheets
+	} else {
+		if eng.docParse == nil || eng.docParseSrc != eng.cssSrc || eng.docParseVP != vp {
+			eng.docParse, eng.docParseSrc, eng.docParseVP = parseCSSIn(eng.cssSrc, vp), eng.cssSrc, vp
+		}
+		docParts = []*Stylesheet{eng.docParse}
 	}
-	sheet := parseCSSIn(src, eng.viewport())
+	if eng.shadowParsVP != vp {
+		eng.shadowParses, eng.shadowParsVP = nil, vp
+	}
+	kept := make(map[string]*Stylesheet, len(eng.shadowRoots))
+	parts := append(make([]*Stylesheet, 0, len(docParts)+len(eng.shadowRoots)), docParts...)
+	for _, r := range eng.shadowRoots {
+		p := eng.shadowParses[r.shadowCSS]
+		if p == nil {
+			p = kept[r.shadowCSS]
+		}
+		if p == nil {
+			p = parseCSSIn(r.shadowCSS, vp)
+		}
+		kept[r.shadowCSS] = p
+		parts = append(parts, p)
+	}
+	eng.shadowParses = kept
+	sheet := mergeSheets(parts)
 	sheet.FontFamilies = eng.opts.FontFamilies
 	at := 0
-	for i, count := range counts {
+	for i, p := range parts {
 		var scope *El
-		if i > 0 {
-			scope = eng.shadowRoots[i-1]
+		if i >= len(docParts) {
+			scope = eng.shadowRoots[i-len(docParts)]
 		}
-		for j := 0; j < count && at < len(sheet.Rules); j++ {
-			for k := range sheet.Rules[at].Selectors {
-				s := &sheet.Rules[at].Selectors[k]
-				s.treeScoped = true
-				s.scope = scope
+		for range p.Rules {
+			r := &sheet.Rules[at]
+			// The parts' selectors are shared with their cached parses.
+			sels := append([]Selector(nil), r.Selectors...)
+			for k := range sels {
+				sels[k].treeScoped = true
+				sels[k].scope = scope
 			}
+			r.Selectors = sels
 			at++
 		}
 	}
 	eng.sheet = sheet
 	eng.applyScriptProperties()
-	return true
+	return changed
 }
 
 // collectShadowStyles deliberately stops at nested hosts' DOM roots and inert
@@ -248,4 +302,23 @@ func collectShadowStyles(r *El) string {
 	}
 	walk(r)
 	return b.String()
+}
+
+// noteDistributionChanged records that a slot of host h's shadow tree got
+// other assigned nodes: h's subtree restyles at the next flush.
+func (eng *StyleEngine) noteDistributionChanged(h *El) {
+	eng.distributionChanged = true
+	eng.noteShadowHostDirty(h)
+}
+
+// noteShadowHostDirty records a host whose shadow tree's rules or slots
+// changed (the shadow root itself is in no restyle scope).
+func (eng *StyleEngine) noteShadowHostDirty(h *El) {
+	if h == nil {
+		return
+	}
+	if eng.shadowDirtyHosts == nil {
+		eng.shadowDirtyHosts = map[*El]bool{}
+	}
+	eng.shadowDirtyHosts[h] = true
 }

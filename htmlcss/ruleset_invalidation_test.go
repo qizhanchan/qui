@@ -49,8 +49,9 @@ func TestRuleSetInvalidationRestylesMatchesOnly(t *testing.T) {
 		t.Errorf("p3 color = %+v, want green", c)
 	}
 
-	// Keyless subjects and :root need the whole document.
-	for _, add := range []string{"* { color: #ff0000 }", ":root { --x: 1px }", "div:has(p) { color: red }"} {
+	// Keyless subjects need the whole document (a :root subject restyles
+	// the document element: TestRootRuleRestylesByInheritance).
+	for _, add := range []string{"* { color: #ff0000 }", "div:has(p) { color: red }"} {
 		n := eng.stats.FullRestyles
 		eng.SetCSS(base + "\n" + add)
 		if eng.stats.FullRestyles == n {

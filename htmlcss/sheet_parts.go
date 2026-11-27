@@ -3,6 +3,7 @@ package htmlcss
 import (
 	"log"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -20,8 +21,9 @@ import (
 // the merge equals parsing the concatenated text (TestMergeSheetsEqualsParse)
 // except where the concatenation was wrong: a part's unclosed block no
 // longer swallows the next part, as each <style> is its own sheet in a
-// browser. Cascade layers rank document-wide, so a source with any @layer
-// falls back to parsing the joined text.
+// browser. Cascade layers rank document-wide: each part keeps its own layer
+// table and the merge ranks the layers of all parts again (GitHub's 3 MB of
+// layered Primer CSS was parsed whole on each stylesheet a script added).
 
 // sheetPartCache maps a part's text to its parse for the current viewport.
 // It keeps the parts of the last two SetCSSSheets calls, so a style a
@@ -123,7 +125,76 @@ func mergeSheets(parts []*Stylesheet) *Stylesheet {
 		m.hasSiblingStateSel = m.hasSiblingStateSel || p.hasSiblingStateSel
 		m.layered = m.layered || p.layered
 	}
+	if m.layered {
+		rankMergedLayers(m, parts)
+	}
 	return m
+}
+
+// rankMergedLayers ranks the cascade layers of merged parts as one sheet:
+// layers are declared in document order across the parts (a name a later
+// part repeats is the same layer; an anonymous layer is its own), and
+// ranked as rankLayers does over the whole text.
+func rankMergedLayers(m *Stylesheet, parts []*Stylesheet) {
+	ids := map[string]int{}
+	var parent []int
+	global := make([]int, len(m.Rules))
+	off := 0
+	for pi, p := range parts {
+		if p.layered && len(p.layerIDs) == len(p.Rules) {
+			local := make([]int, len(p.layerNames)+1)
+			for li, full := range p.layerNames {
+				key := full
+				if strings.Contains(full, "\x00anon") {
+					key = strings.ReplaceAll(full, "\x00anon", "\x00anon"+strconv.Itoa(pi)+":")
+					m.anonLayers = true
+				}
+				id, ok := ids[key]
+				if !ok {
+					parent = append(parent, local[p.layerParent[li]])
+					id = len(parent)
+					ids[key] = id
+				}
+				local[li+1] = id
+			}
+			for ri, l := range p.layerIDs {
+				if l > 0 && int(l) < len(local) {
+					global[off+ri] = local[l]
+				}
+			}
+		}
+		off += len(p.Rules)
+	}
+	rank := layerRanks(parent)
+	for i, g := range global {
+		if g > 0 {
+			m.Rules[i].Layer = rank[g]
+		}
+	}
+	m.layerRanks = make(map[string]int, len(ids))
+	for key, id := range ids {
+		m.layerRanks[key] = rank[id]
+	}
+}
+
+// layerRanksKept reports whether every layer of old keeps its rank in
+// next: the rules both sheets share cascade as before, and a change can
+// be invalidated for the rules it adds or removes alone. (A new layer
+// declared after all others keeps them; a new sublayer ranks below its
+// parent and moves it.)
+func layerRanksKept(old, next *Stylesheet) bool {
+	if !old.layered && !next.layered {
+		return true
+	}
+	if old.anonLayers || next.anonLayers || old.layerRanks == nil || next.layerRanks == nil {
+		return false
+	}
+	for key, r := range old.layerRanks {
+		if next.layerRanks[key] != r {
+			return false
+		}
+	}
+	return true
 }
 
 // SetCSSSheets replaces the engine's stylesheet with sheets, the texts of
@@ -137,37 +208,53 @@ func (eng *StyleEngine) SetCSSSheets(sheets []string) {
 	}
 	vp := eng.viewport()
 	parsed := make([]*Stylesheet, len(sheets))
-	layered := false
 	for i, text := range sheets {
 		p := eng.partCache.get(text)
 		if p == nil {
-			p = parseCSSIn(text, vp)
+			p = parseCSSShared(text, vp)
 			eng.partCache.put(text, p)
 		}
 		parsed[i] = p
-		layered = layered || p.layered
 	}
 	eng.partCache.rotate()
 	for i, text := range sheets {
 		eng.partCache.put(text, parsed[i])
 	}
-	if layered {
-		// Layer ranks span sheets: parse the whole text.
-		eng.partsMode, eng.partTexts, eng.partSheets = false, nil, nil
-		eng.SetCSS(strings.Join(sheets, "\n"))
-		return
+	oldTexts, oldParts, oldSheet, wasParts := eng.partTexts, eng.partSheets, eng.partMerged, eng.partsMode
+	if !wasParts && eng.sheet != nil && eng.cssSrc != "" {
+		// The first call after SetCSS: when sheets hold, in order, the
+		// texts the document was styled from (the page's sheets at load,
+		// with what scripts added around them), those were the parts, and
+		// only the rest is a change.
+		if idx := joinedSubsequence(sheets, eng.cssSrc); len(idx) > 0 {
+			oldTexts, oldParts = make([]string, len(idx)), make([]*Stylesheet, len(idx))
+			for i, k := range idx {
+				oldTexts[i], oldParts[i] = sheets[k], parsed[k]
+			}
+			oldSheet, wasParts = mergeSheets(oldParts), true
+		}
 	}
-	oldTexts, oldParts, oldSheet, wasParts := eng.partTexts, eng.partSheets, eng.sheet, eng.partsMode
 	eng.partsMode, eng.partTexts, eng.partSheets = true, append([]string(nil), sheets...), parsed
 	eng.cssSrc, eng.cssJoined = "", false
 	eng.sheet = mergeSheets(parsed)
+	eng.partMerged = eng.sheet
 	eng.sheet.FontFamilies = eng.opts.FontFamilies
 	eng.applyScriptProperties()
 	if wasParts {
 		removed, added, ok := diffSheetParts(oldTexts, oldParts, sheets, parsed)
-		if ok && eng.invalidateForPartsChange(oldSheet, eng.sheet, removed, added) {
+		// A part that declares layers can re-rank the layers of the parts
+		// kept (`@layer b, a;` alone has no rules to invalidate for).
+		layersKept := oldSheet != nil && layerRanksKept(oldSheet, eng.sheet)
+		ok = ok && (layersKept || !(removed != nil && removed.layered) && !(added != nil && added.layered))
+		if ok && eng.invalidateForPartsChange(oldSheet, eng.sheet, removed, added, layersKept) {
 			eng.stats.RuleSetInvalidations++
-			if len(eng.dirty) > 0 {
+			if len(eng.shadowRoots) > 0 {
+				// The combined sheet (shadow.go) is rebuilt from the new
+				// parts; the document's rules changed only where the
+				// invalidation looked.
+				eng.shadowSheetDirty, eng.shadowDocOnly = true, true
+				eng.schedule()
+			} else if len(eng.dirty) > 0 {
 				eng.schedule()
 			}
 			return
@@ -175,6 +262,28 @@ func (eng *StyleEngine) SetCSSSheets(sheets []string) {
 	}
 	eng.shadowSheetDirty = true
 	eng.Restyle()
+}
+
+// joinedSubsequence returns the indices of texts that, joined with
+// newlines in order, are src (blank texts and newlines around them may be
+// left out: SetCSS of an empty host sheet joined to the page's), or nil.
+func joinedSubsequence(texts []string, src string) []int {
+	var idx []int
+	at := 0
+	for k, t := range texts {
+		for at < len(src) && src[at] == '\n' {
+			at++
+		}
+		if t == "" || !strings.HasPrefix(src[at:], t) {
+			continue
+		}
+		idx = append(idx, k)
+		at += len(t)
+	}
+	if strings.Trim(src[at:], "\n") != "" {
+		return nil
+	}
+	return idx
 }
 
 // diffSheetParts finds the parts removed from old and added in next, by
@@ -226,8 +335,8 @@ func diffSheetParts(oldTexts []string, oldParts []*Stylesheet, nextTexts []strin
 
 // invalidateForPartsChange is invalidateForRuleSetChange for whole parts
 // added and removed: no text to diff or parse.
-func (eng *StyleEngine) invalidateForPartsChange(oldSheet, nextSheet, removed, added *Stylesheet) bool {
-	ok, why := eng.ruleSetApply(oldSheet, nextSheet, removed, added)
+func (eng *StyleEngine) invalidateForPartsChange(oldSheet, nextSheet, removed, added *Stylesheet, layersKept bool) bool {
+	ok, why := eng.ruleSetApplyOpts(oldSheet, nextSheet, removed, added, true, layersKept)
 	if !ok && debugStyle {
 		log.Printf("style: sheet parts change → full restyle (%s)", why)
 	}

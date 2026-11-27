@@ -13,10 +13,13 @@ import (
 // when the document's CSS changes by whole rules — a CSS-in-JS library
 // inserting a <style> as components mount — only the elements the added or
 // removed rules can match are restyled, found by the same subject keys the
-// rule index buckets by (class, id, tag, attribute). Anything that can
-// reach elements without such a key (a keyless or :root subject, :has(),
-// @property, cascade layers, @starting-style, the first or
-// last display:contents rule)
+// rule index buckets by (class, id, tag, attribute). A :root subject
+// restyles the document element, a keyless subject below named ancestors
+// (`.menu > :last-child`) what lies below those names; an element marked
+// this way is a known change with no selector feature, so below it only
+// what it hands down by inheritance restyles. Anything else that can reach
+// elements without a key (a bare keyless subject, :has(), @property,
+// cascade layers, @starting-style, the first or last display:contents rule)
 // restyles the whole document, as Blink's kFullRecalcRules does.
 //
 // @keyframes changes follow ScopedStyleResolver::KeyframesRulesAdded: only
@@ -33,10 +36,29 @@ import (
 type ruleSetKeys struct {
 	class, id, tag, attr map[string]bool
 	keyframes            map[string]bool // @keyframes names added or removed
+	// layersKept: the layers the sheets share keep their ranks, so a
+	// layered rule invalidates like any other (layerRanksKept).
+	layersKept bool
+	// hasOK: both sheets already have :has() rules (the engine tracks :has
+	// dependencies either way), so a rule with :has() invalidates by its
+	// subject like any other — as Blink's per-RuleSet invalidation does.
+	hasOK bool
+	// positionTry: @position-try rules changed; anchored boxes with
+	// fallbacks are placed again (they read them at layout).
+	positionTry bool
+	// root: a rule's subject is :root — the document element restyles, and
+	// what it hands down reaches the rest through inheritance (a
+	// `:root { --token: … }` sheet re-bases the tables below it,
+	// var_invalidation.go).
+	root bool
+	// anc: subjects with no key of their own below named ancestors
+	// (`.menu > :last-child`): the names each needs on its ancestors
+	// (ancestorHashes).
+	anc [][]uint32
 }
 
 func (k *ruleSetKeys) empty() bool {
-	return len(k.class)+len(k.id)+len(k.tag)+len(k.attr)+len(k.keyframes) == 0
+	return len(k.class)+len(k.id)+len(k.tag)+len(k.attr)+len(k.keyframes)+len(k.anc) == 0 && !k.positionTry && !k.root
 }
 
 // animatesWith reports whether e's animation-name list refers to one of
@@ -77,6 +99,16 @@ func (k *ruleSetKeys) matches(e *El) bool {
 			return true
 		}
 	}
+	if e.node != nil {
+		if k.root && isRootElement(e.node) {
+			return true
+		}
+		for _, anc := range k.anc {
+			if e.node.ancestorsMayHave(anc) {
+				return true
+			}
+		}
+	}
 	return false
 }
 
@@ -97,14 +129,17 @@ func (k *ruleSetKeys) add(sheet *Stylesheet) string {
 	switch {
 	case len(sheet.Properties) > 0:
 		return "@property"
-	case sheet.HasHas:
+	case sheet.HasHas && !k.hasOK:
 		return ":has()"
-	case sheet.HasStarting:
-		return "@starting-style"
 	}
 	for _, r := range sheet.Rules {
-		if r.Layer != 0 || r.Starting {
-			return "cascade layer / @starting-style rule"
+		if r.Starting {
+			// @starting-style applies to an element's first style only:
+			// elements already styled are not affected.
+			continue
+		}
+		if r.Layer != 0 && !k.layersKept {
+			return "cascade layer rule"
 		}
 		for _, sel := range r.Selectors {
 			if len(sel.parts) == 0 {
@@ -116,7 +151,15 @@ func (k *ruleSetKeys) add(sheet *Stylesheet) string {
 			}
 			keys, ok := subjectBuckets(sub, nil)
 			if !ok {
-				return fmt.Sprintf("unkeyed subject %+v", sub)
+				anc := sel.anc
+				if anc == nil {
+					anc = ancestorHashes(sel)
+				}
+				if len(anc) == 0 || len(k.anc) >= 16 {
+					return fmt.Sprintf("unkeyed subject %+v", sub)
+				}
+				k.anc = append(k.anc, anc)
+				continue
 			}
 			for _, b := range keys {
 				var m *map[string]bool
@@ -129,8 +172,9 @@ func (k *ruleSetKeys) add(sheet *Stylesheet) string {
 					m = &k.tag
 				case bucketAttr:
 					m = &k.attr
-				default: // :root: the whole document inherits from it
-					return ":root subject"
+				default: // :root
+					k.root = true
+					continue
 				}
 				if *m == nil {
 					*m = map[string]bool{}
@@ -265,7 +309,15 @@ func (eng *StyleEngine) ruleSetChange(old, next string, oldSheet, nextSheet *Sty
 // those of added (oldSheet → nextSheet) can affect, and reports false (with
 // the reason) when that is the whole document.
 func (eng *StyleEngine) ruleSetApply(oldSheet, nextSheet, removed, added *Stylesheet) (bool, string) {
-	if oldSheet == nil || eng.root == nil || len(eng.shadowRoots) > 0 {
+	return eng.ruleSetApplyOpts(oldSheet, nextSheet, removed, added, false, false)
+}
+
+// ruleSetApplyOpts is ruleSetApply; shadowOK when oldSheet and nextSheet
+// are the document's own (sheet parts), so that shadow trees — styled from
+// a combined sheet rebuilt afterwards, which document rules do not reach
+// into — need nothing more, and layersKept as ruleSetKeys has it.
+func (eng *StyleEngine) ruleSetApplyOpts(oldSheet, nextSheet, removed, added *Stylesheet, shadowOK, layersKept bool) (bool, string) {
+	if oldSheet == nil || eng.root == nil || len(eng.shadowRoots) > 0 && !shadowOK {
 		return false, "no old sheet / root / shadow roots"
 	}
 	if oldSheet.HasHas != nextSheet.HasHas || oldSheet.HasSiblingCombinator != nextSheet.HasSiblingCombinator ||
@@ -273,11 +325,10 @@ func (eng *StyleEngine) ruleSetApply(oldSheet, nextSheet, removed, added *Styles
 		oldSheet.HasDisplayContents != nextSheet.HasDisplayContents {
 		return false, "dependency flags changed"
 	}
-	if !reflect.DeepEqual(oldSheet.PositionTry, nextSheet.PositionTry) {
-		// Anchored boxes read them at layout: re-place every one.
-		return false, "@position-try rules changed"
-	}
-	var keys ruleSetKeys
+	keys := ruleSetKeys{layersKept: layersKept, hasOK: oldSheet.HasHas && nextSheet.HasHas,
+		// Anchored boxes read them at layout: re-place every one that
+		// has fallbacks.
+		positionTry: !reflect.DeepEqual(oldSheet.PositionTry, nextSheet.PositionTry)}
 	if why := keys.add(removed); why != "" {
 		return false, "removed: " + why
 	}
@@ -311,10 +362,15 @@ func (eng *StyleEngine) ruleSetApply(oldSheet, nextSheet, removed, added *Styles
 			}
 			eng.recordDirty(e, dirtySelf)
 		} else if keys.matches(e) {
-			eng.recordDirty(e, dirtySelf) // its subtree: inherited values
-			if len(keys.keyframes) == 0 {
-				return
-			}
+			// A known change with no selector feature: below e nothing
+			// matches differently except the elements carrying a key
+			// themselves (marked as the walk goes on); the rest follows
+			// e only through what it inherits (the walk's cutoff).
+			eng.recordDirty(e, dirtySelf)
+			eng.noteChange(e, nil)
+		} else if keys.positionTry && e.lastCS != nil && (e.lastCS.raw["position-try-fallbacks"] != "" || e.lastCS.raw["position-try"] != "") {
+			eng.recordDirty(e, dirtySelf)
+			e.InvalidateLayout()
 		}
 		for _, k := range e.elementKids {
 			walk(k)

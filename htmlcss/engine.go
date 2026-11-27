@@ -42,8 +42,9 @@ func Render(htmlSrc, cssSrc string, opts Options) qui.Widget {
 func RenderDoc(htmlSrc, cssSrc string, opts Options) RenderResult {
 	dom := parseHTML(htmlSrc, opts.ScriptDOM)
 	css := cssSrc
-	if embedded := collectStyleText(dom); embedded != "" {
-		css = css + "\n" + embedded
+	styleTexts := collectStyleTexts(dom)
+	if len(styleTexts) > 0 {
+		css = css + "\n" + strings.Join(styleTexts, "\n") + "\n"
 	}
 	vw := float32(defaultViewportWidth)
 	if opts.ViewportWidth > 0 {
@@ -54,7 +55,9 @@ func RenderDoc(htmlSrc, cssSrc string, opts Options) RenderResult {
 	if opts.Window != nil {
 		SetDevicePixelRatio(opts.Window.DevicePixelRatio())
 	}
-	eng := newStyleEngineSize(css, viewportSize{vw, opts.ViewportHeight})
+	// Each <style> is a sheet of its own for the parse cache; css stays the
+	// document's whole text, as SetCSS / SetCSSSheets compare against it.
+	eng := newStyleEngineParts(css, append([]string{cssSrc}, styleTexts...), viewportSize{vw, opts.ViewportHeight})
 	eng.opts = opts
 	if opts.Window != nil {
 		eng.ownerWin.Store(opts.Window)
@@ -123,12 +126,21 @@ func RenderFiles(htmlPath, cssPath string, opts Options) (qui.Widget, error) {
 // collectStyleText concatenates the text content of every <style>
 // element in the document.
 func collectStyleText(root *Node) string {
-	var sb strings.Builder
+	texts := collectStyleTexts(root)
+	if len(texts) == 0 {
+		return ""
+	}
+	return strings.Join(texts, "\n") + "\n"
+}
+
+// collectStyleTexts lists the text of every <style> in document order
+// (inert <template> content left out).
+func collectStyleTexts(root *Node) []string {
+	var out []string
 	var walk func(*Node)
 	walk = func(n *Node) {
 		if n.isElement("style") {
-			sb.WriteString(textContent(n))
-			sb.WriteByte('\n')
+			out = append(out, textContent(n))
 			return
 		}
 		if n.isElement("template") {
@@ -139,7 +151,7 @@ func collectStyleText(root *Node) string {
 		}
 	}
 	walk(root)
-	return sb.String()
+	return out
 }
 
 func dirOf(path string) string {

@@ -1148,6 +1148,13 @@ func (e *El) SetCustomElementUndefined(undefined bool) {
 		return
 	}
 	e.ceUndefined = undefined
+	// A known change: below the element only what a `:defined` rule names
+	// restyles (invalidation sets), not the whole subtree — a page upgrades
+	// its custom elements in one burst after load.
+	if eng := e.engine; eng != nil && eng.recording == nil {
+		eng.recording, eng.recordingFeats = e, definedFeats
+		defer func() { eng.recording, eng.recordingFeats = nil, nil }()
+	}
 	e.markDirty()
 }
 
@@ -6427,12 +6434,20 @@ func (e *El) linkAncestorState(cs *ComputedStyle) {
 	if !sensH && !sensF && !sensA {
 		return
 	}
+	// Only the state selectors whose subject can be this element are tried,
+	// and preceding siblings only when one of them has a sibling combinator:
+	// a diff table's thousandth row has a thousand of those.
 	sheet := e.engine.sheet
-	for _, cand := range e.stateTriggerCandidates(sheet.hasSiblingStateSel) {
+	sels, sib := sheet.stateSelsFor(e.node, e.engine.stateSelBuf)
+	e.engine.stateSelBuf = sels[:0]
+	if len(sels) == 0 {
+		return
+	}
+	for _, cand := range e.stateTriggerCandidates(sib) {
 		if cand.node == nil {
 			continue
 		}
-		h, f, a := sheet.stateTriggersFor(e.node, cand.node, sensH, sensF, sensA)
+		h, f, a := stateTriggersAmong(sels, e.node, cand.node, sensH, sensF, sensA)
 		if !h && !f && !a {
 			continue
 		}

@@ -49,6 +49,12 @@ type Node struct {
 	StyleOnlyParent bool
 	live            *El
 
+	// ancBloom holds the type, id and class names of n's ancestors (the
+	// Parent chain) as a Bloom filter (ancestor_filter.go), valid while
+	// ancGen-1 is the DOM generation.
+	ancBloom ancestorBloom
+	ancGen   uint64
+
 	// classSrc / classList cache the split class attribute for selector
 	// matching (hasClass runs for every class selector against every
 	// element on a restyle); re-split when the attribute changes.

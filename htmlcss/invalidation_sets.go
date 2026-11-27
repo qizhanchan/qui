@@ -29,7 +29,14 @@ type invSet struct {
 	// classes, ids and tag names. Without them `body:has(.x) [attr]` named
 	// every element below the anchor.
 	classes, ids, tags, attrs map[string]bool
-	universal          bool // some selector's subject names none of these
+	universal                 bool // some selector's subject names none of these
+	// univAnc: unkeyed subjects of selectors that need names on the
+	// subject's ancestors (ancestorHashes) — `.prose-diff .removed:first-child
+	// *` reaches only what is below a .prose-diff and a .removed. Only for a
+	// feature that changes no name ("p:struct"): a removed class is no
+	// longer on the ancestors of what its removal restyles.
+	univAnc  [][]uint32
+	univSeen map[string]bool
 	// parent keys the children of the elements it hits: a subject with no
 	// key of its own under a keyed parent (`.x > *`, Tailwind's `*:`
 	// variants).
@@ -102,6 +109,41 @@ func (s *invSet) addTail(parts []compound, parentKeys bool) {
 	s.universal = true
 }
 
+// maxUnivAnc bounds univAnc; past it the set is plainly universal.
+const maxUnivAnc = 512
+
+// addSelector adds sel's subject like addTail; ancKeys keys an unkeyed
+// subject by the names sel needs on its ancestors (univAnc).
+func (s *invSet) addSelector(sel Selector, parentKeys, ancKeys bool) {
+	if !ancKeys || s.universal {
+		s.addTail(sel.parts, parentKeys)
+		return
+	}
+	s.addTail(sel.parts, parentKeys)
+	if !s.universal {
+		return
+	}
+	anc := sel.anc
+	if anc == nil {
+		anc = ancestorHashes(sel)
+	}
+	if len(anc) == 0 || len(s.univAnc) >= maxUnivAnc {
+		return // stays universal
+	}
+	s.universal = false
+	key := make([]byte, 0, len(anc)*4)
+	for _, h := range anc {
+		key = append(key, byte(h), byte(h>>8), byte(h>>16), byte(h>>24))
+	}
+	if s.univSeen == nil {
+		s.univSeen = map[string]bool{}
+	}
+	if !s.univSeen[string(key)] {
+		s.univSeen[string(key)] = true
+		s.univAnc = append(s.univAnc, anc)
+	}
+}
+
 // add adds a subject compound. parentKeys allows keying an unkeyed
 // subject by its parent's compound — only for a feature that cannot
 // change that parent's own match ("p:struct": a child list change).
@@ -166,6 +208,11 @@ func (s *invSet) hits(n *Node) bool {
 			}
 		}
 	}
+	for _, anc := range s.univAnc {
+		if n.ancestorsMayHave(anc) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -207,6 +254,11 @@ func addFeatures(sel simpleSelector, out map[string]bool, structKey string) {
 			// list change of its parent can change (childrenChanged notes
 			// "p:struct" and "p:kids").
 			out[structKey] = true
+		}
+		if ps.kind == pseudoDefined {
+			// The element's custom element state: an upgrade
+			// (El.SetCustomElementUndefined notes "p:defined").
+			out["p:defined"] = true
 		}
 		if ps.kind == pseudoHas {
 			// The :has() state of the compound's element: what an anchor
@@ -303,7 +355,7 @@ func (ix *invIndex) addSelector(sel Selector) {
 			s = newInvSet()
 			ix.sets[f] = s
 		}
-		s.addTail(sel.parts, f == "p:struct")
+		s.addSelector(sel, f == "p:struct", f == "p:struct")
 	}
 }
 

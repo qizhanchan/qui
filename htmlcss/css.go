@@ -136,6 +136,12 @@ type Selector struct {
 	treeScoped bool
 	scope      *El
 	parts      []compound
+	// anc are hashes of the type, id and class names the selector needs
+	// on ancestors of the subject (ancestorHashes): an element whose
+	// ancestors lack one cannot match, which ancestorsMayHave rejects
+	// without walking up — Blink's SelectorFilter fast reject. Set for
+	// stylesheet rules (addRule); nil elsewhere (no fast reject).
+	anc []uint32
 }
 
 // Rule is a group of selectors sharing a declaration block.
@@ -234,6 +240,78 @@ func nodeIn(list []*Node, n *Node) bool {
 type stateSel struct {
 	sel     Selector
 	h, f, a bool
+	// sib: the selector has a sibling combinator, so its trigger may be a
+	// preceding sibling (of the element or of an ancestor), not only an
+	// ancestor.
+	sib bool
+	// gates are the non-subject compounds carrying a state pseudo: a
+	// trigger is an element one of them matches.
+	gates []stateGate
+}
+
+// stateGate is one non-subject compound of a stateSel with the states its
+// own pseudos gate on.
+type stateGate struct {
+	sel     *simpleSelector
+	h, f, a bool
+}
+
+// newStateSel indexes sel when a non-subject compound carries an
+// interactive-state pseudo (ok false otherwise).
+func newStateSel(sel Selector) (ss stateSel, ok bool) {
+	nh, nf, na, sib := sel.nonSubjectStateGates()
+	if !nh && !nf && !na {
+		return ss, false
+	}
+	ss = stateSel{sel: sel, h: nh, f: nf, a: na, sib: sib}
+	for i := range sel.parts[:len(sel.parts)-1] {
+		g := stateGate{sel: &sel.parts[i].sel}
+		for _, ps := range g.sel.pseudos {
+			switch ps.kind {
+			case pseudoHover:
+				g.h = true
+			case pseudoFocus, pseudoFocusVisible:
+				g.f = true
+			case pseudoActive:
+				g.a = true
+			}
+		}
+		if g.h || g.f || g.a {
+			ss.gates = append(ss.gates, g)
+		}
+	}
+	return ss, true
+}
+
+// mayTrigger reports whether cand can be the element whose hover (h),
+// focus (f) or press (a) turns the selector on: it carries the type, id
+// and classes of a compound gated on that state. With the state on for
+// cand alone, such a compound matches nothing else.
+func (ss *stateSel) mayTrigger(cand *Node, h, f, a bool) bool {
+	for i := range ss.gates {
+		g := &ss.gates[i]
+		if (h && g.h || f && g.f || a && g.a) && g.sel.namesMatch(cand) {
+			return true
+		}
+	}
+	return false
+}
+
+// namesMatch is the cheap part of matches: the compound's type, id and
+// classes (no attribute or pseudo-class tests).
+func (ss *simpleSelector) namesMatch(n *Node) bool {
+	if ss.tag != "" && ss.tag != "*" && ss.tag != n.Tag && !(ss.tag == "svg" && n.svgStandIn()) {
+		return false
+	}
+	if ss.id != "" && ss.id != n.ID() {
+		return false
+	}
+	for _, c := range ss.classes {
+		if !n.hasClass(c) {
+			return false
+		}
+	}
+	return true
 }
 
 // Stylesheet is an ordered list of rules (source order is preserved and
@@ -338,9 +416,39 @@ type Stylesheet struct {
 	stateSels          []stateSel
 	hasSiblingStateSel bool
 	// layered: the source declares cascade layers. Their ranks are
-	// document-wide, so such a sheet cannot be merged from separately
-	// parsed parts (sheet_parts.go).
-	layered bool
+	// document-wide, so a merge of separately parsed parts ranks them
+	// again over all the parts (mergeSheets): layerNames / layerParent are
+	// the sheet's own layer table (cssParseCtx) and layerIDs each rule's
+	// layer id in it, before rankLayers turned it into a rank.
+	layered     bool
+	layerNames  []string
+	layerParent []int
+	layerIDs    []int32
+	// layerRanks, on a merge of parts (rankMergedLayers): each named
+	// layer's rank; anonLayers when there are anonymous ones.
+	layerRanks map[string]int
+	anonLayers bool
+}
+
+// stateSelsFor appends to buf the selectors among n's candidate rules that
+// carry an interactive-state pseudo on a non-subject compound — the only
+// ones an ancestor's or sibling's state can turn on for n — and reports
+// whether one of them reaches through a sibling combinator. A page's
+// sheets hold thousands of such selectors (`.row:hover .del`); an element
+// is the subject of a handful.
+func (s *Stylesheet) stateSelsFor(n *Node, buf []stateSel) (sels []stateSel, sib bool) {
+	sels = buf[:0]
+	if n == nil || len(s.stateSels) == 0 {
+		return sels, false
+	}
+	ix := s.ruleIndex()
+	for _, ri := range s.candidateRules(n) {
+		for _, ss := range ix.stateSels[ri] {
+			sels = append(sels, ss)
+			sib = sib || ss.sib
+		}
+	}
+	return sels, sib
 }
 
 // stateTriggersFor reports which of cand's interactive states activate a
@@ -355,15 +463,30 @@ func (s *Stylesheet) stateTriggersFor(n, cand *Node, wantH, wantF, wantA bool) (
 	if n == nil || cand == nil {
 		return
 	}
-	nodes := []*Node{cand}
-	for _, ss := range s.stateSels {
-		if ss.h && wantH && !h && ss.sel.matchesElement(n, selectorState{hoverNodes: nodes}) {
+	sels, _ := s.stateSelsFor(n, nil)
+	return stateTriggersAmong(sels, n, cand, wantH, wantF, wantA)
+}
+
+// stateTriggersAmong is stateTriggersFor over sels, n's own state
+// selectors (stateSelsFor).
+func stateTriggersAmong(sels []stateSel, n, cand *Node, wantH, wantF, wantA bool) (h, f, a bool) {
+	var nodes []*Node
+	for i := range sels {
+		ss := &sels[i]
+		tryH, tryF, tryA := ss.h && wantH && !h, ss.f && wantF && !f, ss.a && wantA && !a
+		if !tryH && !tryF && !tryA || !ss.mayTrigger(cand, tryH, tryF, tryA) {
+			continue
+		}
+		if nodes == nil {
+			nodes = []*Node{cand}
+		}
+		if tryH && ss.sel.matchesElement(n, selectorState{hoverNodes: nodes}) {
 			h = true
 		}
-		if ss.f && wantF && !f && ss.sel.matchesElement(n, selectorState{focusNodes: nodes, focusedNodes: nodes}) {
+		if tryF && ss.sel.matchesElement(n, selectorState{focusNodes: nodes, focusedNodes: nodes}) {
 			f = true
 		}
-		if ss.a && wantA && !a && ss.sel.matchesElement(n, selectorState{activeNodes: nodes}) {
+		if tryA && ss.sel.matchesElement(n, selectorState{activeNodes: nodes}) {
 			a = true
 		}
 		if (!wantH || h) && (!wantF || f) && (!wantA || a) {
@@ -450,8 +573,26 @@ func (c *cssParseCtx) rankLayers(sheet *Stylesheet) {
 	if n == 0 {
 		return
 	}
+	sheet.layerNames, sheet.layerParent = c.layerNames, c.layerParent
+	sheet.layerIDs = make([]int32, len(sheet.Rules))
+	for i := range sheet.Rules {
+		sheet.layerIDs[i] = int32(sheet.Rules[i].Layer)
+	}
+	rank := layerRanks(c.layerParent)
+	for i := range sheet.Rules {
+		if l := sheet.Rules[i].Layer; l > 0 && l <= n {
+			sheet.Rules[i].Layer = rank[l]
+		}
+	}
+}
+
+// layerRanks maps layer ids (1-based; parent[id-1] is the id a layer is
+// nested in, 0 at top level) to cascade ranks: a post-order walk in
+// declaration order.
+func layerRanks(parent []int) []int {
+	n := len(parent)
 	children := make([][]int, n+1) // index 0: top level
-	for i, p := range c.layerParent {
+	for i, p := range parent {
 		children[p] = append(children[p], i+1)
 	}
 	rank := make([]int, n+1)
@@ -467,16 +608,15 @@ func (c *cssParseCtx) rankLayers(sheet *Stylesheet) {
 		}
 	}
 	walk(0)
-	for i := range sheet.Rules {
-		if l := sheet.Rules[i].Layer; l > 0 && l <= n {
-			sheet.Rules[i].Layer = rank[l]
-		}
-	}
+	return rank
 }
 
 // addRule appends a parsed style rule and records what it needs from the
 // matcher (state pseudo-classes, structural selectors, :has).
 func (sheet *Stylesheet) addRule(rule Rule) {
+	for i := range rule.Selectors {
+		rule.Selectors[i].anc = ancestorHashes(rule.Selectors[i])
+	}
 	sheet.Rules = append(sheet.Rules, rule)
 	for _, d := range rule.Declarations {
 		if d.Property == "display" && strings.EqualFold(strings.TrimSpace(d.Value), "contents") {
@@ -523,13 +663,12 @@ func (sheet *Stylesheet) addRule(rule Rule) {
 		sheet.HasFocusVisible = sheet.HasFocusVisible || sel.usesFocusVisible()
 		sheet.HasFocusWithin = sheet.HasFocusWithin || sel.usesFocusWithin()
 		sheet.HasActive = sheet.HasActive || a
-		nh, nf, na, viaSibling := sel.nonSubjectStateGates()
-		if nh || nf || na {
-			sheet.HasAncestorHover = sheet.HasAncestorHover || nh
-			sheet.HasAncestorFocus = sheet.HasAncestorFocus || nf
-			sheet.HasAncestorActive = sheet.HasAncestorActive || na
-			sheet.stateSels = append(sheet.stateSels, stateSel{sel: sel, h: nh, f: nf, a: na})
-			sheet.hasSiblingStateSel = sheet.hasSiblingStateSel || viaSibling
+		if ss, ok := newStateSel(sel); ok {
+			sheet.HasAncestorHover = sheet.HasAncestorHover || ss.h
+			sheet.HasAncestorFocus = sheet.HasAncestorFocus || ss.f
+			sheet.HasAncestorActive = sheet.HasAncestorActive || ss.a
+			sheet.stateSels = append(sheet.stateSels, ss)
+			sheet.hasSiblingStateSel = sheet.hasSiblingStateSel || ss.sib
 		}
 	}
 }
@@ -1679,6 +1818,9 @@ func (s Selector) matchesAnchored(n *Node, st selectorState, anchor *Node) bool 
 	if !s.parts[last].sel.matches(n, st) {
 		return false
 	}
+	if len(s.anc) > 0 && !n.ancestorsMayHave(s.anc) {
+		return false
+	}
 	// matchLeft reports whether parts[:i] match given parts[i] matched at
 	// cur. Descendant and general-sibling steps try EVERY candidate, not
 	// just the nearest: in `.menu > li a` the nearest li may be a nested
@@ -2108,6 +2250,13 @@ type ruleIndex struct {
 	// states[i] is the interactive-state pseudos rule i uses anywhere in
 	// any selector (stateHover | …), for stateMask.
 	states []uint8
+	// stateSels[i] are rule i's selectors with a state pseudo on a
+	// non-subject compound (Stylesheet.stateSelsFor); nil for most rules.
+	stateSels [][]stateSel
+	// varRules maps a custom property to the rules naming it
+	// (varRulesOf), built on first use.
+	varOnce  sync.Once
+	varRules map[string][]int32
 	// cand memoizes candidateRules by element signature (tag, id, class
 	// attribute): pages repeat the same few signatures thousands of times.
 	candMu sync.Mutex
@@ -2123,7 +2272,7 @@ const (
 
 func buildRuleIndex(rules []Rule) *ruleIndex {
 	ix := &ruleIndex{n: len(rules), byClass: map[string][]int{}, byID: map[string][]int{}, byTag: map[string][]int{},
-		byAttr: map[string][]int{}, states: make([]uint8, len(rules))}
+		byAttr: map[string][]int{}, states: make([]uint8, len(rules)), stateSels: make([][]stateSel, len(rules))}
 	if len(rules) > 0 {
 		ix.first = &rules[0]
 	}
@@ -2145,6 +2294,9 @@ func buildRuleIndex(rules []Rule) *ruleIndex {
 				if sel.hasPseudo(st.kind) {
 					ix.states[i] |= st.bit
 				}
+			}
+			if ss, ok := newStateSel(sel); ok {
+				ix.stateSels[i] = append(ix.stateSels[i], ss)
 			}
 			sub := sel.parts[len(sel.parts)-1].sel
 			if len(sub.slotArgs) > 0 || sub.partName != "" {
