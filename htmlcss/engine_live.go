@@ -48,6 +48,10 @@ type StyleEngine struct {
 	// see only custom property changes (var_invalidation.go);
 	// varChangeMemo shares their rule tables by changed names.
 	varRebased map[*ComputedStyle]*varChange
+	// selIdx: what attribute mutations ask of the selectors (selIndex).
+	selIdx *selIndex
+	// rebaseMemo: what rebaseVars made of a style this flush.
+	rebaseMemo map[rebaseKey]*ComputedStyle
 	// share: the computed styles of the current pass by parent style and
 	// declarations (style_share.go); renewed with memo.
 	share         *styleShare
@@ -704,72 +708,13 @@ func (e *El) markAttributeDirty(name string, previous ...string) {
 }
 
 func (eng *StyleEngine) hasAttrInHas(name string) bool {
-	var inHas func([]Selector) bool
-	inHas = func(selectors []Selector) bool {
-		for _, selector := range selectors {
-			for _, compound := range selector.parts {
-				for _, pseudo := range compound.sel.pseudos {
-					if pseudo.kind == pseudoHas && selectorsMentionAttr(pseudo.args, name) || inHas(pseudo.args) {
-						return true
-					}
-				}
-			}
-		}
-		return false
-	}
-	if eng.sheet != nil {
-		for _, rule := range eng.sheet.Rules {
-			if inHas(rule.Selectors) {
-				return true
-			}
-		}
-	}
-	frameworkCSS.mu.RLock()
-	defer frameworkCSS.mu.RUnlock()
-	for _, rule := range frameworkCSS.rules {
-		if inHas(rule.Selectors) {
-			return true
-		}
-	}
-	return false
+	return eng.selIndex().hasAttrs[name]
 }
 
 // mentionsAttr reports whether any author or framework selector has an
 // attribute clause on name.
 func (eng *StyleEngine) mentionsAttr(name string) bool {
-	if eng.sheet != nil && rulesMentionAttr(eng.sheet.Rules, name) {
-		return true
-	}
-	frameworkCSS.mu.RLock()
-	defer frameworkCSS.mu.RUnlock()
-	return rulesMentionAttr(frameworkCSS.rules, name)
-}
-
-func rulesMentionAttr(rules []Rule, name string) bool {
-	for _, r := range rules {
-		if selectorsMentionAttr(r.Selectors, name) {
-			return true
-		}
-	}
-	return false
-}
-
-func selectorsMentionAttr(sels []Selector, name string) bool {
-	for _, sel := range sels {
-		for _, c := range sel.parts {
-			for _, a := range c.sel.attrs {
-				if a.name == name {
-					return true
-				}
-			}
-			for _, p := range c.sel.pseudos {
-				if selectorsMentionAttr(p.args, name) {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return eng.selIndex().attrs[name]
 }
 
 // markReflow records e for an arrangement rebuild (see reflow) and
@@ -856,7 +801,7 @@ func (eng *StyleEngine) childrenChanged(e *El, changed []*El) {
 		// e's siblings, so the scope is its parent's.
 		feats, kind := structFeats, dirtySelf
 		if len(e.elementKids) <= len(changed) {
-			if ix := eng.invIndex(); ix != nil && ix.emptySibling {
+			if ix := eng.invIndex(); ix != nil && ix.emptyOf(e.node) {
 				feats, kind = emptyFeats, dirtyParent
 			}
 		}
@@ -1105,8 +1050,24 @@ func (eng *StyleEngine) flush() {
 	attrOnly := map[*El]bool{}
 	if debugStyle {
 		var b strings.Builder
+		kinds := map[string]int{}
+		for e := range dirty {
+			ch := "?"
+			if c := changes[e]; c != nil {
+				ch = "unknown"
+				if !c.unknown {
+					ch = strings.Join(c.feats, "|")
+				}
+			}
+			kinds[ch]++
+		}
+		for ch, n := range kinds {
+			if n >= 3 {
+				fmt.Fprintf(&b, "%d×%s ", n, ch)
+			}
+		}
 		for e, k := range dirty {
-			if b.Len() > 300 {
+			if b.Len() > 400 {
 				break
 			}
 			ch := "?"
@@ -1223,7 +1184,7 @@ func (eng *StyleEngine) flush() {
 		eng.scoped, eng.mustApply = false, nil
 		eng.flushChanges, eng.flushIdx, eng.dirtyBelow, eng.parentEq = nil, nil, nil, nil
 		eng.styleInputs = nil
-		eng.varRebased, eng.varChangeMemo = nil, nil
+		eng.varRebased, eng.varChangeMemo, eng.rebaseMemo = nil, nil, nil
 		eng.walkPol, eng.walkRoot = nil, nil
 	}()
 	eng.countersChanged = false
@@ -1238,12 +1199,46 @@ func (eng *StyleEngine) flush() {
 			continue
 		}
 		eng.walkPol, eng.walkRoot = nil, s
+		before, t0 := eng.styled, time.Time{}
+		if debugStyle {
+			t0 = time.Now()
+		}
 		eng.restyleWalk(s, parentCS)
+		if debugStyle && eng.styled-before >= 100 {
+			// Which scope a large flush is: its root, and what is known
+			// about the root's own change (none: widened from a child).
+			why := "not dirty itself; dirty children:"
+			if c, ok := eng.flushChanges[s]; ok {
+				why = "unknown change"
+				if c != nil && !c.unknown {
+					why = strings.Join(c.feats, "|")
+				}
+			} else {
+				for _, k := range s.elementKids {
+					ke, ok := k.(*El)
+					if !ok {
+						continue
+					}
+					if c, ok := eng.flushChanges[ke]; ok && len(why) < 400 {
+						ch := "unknown"
+						if c != nil && !c.unknown {
+							ch = strings.Join(c.feats, "|")
+						}
+						why += fmt.Sprintf(" <%s.%.30s k%d %s>", ke.tag, ke.attrs["class"], dirty[ke], ch)
+					}
+				}
+			}
+			fmt.Fprintf(os.Stderr, "style:   scope <%s#%s.%.40s> styled=%d in %v (%s)\n", s.tag, s.attrs["id"], s.attrs["class"],
+				eng.styled-before, time.Since(t0).Round(10*time.Microsecond), why)
+		}
 	}
 	if eng.countersChanged && eng.flushIdx != nil {
 		// Counter values depend on every element before the asker in
 		// document order: re-walk the scopes matching everything, so each
 		// counter() rebuilds against the changed operations.
+		if debugStyle {
+			fmt.Fprintf(os.Stderr, "style:   counters changed: every scope walked again, matching everything\n")
+		}
 		eng.flushIdx = nil
 		for s := range scopes {
 			if attrOnly[s] {
@@ -1520,15 +1515,18 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 					eng.varRebased[cs] = &next
 					e.cascadeParent, e.lastCS = parent, cs
 					e.styledPass, e.styledIn = eng.pass, e.elParent
-					eng.walkKids(e, cs, pol)
+					eng.walkKids(e, cs, eng.childPolicy(e, pol, false))
 					return
 				}
 			} else if eng.parentEquivalent(e.cascadeParent, parent) {
 				eng.stats.Skipped++
-				if len(pol.sets) == 0 && !eng.dirtyBelow[e] && !slices.Contains(pol.kidsOf, e.node) {
+				if len(pol.sets) == 0 && !eng.dirtyBelow[e] && !slices.Contains(pol.kidsOf, e.node) &&
+					(e.node == nil || !slices.Contains(pol.kidsOf, e.node.Parent)) {
+					// (A child of a changed list keeps its own style here, but
+					// positional rules may select below it: childPolicy.)
 					return // nothing below can change
 				}
-				eng.walkKids(e, e.lastCS, pol)
+				eng.walkKids(e, e.lastCS, eng.childPolicy(e, pol, false))
 				return
 			}
 		}

@@ -235,10 +235,25 @@ type invIndex struct {
 	// no reason to re-match every <td> of a document when <body> gets
 	// another child.
 	structBy map[string]*invSet
+	// sibSets is sets restricted to the selectors with a sibling
+	// combinator: what a change of an element can restyle in and below
+	// its siblings (rootPolicy). A custom element's upgrade under <body>
+	// is no reason to re-match every `:not(:defined) x` subject of the
+	// document.
+	sibSets map[string]*invSet
 	// emptySibling: some selector reads :empty next to a sibling
 	// combinator — the emptiness of an element then reaches its
 	// siblings (structBy[":empty"] holds the subjects below them).
 	emptySibling bool
+	// emptyBy: the names ("c:x", "t:x", "i:x"; "*" for none) of the
+	// compounds that read :empty left of a subject.
+	emptyBy map[string]bool
+	// kidsBy: the structKeysOf keys of the subject compounds that read
+	// their own element's position — `li:first-child`, `.a + .b`,
+	// `.group > :last-child`. A child of a changed list re-matches only
+	// when one concerns it; a document's <head> gaining a <script> used
+	// to restyle its 700 other children.
+	kidsBy map[string]bool
 	// off disables the cutoff for sheets whose descendant styles depend on
 	// ancestors in ways the sets do not describe (counters, container
 	// style queries).
@@ -249,7 +264,7 @@ type invIndex struct {
 }
 
 func newInvIndex() *invIndex {
-	return &invIndex{sets: map[string]*invSet{}, structBy: map[string]*invSet{}, inherits: map[string]bool{}}
+	return &invIndex{sets: map[string]*invSet{}, sibSets: map[string]*invSet{}, structBy: map[string]*invSet{}, emptyBy: map[string]bool{}, kidsBy: map[string]bool{}, inherits: map[string]bool{}}
 }
 
 // addFeatures collects the class / id / attribute features of a compound
@@ -343,8 +358,15 @@ func (ix *invIndex) addSelector(sel Selector) {
 				feats["p:struct"] = true
 			}
 			addFeatures(part.sel, feats, "p:struct")
-			if k := structKeyOf(part); k != "" {
-				structKeys = append(structKeys, k)
+			at := len(structKeys)
+			structKeys = structKeysOf(sel.parts, i, structKeys)
+			if slices.Contains(structKeys[at:], ":empty") {
+				// Which elements' emptiness a rule reads (emptyOf).
+				k := compoundName(part.sel)
+				if k == "" {
+					k = "*"
+				}
+				ix.emptyBy[k] = true
 			}
 			continue
 		}
@@ -356,6 +378,13 @@ func (ix *invIndex) addSelector(sel Selector) {
 		addFeatures(subject, kid, "p:kids") // the subject's pseudo arguments only
 		if isSiblingComb(part.comb) {
 			kid["p:kids"] = true
+		}
+		// Which children of a changed list the rule can newly match or
+		// stop matching (kidRelevant).
+		for _, k := range structKeysOf(sel.parts, i, nil) {
+			if k != ":empty" { // an element's own emptiness: it is dirty itself
+				ix.kidsBy[k] = true
+			}
 		}
 		for f := range kid {
 			if f != "p:kids" {
@@ -369,6 +398,9 @@ func (ix *invIndex) addSelector(sel Selector) {
 			fmt.Fprintf(os.Stderr, "style: universal p:struct subject in %s\n", debugSelector(sel))
 		}
 	}
+	// Only a sibling combinator carries a feature of one element to the
+	// subtrees of its siblings (sibSets).
+	sib := sel.hasSiblingCombinator()
 	for f := range feats {
 		s := ix.sets[f]
 		if s == nil {
@@ -376,6 +408,17 @@ func (ix *invIndex) addSelector(sel Selector) {
 			ix.sets[f] = s
 		}
 		s.addSelector(sel, f == "p:struct", f == "p:struct")
+		if sib {
+			if debugStyle && f == "p:defined" && os.Getenv("QUI_DEBUG_STYLE_SETS") != "" {
+				fmt.Fprintf(os.Stderr, "style: sibSets[%s] gets%s\n", f, debugSelector(sel))
+			}
+			s := ix.sibSets[f]
+			if s == nil {
+				s = newInvSet()
+				ix.sibSets[f] = s
+			}
+			s.addSelector(sel, f == "p:struct", f == "p:struct")
+		}
 	}
 	if !ix.emptySibling && sel.readsEmpty() && sel.hasSiblingCombinator() {
 		ix.emptySibling = true
@@ -385,6 +428,9 @@ func (ix *invIndex) addSelector(sel Selector) {
 			structKeys = append(structKeys, "*") // read somewhere this did not place
 		}
 		for _, k := range structKeys {
+			if debugStyle && (k == "*" || k == ":empty") && os.Getenv("QUI_DEBUG_STYLE_SETS") != "" {
+				fmt.Fprintf(os.Stderr, "style: structBy[%s] gets%s\n", k, debugSelector(sel))
+			}
 			s := ix.structBy[k]
 			if s == nil {
 				s = newInvSet()
@@ -395,45 +441,106 @@ func (ix *invIndex) addSelector(sel Selector) {
 	}
 }
 
-// structKeyOf is the structBy key of a non-subject compound that reads an
-// element's position among its siblings ("" when it reads none): its first
-// class, id or type when the position is its own element's, else "*".
-func structKeyOf(part compound) string {
-	own := isSiblingComb(part.comb)
-	rest := part.sel
-	rest.pseudos = nil
-	for _, ps := range part.sel.pseudos {
-		switch {
-		case ps.kind == pseudoEmpty:
-			// The emptiness of the element whose list changed, which only
-			// a sibling combinator carries to subjects (outside it).
-			return ":empty"
-		case isStructuralPseudo(ps.kind):
-			own = true
-		default:
-			rest.pseudos = append(rest.pseudos, ps)
+// structKeysOf appends the keys of compound i of a selector when it reads
+// an element's position among its siblings; none when it reads none.
+//
+//   - Its own element's position — a positional pseudo-class on it, also
+//     inside a one-compound :not() / :is() / :where(), or a sibling
+//     combinator before it: the compound's first class, id or type. A
+//     compound with no name that is a child of a named one
+//     (`.group > :first-child a`, `.stack > * + *`) is keyed by that
+//     parent, "^name": the element whose child list changes.
+//   - Another element's (an ancestor in `:is(.a:first-child .b)`, a
+//     descendant in :has()), or no name to go by: "*".
+//   - :empty — the emptiness of the element whose list changed, which a
+//     sibling combinator carries to subjects outside it: ":empty".
+func structKeysOf(parts []compound, i int, out []string) []string {
+	part := parts[i]
+	own, other, empty := isSiblingComb(part.comb), false, false
+	var visit func(sel simpleSelector)
+	visit = func(sel simpleSelector) {
+		for _, ps := range sel.pseudos {
+			if ps.kind == pseudoEmpty {
+				empty = true
+				continue
+			}
+			if isStructuralPseudo(ps.kind) {
+				own = true
+				if len(ps.args) > 0 {
+					other = true // :nth-child(… of S)
+				}
+				continue
+			}
+			for _, arg := range ps.args {
+				if ps.kind != pseudoHas && len(arg.parts) == 1 {
+					visit(arg.parts[0].sel) // this element still
+					continue
+				}
+				probe := map[string]bool{}
+				for _, ap := range arg.parts {
+					addFeatures(ap.sel, probe, "p:struct")
+					if isSiblingComb(ap.comb) {
+						probe["p:struct"] = true
+					}
+				}
+				if probe["p:struct"] {
+					other = true
+				}
+			}
+		}
+		for _, arg := range sel.slotArgs {
+			probe := map[string]bool{}
+			for _, ap := range arg.parts {
+				addFeatures(ap.sel, probe, "p:struct")
+			}
+			if probe["p:struct"] {
+				other = true
+			}
 		}
 	}
-	// Inside a pseudo-class argument the position read may be another
-	// element's (an ancestor in `:is(.a:first-child .b)`, a descendant in
-	// `:has()`): no one element to key by.
-	probe := map[string]bool{}
-	addFeatures(rest, probe, "p:struct")
-	if probe["p:struct"] {
-		return "*"
-	}
-	if !own {
-		return ""
+	visit(part.sel)
+	if empty {
+		out = append(out, ":empty")
 	}
 	switch {
-	case len(part.sel.classes) > 0:
-		return "c:" + strings.ToLower(part.sel.classes[0])
-	case part.sel.id != "":
-		return "i:" + strings.ToLower(part.sel.id)
-	case part.sel.tag != "" && part.sel.tag != "*":
-		return "t:" + strings.ToLower(part.sel.tag)
+	case other:
+		out = append(out, "*")
+	case own:
+		if k := compoundName(part.sel); k != "" {
+			out = append(out, k)
+			break
+		}
+		// No name: the element is a child of whatever the first of its
+		// sibling chain is a child of (`.stack > * + *`).
+		j := i
+		for j > 0 && isSiblingComb(parts[j].comb) {
+			j--
+		}
+		k := ""
+		if j > 0 && parts[j].comb == combChild {
+			k = compoundName(parts[j-1].sel)
+		}
+		if k == "" {
+			out = append(out, "*")
+		} else {
+			out = append(out, "^"+k)
+		}
 	}
-	return "*"
+	return out
+}
+
+// compoundName is the key of a compound's first class, id or type ("" for
+// one that names none).
+func compoundName(sel simpleSelector) string {
+	switch {
+	case len(sel.classes) > 0:
+		return "c:" + strings.ToLower(sel.classes[0])
+	case sel.id != "":
+		return "i:" + strings.ToLower(sel.id)
+	case sel.tag != "" && sel.tag != "*":
+		return "t:" + strings.ToLower(sel.tag)
+	}
+	return ""
 }
 
 // structSets appends the structBy sets an element with n's names can be
@@ -445,17 +552,69 @@ func (ix *invIndex) structSets(n *Node, out []*invSet) []*invSet {
 	add := func(k string) {
 		if s := ix.structBy[k]; s != nil {
 			out = append(out, s)
+			if debugStyle && os.Getenv("QUI_DEBUG_STYLE_SETS") != "" {
+				fmt.Fprintf(os.Stderr, "style: structBy[%s] for <%s.%.30s> universal=%v classes=%d tags=%d ids=%d univAnc=%d\n", k, n.Tag, n.AttrOr("class", ""), s.universal, len(s.classes), len(s.tags), len(s.ids), len(s.univAnc))
+			}
 		}
 	}
 	add("*")
-	add("t:" + strings.ToLower(n.Tag))
-	if id := n.ID(); id != "" {
-		add("i:" + strings.ToLower(id))
+	names := func(n *Node, prefix string) {
+		add(prefix + "t:" + strings.ToLower(n.Tag))
+		if id := n.ID(); id != "" {
+			add(prefix + "i:" + strings.ToLower(id))
+		}
+		for _, c := range n.classFields() {
+			add(prefix + "c:" + strings.ToLower(c))
+		}
 	}
-	for _, c := range n.classFields() {
-		add("c:" + strings.ToLower(c))
+	names(n, "")
+	if n.Parent != nil {
+		names(n.Parent, "^") // a nameless positional child of a named parent
 	}
 	return out
+}
+
+// kidRelevant reports whether a positional rule's subject can be n, a
+// child of a list that changed.
+func (ix *invIndex) kidRelevant(n *Node) bool {
+	if n == nil || ix.kidsBy["*"] {
+		return true
+	}
+	has := func(n *Node, prefix string) bool {
+		if ix.kidsBy[prefix+"t:"+strings.ToLower(n.Tag)] {
+			return true
+		}
+		if id := n.ID(); id != "" && ix.kidsBy[prefix+"i:"+strings.ToLower(id)] {
+			return true
+		}
+		for _, c := range n.classFields() {
+			if ix.kidsBy[prefix+"c:"+strings.ToLower(c)] {
+				return true
+			}
+		}
+		return false
+	}
+	return has(n, "") || n.Parent != nil && has(n.Parent, "^")
+}
+
+// emptyOf reports whether a rule reads n's emptiness next to a sibling
+// combinator: n becoming empty or not then concerns its siblings.
+func (ix *invIndex) emptyOf(n *Node) bool {
+	if !ix.emptySibling || n == nil {
+		return false
+	}
+	if ix.emptyBy["*"] || ix.emptyBy["t:"+strings.ToLower(n.Tag)] {
+		return true
+	}
+	if id := n.ID(); id != "" && ix.emptyBy["i:"+strings.ToLower(id)] {
+		return true
+	}
+	for _, c := range n.classFields() {
+		if ix.emptyBy["c:"+strings.ToLower(c)] {
+			return true
+		}
+	}
+	return false
 }
 
 // invIndex returns the engine's index over author and framework rules,
@@ -489,6 +648,15 @@ func (eng *StyleEngine) invIndex() *invIndex {
 	ix.addRules(frameworkCSS.rules)
 	frameworkCSS.mu.RUnlock()
 	eng.invIdx, eng.invIdxSheet, eng.invIdxKey = ix, eng.sheet, key
+	if debugStyle && os.Getenv("QUI_DEBUG_STYLE_SETS") != "" {
+		// The positional sets by key: a universal or very large one is what
+		// makes a child list change restyle a subtree.
+		for k, st := range ix.structBy {
+			if st.universal || len(st.classes)+len(st.tags)+len(st.ids) > 40 || k == "*" || strings.HasPrefix(k, "t:") {
+				fmt.Fprintf(os.Stderr, "style: structBy[%s] universal=%v classes=%d tags=%d ids=%d attrs=%d univAnc=%d\n", k, st.universal, len(st.classes), len(st.tags), len(st.ids), len(st.attrs), len(st.univAnc))
+			}
+		}
+	}
 	return ix
 }
 
@@ -582,15 +750,19 @@ func (eng *StyleEngine) noteUnknownChange(e *El) {
 // of sets hits are re-matched. A nil *invPolicy re-matches everything.
 type invPolicy struct {
 	sets []*invSet
-	// kidsOf: every child of these restyles (their child list changed and
-	// positional rules select its children).
+	// kidsOf: the children of these re-match where a positional rule can
+	// concern them (their child list changed; idx.kidRelevant).
 	kidsOf []*Node
+	idx    *invIndex
 }
 
 func (p *invPolicy) hits(n *Node) bool {
 	for _, k := range p.kidsOf {
 		if n != nil && n.Parent == k {
-			return true
+			if p.idx == nil || p.idx.kidRelevant(n) {
+				return true
+			}
+			break
 		}
 	}
 	for _, s := range p.sets {
@@ -612,7 +784,7 @@ func (eng *StyleEngine) childPolicy(e *El, pol *invPolicy, root bool) *invPolicy
 	if next != nil && pol != nil && eng.flushIdx != nil && e.node != nil && len(pol.kidsOf) > 0 &&
 		slices.Contains(pol.kidsOf, e.node.Parent) {
 		if sets := eng.flushIdx.structSets(e.node, nil); len(sets) > 0 {
-			with := &invPolicy{kidsOf: next.kidsOf}
+			with := &invPolicy{kidsOf: next.kidsOf, idx: next.idx}
 			with.sets = append(append(with.sets, next.sets...), sets...)
 			next = with
 		}
@@ -634,7 +806,7 @@ func (eng *StyleEngine) childPolicyOwn(e *El, pol *invPolicy, root bool) *invPol
 	if pol == nil && !root {
 		return nil
 	}
-	next := &invPolicy{}
+	next := &invPolicy{idx: eng.flushIdx}
 	if pol != nil {
 		next.sets = append(next.sets, pol.sets...)
 		next.kidsOf = append(next.kidsOf, pol.kidsOf...)
@@ -649,7 +821,12 @@ func (eng *StyleEngine) childPolicyOwn(e *El, pol *invPolicy, root bool) *invPol
 			continue
 		}
 		if f == "p:empty" {
-			continue // its siblings: rootPolicy
+			// Below e what reads its emptiness (`.x:not(:empty) .y`); its
+			// siblings: rootPolicy.
+			if s := eng.flushIdx.structBy[":empty"]; s != nil {
+				next.sets = append(next.sets, s)
+			}
+			continue
 		}
 		if s := eng.flushIdx.sets[f]; s != nil {
 			next.sets = append(next.sets, s)
@@ -670,7 +847,7 @@ func (eng *StyleEngine) rootPolicy(e *El) *invPolicy {
 	if eng.flushIdx == nil {
 		return nil
 	}
-	next := &invPolicy{}
+	next := &invPolicy{idx: eng.flushIdx}
 	for _, k := range e.elementKids {
 		ke, ok := k.(*El)
 		if !ok {
@@ -697,15 +874,16 @@ func (eng *StyleEngine) rootPolicy(e *El) *invPolicy {
 				if e.node != nil {
 					next.kidsOf = append(next.kidsOf, e.node)
 				}
-				for _, k := range [...]string{":empty", "*"} {
-					if s := eng.flushIdx.structBy[k]; s != nil {
-						next.sets = append(next.sets, s)
-					}
+				if s := eng.flushIdx.structBy[":empty"]; s != nil {
+					next.sets = append(next.sets, s)
 				}
 				continue
 			}
-			if s := eng.flushIdx.sets[f]; s != nil {
+			if s := eng.flushIdx.sibSets[f]; s != nil {
 				next.sets = append(next.sets, s)
+				if debugStyle && os.Getenv("QUI_DEBUG_STYLE_SETS") != "" {
+					fmt.Fprintf(os.Stderr, "style: sibling set %s of <%s> universal=%v classes=%d tags=%d ids=%d univAnc=%d\n", f, ke.tag, s.universal, len(s.classes), len(s.tags), len(s.ids), len(s.univAnc))
+				}
 			}
 		}
 	}

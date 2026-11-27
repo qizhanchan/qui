@@ -119,10 +119,14 @@ func (l SelectorList) MatchesForState(e, hover, focus *El) bool {
 // one that is not an element (a shadow root), leaves :scope matching the
 // document element only, as in Chrome.
 func (l SelectorList) MatchesInScope(e, scope, hover, focus *El) bool {
-	if e == nil || e.isTextSeg() || e.tag == "#comment" || e.node == nil {
-		return false
-	}
-	st := selectorState{hover: e.Hovering(), focus: e.Focused(), active: e.Pressed(), focusVisible: e.FocusVisibleNow()}
+	return l.matchesWith(e, queryState(scope, hover, focus))
+}
+
+// queryState is the part of a DOM query's selector state that is the same
+// for every element tested: the scoping root and the hover / focus chains.
+// querySelectorAll over a document built it again for each element.
+func queryState(scope, hover, focus *El) selectorState {
+	var st selectorState
 	if scope != nil && scope.node != nil && scope.node.Tag != "#shadow-root" && !scope.isTextSeg() {
 		st.scopeRoot = scope.node
 	}
@@ -135,6 +139,15 @@ func (l SelectorList) MatchesInScope(e, scope, hover, focus *El) bool {
 			st.focusNodes = append(st.focusNodes, p.node)
 		}
 	}
+	return st
+}
+
+// matchesWith tests e with the query-wide state st (queryState).
+func (l SelectorList) matchesWith(e *El, st selectorState) bool {
+	if e == nil || e.isTextSeg() || e.tag == "#comment" || e.node == nil {
+		return false
+	}
+	st.hover, st.focus, st.active, st.focusVisible = e.Hovering(), e.Focused(), e.Pressed(), e.FocusVisibleNow()
 	st.hover = st.hover || nodeIn(st.hoverNodes, e.node)
 	st.focus = st.focus || nodeIn(st.focusedNodes, e.node)
 	st.focusWithin = e.focusWithin() || nodeIn(st.focusNodes, e.node)
@@ -156,6 +169,7 @@ func (l SelectorList) QueryAll(root *El, limit int) []*El {
 // root is the scoping root: `:scope > li` finds root's li children.
 func (l SelectorList) QueryAllForState(root *El, limit int, hover, focus *El) []*El {
 	var out []*El
+	st := queryState(root, hover, focus)
 	var walk func(e *El) bool
 	walk = func(e *El) bool {
 		for _, k := range e.elementKids {
@@ -163,7 +177,7 @@ func (l SelectorList) QueryAllForState(root *El, limit int, hover, focus *El) []
 			if !ok || ke.isTextSeg() {
 				continue
 			}
-			if l.MatchesInScope(ke, root, hover, focus) {
+			if l.matchesWith(ke, st) {
 				out = append(out, ke)
 				if limit > 0 && len(out) >= limit {
 					return false

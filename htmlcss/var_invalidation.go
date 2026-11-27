@@ -93,6 +93,50 @@ func diffPropNames(a, b *propTable, max int) (names []string, ok bool) {
 	return names, true
 }
 
+// diffOverBases is diffPropNames for a over aBase and b over bBase — each
+// the base itself or one layer of own declarations on it — where the bases
+// differ in baseNames only. ok is false when a table is not such a layer
+// (flattened) or more than max names differ.
+func diffOverBases(a, aBase, b, bBase *propTable, baseNames []string, max int) (names []string, ok bool) {
+	over := func(t, base *propTable) bool { return t == base || t != nil && t.parent == base }
+	if !over(a, aBase) || !over(b, bBase) {
+		return nil, false
+	}
+	check := func(k string) bool {
+		if slices.Contains(names, k) {
+			return true
+		}
+		va, oka := a.get(k)
+		vb, okb := b.get(k)
+		if oka != okb || va != vb {
+			names = append(names, k)
+		}
+		return len(names) <= max
+	}
+	for _, k := range baseNames {
+		if !check(k) {
+			return nil, false
+		}
+	}
+	for _, tb := range [2][2]*propTable{{a, aBase}, {b, bBase}} {
+		if tb[0] == tb[1] {
+			continue
+		}
+		for k := range tb[0].own {
+			if !check(k) {
+				return nil, false
+			}
+		}
+		for k := range tb[0].gone {
+			if !check(k) {
+				return nil, false
+			}
+		}
+	}
+	slices.Sort(names)
+	return names, true
+}
+
 // varNamesIn appends the custom property names text substitutes: every
 // `--name` after a `var(`.
 func varNamesIn(text string, out []string) []string {
@@ -234,11 +278,28 @@ func (eng *StyleEngine) noteVarChange(e *El, oldParent, parent, prev, cs *Comput
 	if !eng.scoped || eng.flushIdx == nil || prev == nil || cs == nil || prev == cs || eng.containerRestyling {
 		return
 	}
-	if prev.customProps == cs.customProps || propTablesEqual(prev.customProps, cs.customProps) {
+	if prev.customProps == cs.customProps {
+		return
+	}
+	// Below a change that is itself only custom properties, an element's
+	// tables are its own few declarations over its parent's: what differs
+	// is among the parent's changed names and its own. Comparing the whole
+	// tables instead walked the root's 1,500 properties for every element
+	// restyled under it — the 0.1 s of a `--header-height` set on <html>.
+	var names []string
+	known := false
+	up := eng.varRebased[parent]
+	if up != nil && oldParent != nil && parent != nil && oldParent != parent && oldParent == up.old {
+		names, known = diffOverBases(prev.customProps, oldParent.customProps, cs.customProps, parent.customProps, up.names, maxVarChangeNames)
+		if known && len(names) == 0 {
+			return // the same properties
+		}
+	}
+	if !known && propTablesEqual(prev.customProps, cs.customProps) {
 		return
 	}
 	if oldParent != parent {
-		if up := eng.varRebased[parent]; up == nil || !eng.sameInput(oldParent, up.old) {
+		if up == nil || !eng.sameInput(oldParent, up.old) {
 			if !eng.parentEquivalent(oldParent, parent) {
 				return
 			}
@@ -247,9 +308,12 @@ func (eng *StyleEngine) noteVarChange(e *El, oldParent, parent, prev, cs *Comput
 	if !eng.childrenUnaffectedProps(prev, cs) {
 		return
 	}
-	names, ok := diffPropNames(prev.customProps, cs.customProps, maxVarChangeNames)
-	if !ok || len(names) == 0 {
-		return
+	if !known {
+		var ok bool
+		names, ok = diffPropNames(prev.customProps, cs.customProps, maxVarChangeNames)
+		if !ok || len(names) == 0 {
+			return
+		}
 	}
 	if eng.varRebased == nil {
 		eng.varRebased = map[*ComputedStyle]*varChange{}
@@ -306,7 +370,7 @@ func rebaseTable(t, oldBase, newBase *propTable) (*propTable, bool) {
 // state variants') re-based from the parent style it was computed against
 // onto parent, or nil when e has to be recomputed. Every other computed
 // value is shared with the old style.
-func (eng *StyleEngine) rebaseVars(e *El, parent *ComputedStyle, vc *varChange) *ComputedStyle {
+func (eng *StyleEngine) rebaseVars(e *El, parent *ComputedStyle, vc *varChange) (rebased *ComputedStyle) {
 	if eng.varDependent(e, vc) {
 		return nil
 	}
@@ -317,6 +381,21 @@ func (eng *StyleEngine) rebaseVars(e *El, parent *ComputedStyle, vc *varChange) 
 		oldBase = e.cascadeParent.customProps
 	}
 	newBase := parent.customProps
+	// Elements share styles (style_share.go), and what one of them is
+	// re-based to depends only on the style and the two tables: the rows
+	// of a table get one copy between them, not one each — a custom
+	// property set on <html> copied 4,000 styles (with their variants)
+	// to change a pointer in each.
+	key := rebaseKey{e.lastCS, oldBase, newBase, parent.customPropsID}
+	if cs, ok := eng.rebaseMemo[key]; ok {
+		return cs
+	}
+	defer func() {
+		if eng.rebaseMemo == nil {
+			eng.rebaseMemo = map[rebaseKey]*ComputedStyle{}
+		}
+		eng.rebaseMemo[key] = rebased
+	}()
 	var done [8][2]*ComputedStyle
 	nDone := 0
 	var rebase func(cs *ComputedStyle, top bool) *ComputedStyle
@@ -371,4 +450,12 @@ func (eng *StyleEngine) rebaseVars(e *El, parent *ComputedStyle, vc *varChange) 
 // child's cascadeParent when its parent comes out equivalent).
 func (eng *StyleEngine) sameInput(have, old *ComputedStyle) bool {
 	return have == old || have != nil && old != nil && eng.parentEquivalent(have, old)
+}
+
+// rebaseKey names a re-based style: the style, the table it was built
+// over and the one it is moved onto.
+type rebaseKey struct {
+	cs               *ComputedStyle
+	oldBase, newBase *propTable
+	newID            *byte // the new table's identity (customPropsID)
 }

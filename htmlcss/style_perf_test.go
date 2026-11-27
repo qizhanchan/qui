@@ -402,3 +402,47 @@ func structuralKeyed(t *testing.T, css string, empty bool) {
 		t.Errorf("b after .hd filled again = %+v, want red", c)
 	}
 }
+
+// A child list change re-matches a child only where a positional rule's
+// subject can be that child, and a nameless positional element is found
+// through its parent (`.group > :first-child b`).
+func TestChildListChangeRestylesOnlyPositionalChildren(t *testing.T) {
+	css := `.group > :first-child b { color: #ff0000 } li:first-child { color: #00ff00 } b { color: #000000 }
+		.a[data-x] ~ .z { color: #0000ff } .wrap:has(.q) { color: #000000 }`
+	eng, _, s1, s2, p1, _, _, _ := scopedFixture(t, css)
+	b := eng.NewEl("b")
+	b.SetTextContent("x")
+	p1.SetElementChildren([]qui.Widget{b})
+	s1.SetClass("group")
+	eng.FlushPendingStyles()
+	if c := b.lastCS.Color; c.R < 0.9 {
+		t.Fatalf("b under .group > :first-child = %+v, want red", c)
+	}
+	// No positional rule's subject can be a <p>: its siblings keep their
+	// styles when the list grows.
+	before := eng.styled
+	extra := eng.NewEl("p")
+	extra.SetTextContent("five")
+	s2.SetElementChildren(append(append([]qui.Widget(nil), s2.elementKids...), extra))
+	eng.FlushPendingStyles()
+	if n := eng.styled - before; n > 3 {
+		t.Errorf("appending a <p> restyled %d elements, want the new one (and its list)", n)
+	}
+	// The nameless first child of .group changes: what is below the old
+	// one follows.
+	first := eng.NewEl("p")
+	first.SetTextContent("zero")
+	s1.SetElementChildren(append([]qui.Widget{first}, s1.elementKids...))
+	eng.FlushPendingStyles()
+	if c := b.lastCS.Color; c.R > 0.1 {
+		t.Errorf("b after its parent stopped being the first child = %+v, want black", c)
+	}
+	// What attribute mutations ask of the selectors.
+	ix := eng.selIndex()
+	if !ix.attrs["data-x"] || ix.attrs["data-y"] || !ix.hasClasses["q"] || ix.hasClasses["wrap"] {
+		t.Errorf("selIndex: attrs=%v hasClasses=%v", ix.attrs, ix.hasClasses)
+	}
+	if !eng.mentionsAttr("data-x") || eng.hasAttrInHas("data-x") {
+		t.Errorf("mentionsAttr / hasAttrInHas disagree with the sheet")
+	}
+}

@@ -2,10 +2,82 @@ package htmlcss
 
 import "strings"
 
+// selIndex is what attribute mutations ask of the selectors, gathered
+// once per sheet: which attributes any selector reads, and which
+// attributes, classes and ids appear inside a :has() argument. Each
+// question used to walk every rule of the sheet — 30,000 on a GitHub page
+// — for every setAttribute and className a script made: a tenth of the
+// time of a script that fills a diff with highlighted lines.
+type selIndex struct {
+	sheet       *Stylesheet
+	rules, fw   int
+	attrs       map[string]bool
+	hasAttrs    map[string]bool
+	hasClasses  map[string]bool
+	hasIDs      map[string]bool
+	hasAnything bool
+}
+
+func (eng *StyleEngine) selIndex() *selIndex {
+	nRules := 0
+	if eng.sheet != nil {
+		nRules = len(eng.sheet.Rules)
+	}
+	frameworkCSS.mu.RLock()
+	defer frameworkCSS.mu.RUnlock()
+	if ix := eng.selIdx; ix != nil && ix.sheet == eng.sheet && ix.rules == nRules && ix.fw == len(frameworkCSS.rules) {
+		return ix
+	}
+	ix := &selIndex{sheet: eng.sheet, rules: nRules, fw: len(frameworkCSS.rules),
+		attrs: map[string]bool{}, hasAttrs: map[string]bool{}, hasClasses: map[string]bool{}, hasIDs: map[string]bool{}}
+	var walk func(sels []Selector, inHas bool)
+	walk = func(sels []Selector, inHas bool) {
+		for i := range sels {
+			for j := range sels[i].parts {
+				c := &sels[i].parts[j].sel
+				for _, a := range c.attrs {
+					ix.attrs[a.name] = true
+					if inHas {
+						ix.hasAttrs[a.name] = true
+					}
+				}
+				if inHas {
+					ix.hasAnything = true
+					if c.id != "" {
+						ix.hasIDs[c.id] = true
+					}
+					for _, class := range c.classes {
+						ix.hasClasses[class] = true
+					}
+				}
+				for _, p := range c.pseudos {
+					if len(p.args) > 0 {
+						walk(p.args, inHas || p.kind == pseudoHas)
+					}
+				}
+			}
+		}
+	}
+	if eng.sheet != nil {
+		for i := range eng.sheet.Rules {
+			walk(eng.sheet.Rules[i].Selectors, false)
+		}
+	}
+	for i := range frameworkCSS.rules {
+		walk(frameworkCSS.rules[i].Selectors, false)
+	}
+	eng.selIdx = ix
+	return ix
+}
+
 // Identity changes only invalidate ancestors if a :has() argument actually
 // refers to an old or new class/id. Other selectors keep a local parent walk.
 func (eng *StyleEngine) hasIdentityInHas(e *El, name string, previous []string) bool {
 	if name != "class" && name != "id" {
+		return false
+	}
+	ix := eng.selIndex()
+	if !ix.hasAnything {
 		return false
 	}
 	old := ""
@@ -13,65 +85,23 @@ func (eng *StyleEngine) hasIdentityInHas(e *El, name string, previous []string) 
 		old = previous[0]
 	}
 	value, _ := e.readAttr(name)
-	mentions := func(key string) bool {
-		if name == "id" {
-			return key == old || key == value
-		}
-		for _, v := range strings.Fields(old + " " + value) {
-			if v == key {
+	if name == "id" {
+		return ix.hasIDs[old] || ix.hasIDs[value]
+	}
+	if len(ix.hasClasses) == 0 {
+		return false
+	}
+	for _, v := range [2]string{old, value} {
+		for len(v) > 0 {
+			v = strings.TrimLeft(v, " \t\n\r\f")
+			k := strings.IndexAny(v, " \t\n\r\f")
+			if k < 0 {
+				k = len(v)
+			}
+			if k > 0 && ix.hasClasses[v[:k]] {
 				return true
 			}
-		}
-		return false
-	}
-	var args func([]Selector) bool
-	args = func(sels []Selector) bool {
-		for _, sel := range sels {
-			for _, part := range sel.parts {
-				if name == "id" && part.sel.id != "" && mentions(part.sel.id) {
-					return true
-				}
-				if name == "class" {
-					for _, class := range part.sel.classes {
-						if mentions(class) {
-							return true
-						}
-					}
-				}
-				for _, pseudo := range part.sel.pseudos {
-					if args(pseudo.args) {
-						return true
-					}
-				}
-			}
-		}
-		return false
-	}
-	var has func([]Selector) bool
-	has = func(sels []Selector) bool {
-		for _, sel := range sels {
-			for _, part := range sel.parts {
-				for _, pseudo := range part.sel.pseudos {
-					if pseudo.kind == pseudoHas && args(pseudo.args) || has(pseudo.args) {
-						return true
-					}
-				}
-			}
-		}
-		return false
-	}
-	if eng.sheet != nil {
-		for _, rule := range eng.sheet.Rules {
-			if has(rule.Selectors) {
-				return true
-			}
-		}
-	}
-	frameworkCSS.mu.RLock()
-	defer frameworkCSS.mu.RUnlock()
-	for _, rule := range frameworkCSS.rules {
-		if has(rule.Selectors) {
-			return true
+			v = v[k:]
 		}
 	}
 	return false
