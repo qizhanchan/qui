@@ -257,6 +257,7 @@ type El struct {
 	// inherited from (invalidation sets compare it with the next one).
 	cascadeParent *ComputedStyle
 	checkedDirty  bool // checkedness set by the user or a script: the attribute no longer drives it
+	ceUndefined   bool // an un-upgraded custom element (custom element state "undefined"): not :defined
 	selectedIdx   int
 	selectedSet   bool
 	// Autocomplete state for `<input list=…>` (see datalist.go).
@@ -1136,6 +1137,18 @@ func (e *El) setCheckedState(on bool) {
 	e.checked = on
 	e.markDirty()
 	e.formStateChanged()
+}
+
+// SetCustomElementUndefined records the element's custom element state
+// for :defined (HTML §4.13.4): a scripting host marks an autonomous custom
+// element undefined when it is created without a definition and defined
+// once upgraded. Elements never marked are defined.
+func (e *El) SetCustomElementUndefined(undefined bool) {
+	if e.ceUndefined == undefined {
+		return
+	}
+	e.ceUndefined = undefined
+	e.markDirty()
 }
 
 // Checked is a checkbox or radio's current checkedness.
@@ -2530,6 +2543,20 @@ func (e *El) InputValue() string {
 	if e.isColorInput() {
 		return e.colorValue
 	}
+	if e.tag == "input" {
+		// Value modes "default" and "default/on" (HTML §4.10.5.4): the
+		// value IDL attribute reads the content attribute. GitHub batches
+		// commit badges / check rollups from <input type=hidden> values.
+		switch strings.ToLower(strings.TrimSpace(e.attrs["type"])) {
+		case "hidden", "submit", "reset", "button", "image":
+			return e.attrs["value"]
+		case "checkbox", "radio":
+			if v, ok := e.attrs["value"]; ok {
+				return v
+			}
+			return "on"
+		}
+	}
 	switch w := e.backing.(type) {
 	case *widgets.Input:
 		return w.GetText()
@@ -2538,7 +2565,9 @@ func (e *El) InputValue() string {
 	case *widgets.Slider:
 		return strconv.FormatFloat(float64(w.Value), 'g', -1, 32)
 	}
-	return ""
+	// No live control yet (display:none, never laid out): the value is
+	// still the default value.
+	return e.attrs["value"]
 }
 
 // TextTarget implements qui.TextTargetProvider: a form element delegates
@@ -7425,6 +7454,15 @@ func (e *El) flexRowBaseline(cs *ComputedStyle) (float32, bool) {
 	var itemBase float32
 	if ke, ok := item.(*El); ok {
 		itemBase = ke.InlineBaseline()
+		if itemBase == 0 && ke.lastCS != nil && ke.lastCS.OverflowClip && !ke.overflowScroll &&
+			(ke.text != "" || ke.flowKids != nil || ke.textLabel != nil) {
+			// A flex item's baseline is its first line's even when it
+			// clips (css-flexbox-1 §8.5): the bottom-edge baseline of an
+			// overflow:hidden box is the inline-block rule. GitHub's
+			// `.Truncate-text { overflow: hidden }` file name made every
+			// diff file header 12px taller.
+			itemBase = ke.textTopBaseline(ke.lastCS)
+		}
 		if itemBase == 0 {
 			itemBase = qui.MeasureConstrained(item, qui.Size{}).H // synthesize at the item's border-box bottom
 		}

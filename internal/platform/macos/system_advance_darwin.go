@@ -10,7 +10,14 @@ static double quiSystemAdvance(const UInt16 *chars,int length,const UInt16 *name
  CFStringRef family=CFStringCreateWithCharacters(NULL,name,nameLength);
  CTFontRef font;
  if(nameLength>=6&&name[0]=='.'&&name[1]=='S'&&name[2]=='F'&&name[3]=='N'&&name[4]=='S'&&name[5]=='-') font=CTFontCreateUIFontForLanguage(kCTFontUIFontSystem,size,NULL);
- else font=CTFontCreateWithName(family,size,NULL);
+ else if(nameLength>0&&name[0]=='.'){CFRelease(family);return -1;} // hidden faces are not handed out by name (Core Text logs and substitutes Times)
+ else{
+  font=CTFontCreateWithName(family,size,NULL);
+  // Core Text substitutes another face (Times) for names it will not
+  // hand out by name — hidden ".SFNSMono-Regular" among them. Measuring
+  // that face put ui-monospace text at proportional widths; decline.
+  if(font){CFStringRef ps=CTFontCopyPostScriptName(font);int same=ps&&CFStringCompare(ps,family,0)==kCFCompareEqualTo;if(ps)CFRelease(ps);if(!same){CFRelease(font);font=NULL;}}
+ }
  CFRelease(family);
  if(!font)return -1;
  if(italic){CTFontRef slanted=CTFontCreateCopyWithSymbolicTraits(font,size,NULL,kCTFontItalicTrait,kCTFontItalicTrait);if(slanted){CFRelease(font);font=slanted;}}

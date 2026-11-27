@@ -103,7 +103,6 @@ var domLayoutAllowlist = []domLayoutAllow{
 	{"percent", "m5", "w", "03:5", "in-flow percentage margin resolves against 0 (margin: 0 5%)"},
 	{"percent", "mw*", "w", "03:1", "max-width: calc(%) / min(%) resolves against 0 at cascade time (and becomes the 1/1024 zero sentinel)"},
 	{"percent", "lcalc", "x", "03:1", "inset calc(50% - 100px) resolves its percentage against 0"},
-	{"percent", "tneg", "y", "03:1", "a negative percentage inset (top: -50%) is dropped"},
 	{"percent", "rel*", "x", "03:15", "position: relative ignores percentage insets (left: 10%)"},
 	{"percent", "relt", "y", "03:15", "position: relative ignores percentage insets (top: 10%)"},
 }
@@ -604,7 +603,7 @@ var domAllowBudget = map[string]int{
 	"01:M4":  0,
 	"01:M5":  0,
 	"01:M6":  0,
-	"03:1":   3,
+	"03:1":   2,
 	"03:15":  2,
 	"03:5":   8,
 	"04:G24": 1,

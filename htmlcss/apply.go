@@ -103,10 +103,14 @@ func inlineVAlignOf(cs *ComputedStyle) qui.InlineVAlign {
 		return qui.InlineMiddle
 	case "-webkit-baseline-middle":
 		return qui.InlineBaselineMiddle
-	case "top", "text-top":
+	case "top":
 		return qui.InlineTop
-	case "bottom", "text-bottom":
+	case "bottom":
 		return qui.InlineBottom
+	case "text-top":
+		return qui.InlineTextTop
+	case "text-bottom":
+		return qui.InlineTextBottom
 	default:
 		return qui.InlineBaseline
 	}
@@ -370,6 +374,11 @@ func applyPositioning(box positionedBox, cs *ComputedStyle, forceContainingBlock
 		if cs.HasBottom {
 			absolutePosition.Bottom, anchor = cs.Bottom, anchor|qui.AnchorBottom
 		}
+		// Percentages resolve against the sticky view rectangle (the
+		// scrollport), in qui.StickyRect: GitHub's PR header is
+		// `sticky; top: -100%` — it scrolls away, not pins at 0.
+		absolutePosition.TopPct, absolutePosition.RightPct = cs.InsetPct[0], cs.InsetPct[1]
+		absolutePosition.BottomPct, absolutePosition.LeftPct = cs.InsetPct[2], cs.InsetPct[3]
 		absolutePosition.Anchor = anchor
 	case "absolute", "fixed":
 		// Out of flow; positioned relative to the nearest positioned ancestor

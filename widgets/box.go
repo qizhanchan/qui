@@ -994,15 +994,11 @@ func (b *Box) paintDecorations(canvas Canvas, bounds Rect) {
 	}
 	for i := len(st.ExtraShadows) - 1; i >= 0; i-- {
 		if sh := st.ExtraShadows[i]; !sh.IsZero() && !sh.Inset {
-			canvas.DrawShadow(bounds, radius, ElevationSpec{
-				X: sh.X, Y: sh.Y, Blur: sh.Blur, Spread: sh.Spread, Opacity: 1, Knockout: true,
-			}, sh.Color)
+			b.drawOutsetShadow(canvas, bounds, st, radius, sh)
 		}
 	}
 	if sh := st.Shadow; !sh.IsZero() && !sh.Inset {
-		canvas.DrawShadow(bounds, radius, ElevationSpec{
-			X: sh.X, Y: sh.Y, Blur: sh.Blur, Spread: sh.Spread, Opacity: 1, Knockout: true,
-		}, sh.Color)
+		b.drawOutsetShadow(canvas, bounds, st, radius, sh)
 	}
 	if shadowDepth >= 0 {
 		// An outset shadow is clipped outside the original border box even
@@ -1129,6 +1125,45 @@ func (b *Box) paintBorder(canvas Canvas, bounds Rect, st *Style, border Color, b
 			canvas.StrokeRect(bounds, border, borderSize)
 		}
 	}
+}
+
+// drawOutsetShadow paints one outset box-shadow layer following the box's
+// used corners (css-backgrounds-3 §7.1.1): the shadow shape is the border
+// box grown by the spread, each radius grown with it. A uniform circular
+// radius — percentage radii included, `border-radius: 50%` on a square
+// avatar — goes through DrawShadow; other shapes with no blur are filled
+// as a path (the outside-only cut happens in the caller's layer).
+func (b *Box) drawOutsetShadow(canvas Canvas, bounds Rect, st *Style, radius float32, sh ShadowStyle) {
+	if b.BorderRadii != nil || !st.Corners.IsZero() {
+		x, y := b.outerRadii(bounds, st, radius)
+		uniform := true
+		for i := range x {
+			if absf(x[i]-x[0]) > 0.01 || absf(y[i]-x[0]) > 0.01 {
+				uniform = false
+			}
+		}
+		switch {
+		case uniform:
+			radius = x[0]
+		case sh.Blur <= 0:
+			r := Rect{X: bounds.X + sh.X - sh.Spread, Y: bounds.Y + sh.Y - sh.Spread, W: bounds.W + 2*sh.Spread, H: bounds.H + 2*sh.Spread}
+			if r.W <= 0 || r.H <= 0 {
+				return
+			}
+			for i := range x {
+				if x[i] > 0 && y[i] > 0 {
+					x[i], y[i] = max(x[i]+sh.Spread, 0), max(y[i]+sh.Spread, 0)
+				}
+			}
+			canvas.DrawShape(ShapePath{Path: ellipticalRRectPath(r, x, y)}, Paint{Color: sh.Color, AntiAlias: true})
+			return
+		default:
+			radius = min(min(x[0], x[1]), min(x[2], x[3]))
+		}
+	}
+	canvas.DrawShadow(bounds, radius, ElevationSpec{
+		X: sh.X, Y: sh.Y, Blur: sh.Blur, Spread: sh.Spread, Opacity: 1, Knockout: true,
+	}, sh.Color)
 }
 
 // outerRadii returns the used corner radii of the border box (TL, TR,

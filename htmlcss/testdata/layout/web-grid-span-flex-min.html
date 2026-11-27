@@ -1,0 +1,20 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: GoRegular; src: url("../../../widgets/scripts/web/go-regular.ttf"); }
+body { margin: 0; padding: 0; font: 16px/20px GoRegular; }
+/* GitHub's PageHeader: an item spanning a flexible track has an automatic
+   minimum size of 0 (css-grid-2 §6.6), so its content does not grow the
+   1fr column and squeeze the title's auto column. */
+.g { display: grid; width: 600px; grid-template-columns: auto auto auto auto 1fr;
+  grid-template-areas: "la bc ta tr ac" "d d d d d"; }
+#t { grid-area: ta; background: #cfc; }
+#d { grid-area: d; display: flex; background: #ccf; }
+#d > span { white-space: nowrap; }
+.h { display: grid; width: 600px; grid-template-columns: auto 1fr; margin-top: 10px; }
+#t2 { background: #cfc; }
+#d2 { grid-column: 1 / -1; display: flex; background: #ccf; }
+#d2 > span { white-space: nowrap; }
+</style></head><body>
+<div class="g" id="g"><div id="t">a title about three hundred px wide</div><div id="d"><span>a long unbreakable description that is wider than four hundred px</span></div></div>
+<div class="h" id="h"><div id="t2">second title here</div><div id="d2"><span>another long unbreakable description much wider than the title is</span></div></div>
+</body></html>

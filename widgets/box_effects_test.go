@@ -84,3 +84,27 @@ func TestLabelTextShadowPaints(t *testing.T) {
 		t.Errorf("PaintBounds %v should cover the shadow offset", pb)
 	}
 }
+
+// An outset box-shadow follows percentage corner radii: a 1px spread ring
+// around a `border-radius: 50%` avatar stays a circle, not a square.
+func TestBoxShadowFollowsPercentRadii(t *testing.T) {
+	box := NewBox(nil)
+	box.Style().Background = Color{G: 1, A: 1}
+	box.Style().Shadow = ShadowStyle{Spread: 2, Color: Color{R: 1, A: 1}}
+	box.BorderPath = func(b Rect, inset float32) *Path {
+		return NewPath().AddOval(b.Inset(Insets{Top: inset, Right: inset, Bottom: inset, Left: inset}))
+	}
+	box.BorderRadii = func(b Rect) (x, y [4]float32) {
+		r := b.W / 2
+		return [4]float32{r, r, r, r}, [4]float32{r, r, r, r}
+	}
+	box.Layout(Rect{X: 10, Y: 10, W: 40, H: 40})
+	img, c := whiteCanvas(60, 60)
+	box.Draw(c)
+	if p := img.RGBAAt(9, 9); p.G != 255 || p.B != 255 {
+		t.Errorf("corner outside the ring = %v, want white", p)
+	}
+	if p := img.RGBAAt(30, 9); p.R < 200 || p.G > 60 {
+		t.Errorf("ring above the top edge = %v, want red", p)
+	}
+}

@@ -3,6 +3,7 @@ package htmlcss
 import (
 	"fmt"
 	"html"
+	"strconv"
 	"strings"
 
 	"github.com/qizhanchan/qui"
@@ -139,7 +140,13 @@ func writeSVGNode(b *strings.Builder, n *Node, root bool) {
 	b.WriteByte('>')
 }
 
-func writeSVGEl(b *strings.Builder, e *El, root bool) {
+func writeSVGEl(b *strings.Builder, e *El, root bool) { writeSVGElIn(b, e, root, false, 0) }
+
+// writeSVGElIn serializes e. clone marks a subtree copied in by a <use>:
+// it inherits from the <use> (SVG 2 §5.6.2), so its elements carry only
+// their own attributes, not the computed style of where they live (a
+// hidden sprite <svg>). depth bounds <use> chains.
+func writeSVGElIn(b *strings.Builder, e *El, root, clone bool, depth int) {
 	switch {
 	case e.isTextSeg():
 		b.WriteString(html.EscapeString(e.text))
@@ -147,10 +154,35 @@ func writeSVGEl(b *strings.Builder, e *El, root bool) {
 	case e.tag == "#comment":
 		return
 	}
+	if e.tag == "use" && depth < 8 && writeSVGUse(b, e, clone, depth) {
+		return
+	}
 	b.WriteByte('<')
 	b.WriteString(svgTag(e.tag))
+	writeSVGAttrs(b, e, root, clone, nil)
+	if _, ok := e.readAttr("xmlns"); root && !ok {
+		writeSVGAttr(b, "xmlns", "http://www.w3.org/2000/svg")
+	}
+	b.WriteByte('>')
+	if e.text != "" {
+		b.WriteString(html.EscapeString(e.text))
+	}
+	for _, k := range e.elementKids {
+		if c, ok := k.(*El); ok {
+			writeSVGElIn(b, c, false, clone, depth)
+		}
+	}
+	b.WriteString("</")
+	b.WriteString(svgTag(e.tag))
+	b.WriteByte('>')
+}
+
+// writeSVGAttrs writes e's attributes (but those skip names) and its
+// style: the style attribute plus, outside a <use> copy, the computed
+// paint the document's cascade gave it.
+func writeSVGAttrs(b *strings.Builder, e *El, root, clone bool, skip func(string) bool) {
 	for _, k := range e.AttrNames() {
-		if k == "style" {
+		if k == "style" || skip != nil && skip(k) {
 			continue
 		}
 		v, _ := e.readAttr(k)
@@ -166,7 +198,7 @@ func writeSVGEl(b *strings.Builder, e *El, root bool) {
 		writeSVGAttr(b, k, v)
 	}
 	style, _ := e.readAttr("style")
-	if cs := e.lastCS; cs != nil {
+	if cs := e.lastCS; cs != nil && !clone {
 		// Page selectors and custom properties belong to the document's
 		// CSS engine. Pass their computed paint values to the SVG renderer.
 		style += ";color:" + colorCSS(cs.Color)
@@ -189,21 +221,85 @@ func writeSVGEl(b *strings.Builder, e *El, root bool) {
 	if style != "" {
 		writeSVGAttr(b, "style", style)
 	}
-	if _, ok := e.readAttr("xmlns"); root && !ok {
-		writeSVGAttr(b, "xmlns", "http://www.w3.org/2000/svg")
+}
+
+// writeSVGUse writes a <use href="#id"> as a <g> holding a copy of the
+// element it references anywhere in the document (SVG 2 §5.6): icon
+// sprites keep their <symbol>s in a separate hidden <svg>. The <g> takes
+// the <use>'s attributes and style, translated by x / y; a <symbol> maps
+// its viewBox onto the <use>'s width / height (else its own, else the
+// whole viewport) as preserveAspectRatio xMidYMid meet. False when the
+// reference does not resolve.
+func writeSVGUse(b *strings.Builder, e *El, clone bool, depth int) bool {
+	href, ok := e.readAttr("href")
+	if !ok {
+		href, ok = e.readAttr("xlink:href")
 	}
-	b.WriteByte('>')
-	if e.text != "" {
-		b.WriteString(html.EscapeString(e.text))
+	href = strings.TrimSpace(href)
+	if !ok || !strings.HasPrefix(href, "#") || len(href) < 2 {
+		return false
 	}
-	for _, k := range e.elementKids {
-		if c, ok := k.(*El); ok {
-			writeSVGEl(b, c, false)
+	target := e.findByID(href[1:])
+	if target == nil || target == e || svgContains(target, e) {
+		return false
+	}
+	x, y := svgNumAttr(e, "x"), svgNumAttr(e, "y")
+	transform, _ := e.readAttr("transform")
+	if x != 0 || y != 0 {
+		transform = strings.TrimSpace(transform + fmt.Sprintf(" translate(%g %g)", x, y))
+	}
+	if target.tag == "symbol" {
+		if vb := parseViewBoxAttr(target); vb[2] > 0 && vb[3] > 0 {
+			w, h := svgNumAttr(e, "width"), svgNumAttr(e, "height")
+			if w <= 0 {
+				w = svgNumAttr(target, "width")
+			}
+			if h <= 0 {
+				h = svgNumAttr(target, "height")
+			}
+			if root := e.InlineSVGRoot(); root != nil && (w <= 0 || h <= 0) {
+				rvb := parseViewBoxAttr(root)
+				rw, rh := rvb[2], rvb[3]
+				if rw <= 0 || rh <= 0 {
+					rw, rh = svgNumAttr(root, "width"), svgNumAttr(root, "height")
+				}
+				if w <= 0 {
+					w = rw
+				}
+				if h <= 0 {
+					h = rh
+				}
+			}
+			if w > 0 && h > 0 {
+				s := min(w/vb[2], h/vb[3])
+				tx, ty := (w-vb[2]*s)/2-vb[0]*s, (h-vb[3]*s)/2-vb[1]*s
+				transform = strings.TrimSpace(transform + fmt.Sprintf(" translate(%g %g) scale(%g)", tx, ty, s))
+			}
 		}
 	}
-	b.WriteString("</")
-	b.WriteString(svgTag(e.tag))
+	b.WriteString("<g")
+	if transform != "" {
+		writeSVGAttr(b, "transform", transform)
+	}
+	writeSVGAttrs(b, e, false, clone, func(k string) bool {
+		switch k {
+		case "href", "xlink:href", "x", "y", "width", "height", "transform", "id":
+			return true
+		}
+		return false
+	})
 	b.WriteByte('>')
+	if target.tag == "symbol" {
+		for _, k := range target.elementKids {
+			if c, ok := k.(*El); ok {
+				writeSVGElIn(b, c, false, true, depth+1)
+			}
+		}
+	} else {
+		writeSVGElIn(b, target, false, true, depth+1)
+	}
+	b.WriteString("</g>")
+	return true
 }
 
 // resolveAttrVars substitutes var() in an attribute value from the
@@ -276,4 +372,53 @@ func (e *El) refreshSVGStyles() {
 	e.setInlineSVGMarkup(markup)
 	e.ensureImg(e.lastCS)
 	e.syncChildren()
+}
+
+// svgNumAttr reads a plain number (or px length) attribute; 0 when absent
+// or not a number (percentages included).
+func svgNumAttr(e *El, name string) float64 {
+	v, ok := e.readAttr(name)
+	if !ok {
+		return 0
+	}
+	f, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(v), "px"), 64)
+	if err != nil {
+		return 0
+	}
+	return f
+}
+
+// parseViewBoxAttr reads e's viewBox as min-x, min-y, width, height
+// (zeros when absent or malformed).
+func parseViewBoxAttr(e *El) [4]float64 {
+	var vb [4]float64
+	v, ok := e.readAttr("viewBox")
+	if !ok {
+		v, ok = e.readAttr("viewbox")
+	}
+	if !ok {
+		return vb
+	}
+	f := strings.FieldsFunc(v, func(r rune) bool { return r == ' ' || r == ',' || r == '\t' || r == '\n' })
+	if len(f) != 4 {
+		return [4]float64{}
+	}
+	for i, p := range f {
+		n, err := strconv.ParseFloat(p, 64)
+		if err != nil {
+			return [4]float64{}
+		}
+		vb[i] = n
+	}
+	return vb
+}
+
+// svgContains reports whether a is d or one of its ancestors.
+func svgContains(a, d *El) bool {
+	for p := d; p != nil; p = p.elParent {
+		if p == a {
+			return true
+		}
+	}
+	return false
 }

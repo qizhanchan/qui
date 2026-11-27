@@ -1260,6 +1260,13 @@ func (e *El) ensureAnimator() {
 		return
 	}
 	win := e.Window()
+	// An inline element folded into an ancestor's run (a <span> of
+	// highlighted code) is no widget in the tree; its transitions tick in
+	// the window of the element whose run shows it. Without that, GitHub's
+	// `.pl-k { transition: color .08s }` froze at its start color.
+	for p := e.elParent; win == nil && p != nil; p = p.elParent {
+		win = p.Window()
+	}
 	if win == nil {
 		return
 	}

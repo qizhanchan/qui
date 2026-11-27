@@ -44,6 +44,12 @@ const (
 	// baseline (vertical-align: -webkit-baseline-middle, what HTML's
 	// <img align=middle> maps to).
 	InlineBaselineMiddle
+	// InlineTextTop / InlineTextBottom align the box's top / bottom with
+	// the top / bottom of the parent's content area — its font's ascent
+	// above and descent below the baseline (vertical-align: text-top /
+	// text-bottom), not with the line box's edge.
+	InlineTextTop
+	InlineTextBottom
 )
 
 // InlineItem is one participant in an inline formatting context: either a run
@@ -810,6 +816,13 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 	// resolves them the same way (see lineBox).
 	scale, spacing := opts.LineHeightScale, opts.LineSpacing
 	toks := tokenizeInline(items, opts.PreserveWhitespace)
+	for i := range toks {
+		// text-top / text-bottom measure against the parent's font: the
+		// enclosing inline's, else the block's.
+		if t := &toks[i]; t.box && (t.valign == InlineTextTop || t.valign == InlineTextBottom) && t.font.Size <= 0 {
+			t.font = opts.BaseFont
+		}
+	}
 	// A style boundary is not a Unicode line-break opportunity. Preserve
 	// words and NBSP sequences split by markup, as well as nowrap spans.
 	joined := make([]bool, len(toks))
@@ -1351,6 +1364,18 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 	return out
 }
 
+// contentArea is a text-top / text-bottom box's parent content area: the
+// ascent above and descent below the baseline of the font it carries
+// (whole pixels where the layout rounds normal metrics, as Blink does).
+func (t inlineTok) contentArea(round bool) (ascent, descent float32) {
+	ascent, descent = inlineAscent(t.font), inlineDescent(t.font)
+	if round {
+		ascent = float32(math.Round(float64(ascent)))
+		descent = float32(math.Round(float64(descent)))
+	}
+	return ascent, descent
+}
+
 // aboveBelow returns the token's extent above and below the baseline. mid is
 // the reference font's ink-center offset above the baseline (used to size
 // vertical-align:middle boxes so the line grows symmetrically around them).
@@ -1367,6 +1392,12 @@ func (t inlineTok) aboveBelow(scale, spacing, mid float32, leadBelow, roundNorma
 				below = 0
 			}
 			return above, below
+		case InlineTextTop:
+			fa, _ := t.contentArea(roundNormal)
+			return fa, t.size.H - fa
+		case InlineTextBottom:
+			_, fd := t.contentArea(roundNormal)
+			return t.size.H - fd, fd
 		default: // baseline / top / bottom
 			if t.valign == InlineBaseline && t.baseline > 0 {
 				// Box aligned by its own text baseline: it extends `baseline`
@@ -1507,6 +1538,12 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 				by = baseline - asc
 			case InlineBottom:
 				by = baseline + desc - t.size.H
+			case InlineTextTop:
+				fa, _ := t.contentArea(opts.RoundNormalMetrics)
+				by = baseline - fa
+			case InlineTextBottom:
+				_, fd := t.contentArea(opts.RoundNormalMetrics)
+				by = baseline + fd - t.size.H
 			default:
 				if t.valign == InlineBaseline && t.baseline > 0 {
 					by = baseline - t.baseline // align the box's own baseline

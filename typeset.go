@@ -175,6 +175,10 @@ const (
 
 	// InlineTop / InlineBottom align the box to the line box top / bottom.
 	InlineTop = typeset.InlineTop
+	// InlineTextTop / InlineTextBottom align the box to the parent's
+	// content area (vertical-align: text-top / text-bottom).
+	InlineTextTop    = typeset.InlineTextTop
+	InlineTextBottom = typeset.InlineTextBottom
 
 	// TabCenter centres the run between this tab and the next one (or the
 	// end of the line) on the stop.

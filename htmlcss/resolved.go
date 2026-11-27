@@ -806,7 +806,8 @@ func (e *El) computedShorthand(cs *ComputedStyle, prop string, lhs []string) str
 // e (styled cs) resolves against, and which area of it: for absolute
 // positioning the nearest positioned or transformed ancestor's padding box,
 // for fixed the nearest transformed ancestor's (nil: the viewport), for
-// relative and sticky the parent's content box (css-position-3 §2.1).
+// sticky the viewport (its scrollport), for relative the parent's content
+// box (css-position-3 §2.1, §3.4).
 func (e *El) InsetContainingBlock(cs *ComputedStyle) (cb *El, padding bool) {
 	if cs == nil {
 		cs = e.lastCS
@@ -828,6 +829,10 @@ func (e *El) InsetContainingBlock(cs *ComputedStyle) (cb *El, padding bool) {
 				return p, true
 			}
 		}
+		return nil, true
+	case "sticky":
+		// Percentages are of the sticky view rectangle: the scrollport,
+		// the viewport for a page (css-position-3 §3.4).
 		return nil, true
 	}
 	return e.inheritParent(), false

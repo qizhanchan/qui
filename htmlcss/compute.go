@@ -1857,28 +1857,28 @@ func interpret(n *Node, m map[string]string, parent *ComputedStyle, aliases ...m
 	}
 	cs.ZIndexItem = parent != nil && (isFlexDisplay(parent.Display) || isGridDisplay(parent.Display))
 	if v, ok := m["top"]; ok {
-		if pct, ok := parsePercentFraction(v); ok {
+		if pct, ok := parseInsetPercent(v); ok {
 			cs.InsetPct[0], cs.HasTop = pct, true
 		} else if px, ok := parseLength(v, fs, 0); ok {
 			cs.Top, cs.HasTop = px, true
 		}
 	}
 	if v, ok := m["right"]; ok {
-		if pct, ok := parsePercentFraction(v); ok {
+		if pct, ok := parseInsetPercent(v); ok {
 			cs.InsetPct[1], cs.HasRight = pct, true
 		} else if px, ok := parseLength(v, fs, 0); ok {
 			cs.Right, cs.HasRight = px, true
 		}
 	}
 	if v, ok := m["bottom"]; ok {
-		if pct, ok := parsePercentFraction(v); ok {
+		if pct, ok := parseInsetPercent(v); ok {
 			cs.InsetPct[2], cs.HasBottom = pct, true
 		} else if px, ok := parseLength(v, fs, 0); ok {
 			cs.Bottom, cs.HasBottom = px, true
 		}
 	}
 	if v, ok := m["left"]; ok {
-		if pct, ok := parsePercentFraction(v); ok {
+		if pct, ok := parseInsetPercent(v); ok {
 			cs.InsetPct[3], cs.HasLeft = pct, true
 		} else if px, ok := parseLength(v, fs, 0); ok {
 			cs.Left, cs.HasLeft = px, true
@@ -2802,6 +2802,21 @@ func parsePercentFraction(v string) (float32, bool) {
 	return f / 100, true
 }
 
+// parseInsetPercent is parsePercentFraction for an inset, which may be
+// negative: GitHub's PR header is `position: sticky; top: -100%`, which
+// became top: 0 (pinned) when the sign rejected the percentage.
+func parseInsetPercent(v string) (float32, bool) {
+	v = strings.TrimSpace(v)
+	if !strings.HasSuffix(v, "%") {
+		return 0, false
+	}
+	f, ok := parseFloat(strings.TrimSuffix(v, "%"))
+	if !ok || f == 0 {
+		return 0, false
+	}
+	return f / 100, true
+}
+
 // marginAutoFlags reports which sides carry CSS `margin: auto`, honoring
 // the 1–4 value shorthand (top/right/bottom/left) plus longhand overrides.
 func marginAutoFlags(m map[string]string) (top, right, bottom, left bool) {
@@ -3131,6 +3146,13 @@ func firstFontFamilyGeneric(v string, aliases ...map[string]string) (string, str
 			if mapped := genericFontFamilies[g]; mapped != "" && qui.FontFamilyRegistered(mapped) {
 				return mapped, g
 			}
+			if optionalGenericFamily(g) {
+				// css-fonts-4 §4.2: ui-monospace and the other
+				// platform-dependent generics match nothing where the
+				// platform has no such face — the list goes on
+				// (GitHub: ui-monospace, SFMono-Regular, …, Menlo).
+				continue
+			}
 			return first, g
 		}
 		if qui.FontFamilyRegistered(name) {
@@ -3376,6 +3398,18 @@ func isGenericFontFamily(name string) bool {
 	switch strings.ToLower(name) {
 	case "serif", "sans-serif", "monospace", "cursive", "fantasy",
 		"system-ui", "ui-sans-serif", "ui-serif", "ui-monospace", "ui-rounded",
+		"-apple-system", "blinkmacsystemfont", "math", "emoji", "fangsong":
+		return true
+	}
+	return false
+}
+
+// optionalGenericFamily reports the generic families that need not map
+// to any face (css-fonts-4 §4.2 "may not be available"): unlike serif or
+// monospace, an unmapped one is skipped rather than ending the list.
+func optionalGenericFamily(g string) bool {
+	switch g {
+	case "system-ui", "ui-sans-serif", "ui-serif", "ui-monospace", "ui-rounded",
 		"-apple-system", "blinkmacsystemfont", "math", "emoji", "fangsong":
 		return true
 	}

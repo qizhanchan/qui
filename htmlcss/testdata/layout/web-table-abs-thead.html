@@ -1,0 +1,16 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: GoRegular; src: url("../../../widgets/scripts/web/go-regular.ttf"); }
+body { margin: 0; padding: 0; font: 16px/20px GoRegular; }
+/* GitHub's diff tables: a screen-reader-only <thead> is absolutely
+   positioned, which takes it out of the table (CSS 2.1 §9.7): its cells
+   neither form a row nor size the columns. (qui drops such a part:
+   the screen-reader-only case paints nothing in Chrome either.) */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.wrap { position: relative; }
+table { border-collapse: collapse; width: 400px; }
+td { padding: 0; }
+</style></head><body>
+<div class="wrap"><table id="tb"><thead class="sr-only" id="h"><tr><th>Original file line number</th><th>Diff line number</th><th>Diff line change</th></tr></thead>
+<tbody><tr id="r1"><td id="c1">1</td><td id="c2">2</td><td id="c3">code</td></tr></tbody></table></div>
+</body></html>

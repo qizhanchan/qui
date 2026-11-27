@@ -1527,6 +1527,10 @@ func (g cssGrid) itemHeight(it *gItem, aw float32) float32 {
 func (g cssGrid) minimumContribution(gr *gGrid, it *gItem, column bool) float32 {
 	st := it.w.Style()
 	m := it.margins(column)
+	explicitMin := column && st.MinWidth > 0 || !column && st.MinHeight > 0
+	if !explicitMin && !gr.contentBasedMinimum(it, column) {
+		return m
+	}
 	if column {
 		if st.MinWidth > 0 {
 			return st.MinWidth + m
@@ -1549,6 +1553,30 @@ func (g cssGrid) minimumContribution(gr *gGrid, it *gItem, column bool) float32 
 	}
 	mc, _ := g.contributions(gr, it, false)
 	return mc
+}
+
+// contentBasedMinimum reports whether an item's automatic minimum size in
+// an axis is content-based (css-grid-2 §6.6): only when it spans a track
+// whose min sizing function is auto and, spanning several tracks, none of
+// them flexible. Otherwise min-width:auto is 0 — GitHub's PR page header
+// spans its description across `auto auto auto auto 1fr`; taking the
+// description's content width there squeezed the title column.
+func (gr *gGrid) contentBasedMinimum(it *gItem, column bool) bool {
+	tracks := gr.cols
+	if !column {
+		tracks = gr.rows
+	}
+	s, n := it.span(column)
+	autoMin := false
+	for k := s; k < s+n && k < len(tracks); k++ {
+		if n > 1 && tracks[k].max.kind == gFlex {
+			return false
+		}
+		if tracks[k].min.kind == gAuto {
+			autoMin = true
+		}
+	}
+	return autoMin
 }
 
 // --- the track sizing algorithm (§12.3-§12.8) ---

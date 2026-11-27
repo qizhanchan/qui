@@ -1,6 +1,7 @@
 package typeset
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -547,5 +548,35 @@ func TestInlineEmptySpanStrutRaisesLine(t *testing.T) {
 		InlineLayoutOptions{Wrap: true, BaseFont: f, RoundNormalMetrics: true})
 	if sup.Height <= plain.Height {
 		t.Errorf("height with an empty raised span = %v, want more than %v", sup.Height, plain.Height)
+	}
+}
+
+// vertical-align: text-top / text-bottom align with the parent's content
+// area (its font's ascent / descent around the baseline), not with the
+// line box's edges: GitHub's diff header centers its 16px expand icon in
+// a 32px line that way.
+func TestInlineTextTopBottomUseContentArea(t *testing.T) {
+	f := gfx.Font{Size: 12}
+	opts := InlineLayoutOptions{BaseFont: f, LineHeightScale: 32.0 / 12, RoundNormalMetrics: true, Strut: true}
+	asc := float32(math.Round(float64(inlineAscent(f))))
+	desc := float32(math.Round(float64(inlineDescent(f))))
+	for _, c := range []struct {
+		align InlineVAlign
+		top   func(baseline float32) float32
+	}{
+		{InlineTextTop, func(b float32) float32 { return b - asc }},
+		{InlineTextBottom, func(b float32) float32 { return b + desc - 16 }},
+	} {
+		l := BuildInlineLayout([]InlineItem{{Box: true, Size: gfx.Size{W: 16, H: 16}, VAlign: c.align}}, opts)
+		if len(l.Lines) != 1 || len(l.Lines[0].Frags) != 1 {
+			t.Fatalf("align %v: layout %+v", c.align, l)
+		}
+		line := l.Lines[0]
+		if got, want := line.Frags[0].Rect.Y, c.top(line.Baseline); math.Abs(float64(got-want)) > 0.01 {
+			t.Errorf("align %v: box top %v, want %v (baseline %v)", c.align, got, want, line.Baseline)
+		}
+		if line.Height != 32 {
+			t.Errorf("align %v: line height %v, want 32", c.align, line.Height)
+		}
 	}
 }

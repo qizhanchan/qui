@@ -87,7 +87,8 @@ const (
 	pseudoDefault                            // :default
 	pseudoIndeterminate                      // :indeterminate
 	pseudoDir                                // :dir(ltr|rtl) — raw holds the direction
-	pseudoAlways                             // pseudo-classes that always hold here (:defined, :valid, :dir(ltr))
+	pseudoAlways                             // pseudo-classes that always hold here
+	pseudoDefined                            // :defined — not an un-upgraded custom element (El.SetCustomElementUndefined)
 	pseudoHost
 	pseudoHostContext
 	pseudoScope       // :scope — the scoping root, else the document element
@@ -1327,7 +1328,7 @@ func classifyPseudo(name, arg string) pseudoSelector {
 	case "scope":
 		ps.kind = pseudoScope
 	case "defined":
-		ps.kind = pseudoAlways
+		ps.kind = pseudoDefined
 	case "valid":
 		ps.kind = pseudoValid
 	case "invalid":
@@ -2013,6 +2014,8 @@ func (ps pseudoSelector) matches(n *Node, st selectorState) bool {
 		return isIndeterminateNode(n)
 	case pseudoDir:
 		return (ps.raw == "ltr" || ps.raw == "rtl") && directionality(n) == ps.raw
+	case pseudoDefined:
+		return n.live == nil || !n.live.ceUndefined
 	case pseudoAlways:
 		return true
 	default: // pseudoUnsupported

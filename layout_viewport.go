@@ -113,6 +113,20 @@ func PlaceFixed(w Widget, vp Rect, scroll Point) {
 // the viewport, but never out of its parent's content box.
 func StickyRect(w Widget, base, vp Rect) Rect {
 	pos := AbsolutePositionOf(w)
+	// Percentage insets are of the sticky view rectangle (css-position-3
+	// §3.4), here the viewport.
+	if pos.TopPct != 0 {
+		pos.Top = pos.TopPct * vp.H
+	}
+	if pos.BottomPct != 0 {
+		pos.Bottom = pos.BottomPct * vp.H
+	}
+	if pos.LeftPct != 0 {
+		pos.Left = pos.LeftPct * vp.W
+	}
+	if pos.RightPct != 0 {
+		pos.Right = pos.RightPct * vp.W
+	}
 	cb := base
 	if p := w.Parent(); p != nil {
 		cb = p.Bounds()

@@ -1242,7 +1242,11 @@ func gatherTableRows(table *El, tableCS *ComputedStyle) []*El {
 // <caption>); in web-compat mode so does the computed display, so CSS
 // tables of <div>s build like HTML ones.
 func tableRole(parent, ke *El, parentCS *ComputedStyle) string {
-	if cs := parent.childStyle(ke, parentCS); cs != nil && cs.Display == "none" {
+	if cs := parent.childStyle(ke, parentCS); cs != nil && (cs.Display == "none" ||
+		parent.web() && (cs.Position == "absolute" || cs.Position == "fixed")) {
+		// An absolutely positioned part is blockified out of the table
+		// (CSS 2.1 §9.7): GitHub's diff tables carry a screen-reader-only
+		// <thead class="sr-only"> that must not become a header row.
 		return ""
 	}
 	switch ke.tag {

@@ -7,6 +7,8 @@ import (
 	"github.com/qizhanchan/qui"
 	"github.com/qizhanchan/qui/htmlcss/internal/csssyntax"
 	"github.com/qizhanchan/qui/htmlcss/internal/selector"
+	xhtml "golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
 // The scripting surface: what a script engine (q-browser's DOM bindings)
@@ -190,6 +192,42 @@ func (eng *StyleEngine) ParseFragment(src string) []qui.Widget {
 	}
 	var out []qui.Widget
 	for _, c := range body.Children {
+		switch c.Type {
+		case TextNode:
+			out = append(out, newTextEl(c.Text, eng))
+		case ElementNode:
+			if k := eng.buildStaticEl(c, nil); k != nil {
+				out = append(out, k)
+			}
+		case CommentNode:
+			out = append(out, newCommentEl(c.Text, eng))
+		}
+	}
+	return out
+}
+
+// ParseFragmentIn is ParseFragment for markup set into an element named
+// context (innerHTML): the HTML fragment parsing algorithm starts in the
+// insertion mode that element implies, so `<tr>` rows survive inside a
+// <template>, <tbody> or <table> (GitHub's diff expander parses its rows
+// through template.innerHTML). Other contexts parse as in <body>.
+func (eng *StyleEngine) ParseFragmentIn(src, context string) []qui.Widget {
+	switch context {
+	case "template", "table", "tbody", "thead", "tfoot", "tr", "colgroup", "select":
+	default:
+		return eng.ParseFragment(src)
+	}
+	ctx := &xhtml.Node{Type: xhtml.ElementNode, Data: context, DataAtom: atom.Lookup([]byte(context))}
+	nodes, err := xhtml.ParseFragment(strings.NewReader(src), ctx)
+	if err != nil {
+		return eng.ParseFragment(src)
+	}
+	var out []qui.Widget
+	for _, x := range nodes {
+		c := adaptNode(x, eng.opts.ScriptDOM)
+		if c == nil {
+			continue
+		}
 		switch c.Type {
 		case TextNode:
 			out = append(out, newTextEl(c.Text, eng))
