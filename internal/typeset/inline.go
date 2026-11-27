@@ -1927,7 +1927,31 @@ func tokenizeInline(items []InlineItem, preserve bool) []inlineTok {
 // downstream fragments are exact source slices and the SourcePos caret APIs
 // are precise.
 func tokenizePreserve(items []InlineItem) []inlineTok {
-	var toks []inlineTok
+	// One token per run of spaces or of other characters, per line break
+	// and per tab: counted first, since a token is a few hundred bytes and
+	// growing the slice by doubling tripled what a code block allocated.
+	n := 0
+	for i := range items {
+		t := items[i].Text
+		if t == "" {
+			n++
+			continue
+		}
+		prev := byte(0)
+		for j := 0; j < len(t); j++ {
+			c := t[j]
+			if c == ' ' {
+				c = 1 // a space run
+			} else if c != '\n' && c != '\t' {
+				c = 2 // a word (any other space breaks the estimate, not the result)
+			}
+			if c != prev || c == '\n' || c == '\t' {
+				n++
+			}
+			prev = c
+		}
+	}
+	toks := make([]inlineTok, 0, n)
 	ins := insetGlue{}
 	for ii, it := range items {
 		if it.Inset > 0 && !it.Box && it.Text == "" {

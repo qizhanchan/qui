@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"unsafe"
 
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
@@ -492,15 +494,63 @@ func SelectPrimaryFontUnlocked(spec gfx.Font) *opentype.Font {
 }
 
 func makeFontCacheKey(spec gfx.Font) fontCacheKey {
+	family, features := fontKeyStrings(spec.Family, spec.Features, spec.Fallbacks)
 	return fontCacheKey{
-		family:   strings.ToLower(strings.TrimSpace(spec.Family)),
+		family:   family,
 		size:     spec.Size,
 		weight:   spec.EffectiveWeight(),
 		italic:   spec.Italic,
-		features: canonicalFeatureKey(spec.Features) + "|" + strings.ToLower(strings.Join(spec.Fallbacks, ",")),
+		features: features,
 		variants: canonicalVariationKey(spec.Variations),
 	}
 }
+
+// fontKeyStrings is the canonical family and features+fallbacks strings of
+// a font key. Every text measurement makes a key, most of them for the
+// same handful of font stacks: lower-casing the family and joining the
+// fallbacks each time was megabytes of strings per page layout. The
+// strings are remembered by the identity of the spec's own (the family
+// string and the slices' backing arrays, which styles share), checked
+// against a copy of their contents.
+func fontKeyStrings(family string, features, fallbacks []string) (string, string) {
+	id := fontKeyID{family, unsafe.SliceData(features), len(features), unsafe.SliceData(fallbacks), len(fallbacks)}
+	fontKeyMemoMu.RLock()
+	e := fontKeyMemo[id]
+	fontKeyMemoMu.RUnlock()
+	if e != nil && slices.Equal(e.features, features) && slices.Equal(e.fallbacks, fallbacks) {
+		return e.family, e.key
+	}
+	e = &fontKeyEntry{
+		features: slices.Clone(features), fallbacks: slices.Clone(fallbacks),
+		family: strings.ToLower(strings.TrimSpace(family)),
+		key:    canonicalFeatureKey(features) + "|" + strings.ToLower(strings.Join(fallbacks, ",")),
+	}
+	fontKeyMemoMu.Lock()
+	if fontKeyMemo == nil || len(fontKeyMemo) >= 1024 {
+		fontKeyMemo = map[fontKeyID]*fontKeyEntry{}
+	}
+	fontKeyMemo[id] = e
+	fontKeyMemoMu.Unlock()
+	return e.family, e.key
+}
+
+type fontKeyID struct {
+	family     string
+	features   *string
+	nFeatures  int
+	fallbacks  *string
+	nFallbacks int
+}
+
+type fontKeyEntry struct {
+	features, fallbacks []string // copies: what the strings were made from
+	family, key         string
+}
+
+var (
+	fontKeyMemoMu sync.RWMutex
+	fontKeyMemo   map[fontKeyID]*fontKeyEntry
+)
 
 func canonicalFeatureKey(features []string) string {
 	if len(features) == 0 {

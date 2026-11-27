@@ -1,7 +1,8 @@
 package qui
 
 import (
-	"reflect"
+	"maps"
+	"slices"
 
 	"github.com/qizhanchan/qui/internal/gfx"
 )
@@ -376,7 +377,44 @@ func (s Style) Clone() Style {
 	return out
 }
 
-func stylesEqual(a, b Style) bool { return reflect.DeepEqual(a, b) }
+// stylesEqual reports whether two styles are the same value. It compares
+// field by field: reflect.DeepEqual boxed both styles (a kilobyte) for every
+// SetStyle of a document build. TestStylesEqualCoversFields fails when a
+// field is added here without a comparison.
+func stylesEqual(a, b *Style) bool {
+	return a.Background == b.Background && a.Foreground == b.Foreground && a.Border == b.Border &&
+		a.BorderSize == b.BorderSize && a.BorderWidths == b.BorderWidths && a.BorderColors == b.BorderColors &&
+		a.BorderStyle == b.BorderStyle && a.Radius == b.Radius && a.Corners == b.Corners &&
+		a.Padding == b.Padding && a.Margin == b.Margin &&
+		a.LineHeight == b.LineHeight && a.LetterSpacing == b.LetterSpacing && a.TextAlign == b.TextAlign &&
+		a.Width == b.Width && a.Height == b.Height && a.WidthSet == b.WidthSet && a.HeightSet == b.HeightSet &&
+		a.MinWidth == b.MinWidth && a.MinHeight == b.MinHeight && a.MaxWidth == b.MaxWidth && a.MaxHeight == b.MaxHeight &&
+		a.WidthPct == b.WidthPct && a.HeightPct == b.HeightPct && a.PctExtra == b.PctExtra &&
+		a.MarginLeftAuto == b.MarginLeftAuto && a.MarginRightAuto == b.MarginRightAuto &&
+		a.MarginTopAuto == b.MarginTopAuto && a.MarginBottomAuto == b.MarginBottomAuto &&
+		a.FlexAutoMinWidth == b.FlexAutoMinWidth && a.FlexAutoMinHeight == b.FlexAutoMinHeight &&
+		a.Float == b.Float && a.Clear == b.Clear && a.NewFormattingContext == b.NewFormattingContext &&
+		a.AspectRatio == b.AspectRatio && a.AspectBorderBox == b.AspectBorderBox &&
+		a.MinWidthPct == b.MinWidthPct && a.MinHeightPct == b.MinHeightPct &&
+		a.MaxWidthPct == b.MaxWidthPct && a.MaxHeightPct == b.MaxHeightPct &&
+		a.MinWidthPctOffset == b.MinWidthPctOffset && a.MaxWidthPctOffset == b.MaxWidthPctOffset &&
+		a.MinHeightPctOffset == b.MinHeightPctOffset && a.MaxHeightPctOffset == b.MaxHeightPctOffset &&
+		a.Grow == b.Grow && a.Shrink == b.Shrink && a.Basis == b.Basis && a.BasisPct == b.BasisPct &&
+		a.BasisExtra == b.BasisExtra && a.BasisExtraV == b.BasisExtraV &&
+		a.AlignSelf == b.AlignSelf && a.JustifySelf == b.JustifySelf && a.BasisAuto == b.BasisAuto &&
+		a.Opacity == b.Opacity && a.Shadow == b.Shadow &&
+		slices.Equal(a.ExtraShadows, b.ExtraShadows) && fontsEqual(&a.Font, &b.Font)
+}
+
+// fontsEqual is exact equality of two font values (FontStyleEqual is the
+// looser "renders the same").
+func fontsEqual(a, b *Font) bool {
+	return a.Family == b.Family && a.Size == b.Size && a.Bold == b.Bold && a.Weight == b.Weight &&
+		a.Italic == b.Italic && a.SmallCaps == b.SmallCaps && a.NoSynthesis == b.NoSynthesis &&
+		a.LetterSpacing == b.LetterSpacing && a.WordSpacing == b.WordSpacing &&
+		slices.Equal(a.Fallbacks, b.Fallbacks) && slices.Equal(a.Features, b.Features) &&
+		maps.Equal(a.Variations, b.Variations)
+}
 
 // styleLayoutEqual compares only fields that can affect measurement or
 // placement. Paint-only changes should repaint without forcing a full tree

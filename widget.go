@@ -426,10 +426,10 @@ func (b *BaseWidget) Style() *Style {
 }
 func (b *BaseWidget) SetStyle(style Style) {
 	b.assertUIThread("BaseWidget.SetStyle")
-	next := style.Clone()
-	if stylesEqual(b.style, next) {
+	if stylesEqual(&b.style, &style) {
 		return
 	}
+	next := style.Clone()
 	self := Widget(b)
 	if b.self != nil {
 		self = b.self
