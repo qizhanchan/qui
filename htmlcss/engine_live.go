@@ -795,6 +795,11 @@ func (eng *StyleEngine) childrenChanged(e *El, changed []*El) {
 	// Its widget list is rebuilt after the flush in every case
 	// (SetElementChildren defers it here).
 	eng.addReflow(e)
+	// The rows of a row group and the cells of a row are placed by their
+	// table's grid: it is the table that takes the new list in.
+	if t := e.tableOfPart(); t != nil {
+		eng.addReflow(t)
+	}
 	if e.tag == "slot" && len(e.assigned) == 0 && shadowScope(e.node) != nil && eng.slotChange != nil {
 		eng.slotChange(e)
 	}

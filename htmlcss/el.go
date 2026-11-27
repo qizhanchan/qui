@@ -3921,9 +3921,20 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		if e.flowKids == nil &&
 			(e.tag == "button" || e.isButtonInput() || e.isFileInput()) &&
 			!isFlexDisplay(cs.Display) && !isGridDisplay(cs.Display) {
+			// Vertically the content is always centered; on the inline
+			// axis it follows text-align — center by the UA sheet, but a
+			// menu item styled `text-align: left` (GitHub's "Edit file"
+			// in a diff's ⋯ menu) starts at the padding edge.
+			justify := qui.JustifyCenter
+			switch cs.physicalTextAlign() {
+			case qui.TextAlignStart, qui.TextAlignJustify:
+				justify = qui.JustifyStart
+			case qui.TextAlignEnd:
+				justify = qui.JustifyEnd
+			}
 			e.LayoutEngine = qui.FlexLayout{
 				Direction:  qui.Horizontal,
-				Justify:    qui.JustifyCenter,
+				Justify:    justify,
 				AlignItems: qui.AlignCenter,
 			}
 		}

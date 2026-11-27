@@ -315,6 +315,34 @@ func (e *El) tablePartOf() *tableLayout {
 	return nil
 }
 
+// tableOfPart is the table element e is a row, a row group or a column
+// group of — whose grid holds e's children — or nil. Unlike tablePartOf
+// it does not need the table to know e yet (a group just inserted).
+func (e *El) tableOfPart() *El {
+	part := func(cs *ComputedStyle) bool {
+		if cs == nil {
+			return false
+		}
+		switch cs.Display {
+		case "table-row", "table-row-group", "table-header-group", "table-footer-group", "table-column-group":
+			return true
+		}
+		return false
+	}
+	if !part(e.lastCS) {
+		return nil
+	}
+	for p := e.elParent; p != nil; p = p.elParent {
+		if _, ok := p.LayoutEngine.(*tableLayout); ok {
+			return p
+		}
+		if !part(p.lastCS) {
+			return nil
+		}
+	}
+	return nil
+}
+
 // applyCellVAlign places a table cell's content block-wise in its row
 // (css-tables-3 §row-layout, CSS 2.1 §17.5.3): top, middle or bottom of
 // the cell box; baseline and the inline-only values (which act as baseline

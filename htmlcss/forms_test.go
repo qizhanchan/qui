@@ -516,3 +516,36 @@ func TestColorPaletteSwatchesKeepFill(t *testing.T) {
 		}
 	}
 }
+
+// A button's content is centered vertically, and on the inline axis where
+// text-align puts it: centered by the UA sheet, at the padding edge under
+// an author's `text-align: left` (a menu item that is a <button>).
+func TestButtonContentFollowsTextAlign(t *testing.T) {
+	res := RenderDoc(`<body>
+		<button id="c">Edit file</button>
+		<button id="l" style="text-align: left">Edit file</button>
+		<button id="r" style="text-align: right">Edit file</button>
+	</body>`, `button { display: block; width: 300px; padding: 4px 8px 4px 32px; border: 0 }`, Options{})
+	sz := res.Root.Measure(qui.Size{W: 600})
+	res.Root.Layout(qui.Rect{W: 600, H: sz.H})
+	at := func(id string) (x, w float32) {
+		b := res.ByID[id].(*El)
+		kids := b.ChildList()
+		if len(kids) == 0 {
+			t.Fatalf("#%s has no content box", id)
+		}
+		return kids[0].Bounds().X - b.Bounds().X, kids[0].Bounds().W
+	}
+	cx, w := at("c")
+	lx, _ := at("l")
+	rx, _ := at("r")
+	if want := 32 + (300-32-8-w)/2; cx < want-1 || cx > want+1 {
+		t.Errorf("default button content at x=%v, want centered at %v", cx, want)
+	}
+	if lx < 31 || lx > 33 {
+		t.Errorf("text-align:left button content at x=%v, want 32 (the padding edge)", lx)
+	}
+	if want := 300 - 8 - w; rx < want-1 || rx > want+1 {
+		t.Errorf("text-align:right button content at x=%v, want %v", rx, want)
+	}
+}
