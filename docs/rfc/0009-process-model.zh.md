@@ -212,6 +212,8 @@ Go 运行时本身只有几 MB，真正的大头预计是**每个进程各加载
 - **滚动层跨进程（2026-11-28 第二轮）**：渲染进程的页面窗口用 `NoScrollHoles`（滚动层照常提交，但帧里不留洞），每帧把滚动层描述（层 id、视口、内容尺寸、偏移、瓦片表）放进元数据，新的层瓦片像素放进二进制块；浏览器校验后拷进自己的堆，交给 `CommitRemoteFrame` 的 `Layers`，由 UI 线程按 RFC 0005 §3.3 合成和滚动。UI 线程上滚了的偏移经 `tab.scroll` 送回页面。不做零拷贝：层瓦片只在新内容露出时传，prbench 没有显示退化。`QB_REMOTE_SCROLL_LAYERS=0` 回到第一轮的“滚动区画进帧里”。
 - **粘贴板、音频经浏览器（第二轮）**：渲染进程里装 `remoteClipboard`（`clip.get` / `clip.set`）和 `media.SetAudioOutput` 的远端声卡（`audio.open/write/ctl`，PCM 走二进制块，浏览器每 20 ms 回报播放位置作为时钟）。浏览器只在最近 2 s 内有过用户输入（键盘、鼠标按键、输入法提交）时才允许读粘贴板，每进程最多 16 个声卡。沙箱随之去掉 pasteboard、coreaudiod、IOKit 和音频插件路径。
 - **弹窗与 opener（第二轮）**：带 opener 的弹窗（`window.open` 未带 `noopener`）开在开启者的页面线程上——进程模式下就在开启者的渲染进程里，以后访问什么站点都不换进程（没有 `CrossSite` 钩子）。`window.opener` / `window.open` 的返回值是跟随标签（而不是某个文档）的 WindowProxy：同源时经 frames 的膜同步访问，跨源只有 postMessage、closed、close、focus、location 赋值。这是 §8 问题 2 的“留在开启者进程”方案，不做 Chromium 的跨进程代理；代价是 OAuth 一类弹窗里的第三方站点与开启者同进程。`window.open` 需要 5 s 内的用户手势（弹窗拦截）。
+- **跨站重定向换进程（第三轮）**：标签有站点锁时（`CrossSite` 钩子），顶层文档请求带 `Request.SiteLocked`。浏览器发现重定向把它带到当前进程不能代表的站点，就不交付响应，回 `netx.CrossSiteError{URL}`；渲染进程把当前历史条目改成最终 URL（POST 变 GET），走与跨站导航相同的 `tab.xsite` 换进程，新进程再请求一次最终 URL。Chromium 把响应转交给新进程，省掉这次重复请求；这里换来的是实现简单。
+- **COOP（第三轮）**：渲染进程按 HTML 规范比对 Cross-Origin-Opener-Policy（`coop.go`，只认 https 和本机地址）。弹窗新文档的策略与它替换的文档（第一个文档用开启者的策略）不匹配时，弹窗离开开启者的浏览上下文组：开启者手里的句柄读到 `closed`，弹窗里 `window.opener` 为 null。浏览器负责进程那一半：顶层文档带了非 `unsafe-none` 的 COOP、而当前进程不能代表它的站点时，同样回 `CrossSiteError`，弹窗切断 opener 后换到自己站点的进程。设了 COOP 的站点（OAuth 提供方、银行）因此不会和开启者同进程，这缓解了“弹窗留在开启者进程”的代价。没做的：开启者自己导航到带 COOP 的文档时切断它的弹窗；报告（report-to）。
 - **站点锁是“授权集合”，不是单一站点**：没有 OOPIF，跨站 iframe 留在父页面的进程里，所以一个渲染进程合法地要访问多个站点的 Cookie / 存储。浏览器按“我交付给它的文档”授权：网络服务每交付一个文档请求（导航、iframe），就把最终 URL 的站点加进该进程的集合；进程数超上限共享进程时，也把新站点加进去。Cookie、localStorage、IndexedDB、历史、CORS 的 `From`、WebSocket 的 `Origin`、请求声称的文档 URL 都按这个集合检查（Chromium 的 jail 检查）。这是“部分站点隔离”：渲染进程若被攻破，可以伪造一个 iframe 文档请求来获得某个站点的授权——与 Chromium 在 Android 上不做全站隔离时的弱点同类，要彻底解决需要 M6。
 - **ORB**：跨站（不在授权集合里）、非文档、非 CORS 的子资源，如果类型和内容都表明是 HTML / JSON / XML（或带 nosniff），交给渲染进程时去掉响应体。被标成 text/html 的脚本照常可用（与 Chromium 的嗅探一致）。
 - **明确的伪造直接杀进程**：帧越界、冒充别的站点读写 Cookie / 存储、冒充别的源发 CORS / WebSocket，浏览器回绝后杀掉该渲染进程（Chromium 的 bad message）。请求声称的文档 URL 不在授权集合里时只回绝不杀。
@@ -226,11 +228,12 @@ Go 运行时本身只有几 MB，真正的大头预计是**每个进程各加载
 - **prbench（第二轮，交替各跑多次取中位数）**：进程模式 / threads 模式 load 6.7 / 6.5 s，files 1.96 / 2.13 s，conv 1.14 / 1.13 s，持平。第一轮的进程模式 load 慢（7.4 vs 5.8 s）是渲染进程漏了 `loadBurst` 的 GC 策略和内存上限，大部分时间在 GC；另外 prbench 原来测到的其实是页面线程标签（无站点的新标签导航后没进渲染进程），也一并修了（`moveToRenderer`）。
 - **页面忙时滚动**（`TestRemoteScrollWhilePageBusy`）：页面线程死循环 3 s 期间，浏览器 UI 线程几十毫秒内就滚动了画面；`QB_REMOTE_SCROLL_LAYERS=0` 时该测试失败（符合预期）。
 - **沙箱里的粘贴板和音频**（`TestSandboxedRendererClipboardAndAudio`，真实子进程）；弹窗（`TestPopupOpener`，threads / process 两种模式）：跨站弹窗与开启者同进程，postMessage 双向可达，跨源读 `location.href` 是 SecurityError，`w.close()` 后 `w.closed === true`。
+- **prbench 偶发卡死（第三轮调查）**：第二轮在约 35 次里出现两次，现象是渲染进程启动后约 60 s 没有动静，之后页面继续。之后连跑 51 次（开沙箱和不开沙箱都试了，一部分与模糊测试并行加负载）没有复现，原因未定。可能是 Go HTTP/2 连接已死时，请求要等 30 s 的 `ResponseHeaderTimeout` 才失败，但没有证据，所以没改代码。prbench 现在会在某阶段超过 `stall=`（默认 20 s）时自动抓浏览器和渲染进程的 goroutine，下次复现就有现场。
+- **模糊测试（第三轮）**：`FuzzBrowserMessages` 把任意消息（31 种渲染进程→浏览器消息加未知名字，任意元数据和二进制块）经真实通道发给浏览器，要求浏览器回复、拒绝或杀掉渲染进程，不能 panic、不能不回复；跑 8 分钟，唯一的发现是 harness 的误报（把普通消息当调用发出、等回复）。`FuzzIPCFrames` 把任意字节当帧写进连接，要求读端出错结束，不 panic、不阻塞；跑 415 万次无问题。离线进行（replay loader），不碰网络、磁盘、粘贴板和声卡。
 - **故障注入**（地址栏 `qbrowser://crash|hang|oom|stackoverflow|segv`）：浏览器和另一站点的标签都存活；崩溃、爆栈、写只读内存显示“Aw, snap!”，内存超限显示“Out of memory”，卡死 15 s 后出现 Wait / Exit page 提示条，Exit page 杀掉进程；Reload 在新进程里恢复页面。
 - **沙箱**（`TestRendererProcessIsSandboxed`，真实子进程）：读、写用户文件，列目录，连 TCP，启动进程全部 `operation not permitted`；页面（含中文回退字体）照常渲染；视频（经浏览器下载）和 WebSocket（握手在浏览器、帧走传入的 socket）在沙箱里可用（`TestSandboxedRendererMediaAndWebSocket`）。
 
 ### 9.3 已知缺口
 
-- 带 opener 的弹窗留在开启者进程（§9.1），弹窗里的第三方站点不隔离；`window.open` 的 name（具名窗口复用）和 features 里的尺寸未实现。
-- 跨站重定向：顶层导航重定向到别的站点时不换进程，而是给当前进程授权最终站点。
+- 带 opener 的弹窗留在开启者进程（§9.1），只有带 COOP 的站点会换出去；`window.open` 的 name（具名窗口复用）和 features 里的尺寸未实现。
 - Linux / Windows 没有渲染进程沙箱（`sandbox_other.go` 返回错误，渲染进程在这些平台上不进沙箱）。
