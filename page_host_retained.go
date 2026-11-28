@@ -150,6 +150,11 @@ func (h *PageHost) takeRetainedLocked() {
 // SetHostCompositing tells the page whether the host canvas composites
 // overlay draws (PageView sets it from what its canvas offers).
 func (h *PageHost) SetHostCompositing(on bool) {
+	if h.link != nil {
+		// A remote page draws its overlays into its frame: nothing but
+		// tiles crosses the process boundary.
+		return
+	}
 	if h.retained.hostOK.Swap(on) != on {
 		h.thread.wake()
 	}

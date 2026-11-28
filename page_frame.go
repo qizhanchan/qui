@@ -32,6 +32,9 @@ type PageTile struct {
 	Empty bool
 	size  image.Point
 	refs  atomic.Int32
+	// free, when set, takes the buffer back instead of the pool (a remote
+	// page's tile: shared memory of the page's process).
+	free func()
 }
 
 var pageTileVer atomic.Uint64
@@ -111,7 +114,15 @@ func (t *PageTile) retained1() *PageTile {
 
 // release drops one reference; the last returns the buffer to the pool.
 func (t *PageTile) release() {
-	if t != nil && t.refs.Add(-1) == 0 && t.Pix != nil {
+	if t == nil || t.refs.Add(-1) != 0 {
+		return
+	}
+	if t.free != nil {
+		t.Pix = nil
+		t.free()
+		return
+	}
+	if t.Pix != nil {
 		PutPooledRGBA(t.Pix)
 		t.Pix = nil
 	}

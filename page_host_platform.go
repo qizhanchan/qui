@@ -67,6 +67,8 @@ type embeddedWindow struct {
 	cursorShape   atomic.Int32
 	clipboardMu   sync.Mutex
 	surfaceHandle embeddedSurface
+	// noLayers: PageHostConfig.NoScrollLayers.
+	noLayers bool
 }
 
 func newEmbeddedWindow(h *PageHost, width, height int, scale float32) *embeddedWindow {

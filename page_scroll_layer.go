@@ -140,7 +140,11 @@ type scrollLayerState struct {
 // WantsScrollLayers reports whether w commits scroll layers: true for a
 // page window (PageHost). Scrollers check it before doing commit work.
 func (w *Window) WantsScrollLayers() bool {
-	return w != nil && w.plat != nil && isEmbeddedPlatform(w.plat)
+	if w == nil || w.plat == nil {
+		return false
+	}
+	pw, ok := w.plat.(*embeddedWindow)
+	return ok && !pw.noLayers
 }
 
 // LayerFrameSeqs reports, for a page window, how many frames it has

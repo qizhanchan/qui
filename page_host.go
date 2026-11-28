@@ -225,6 +225,10 @@ func (h *PageHost) SetHidden(hidden bool) {
 		return
 	}
 	h.pw.visible.Store(!hidden)
+	if h.link != nil {
+		h.link.SetHidden(hidden)
+		return
+	}
 	h.noteHiddenForTiles(hidden)
 	h.thread.wake()
 }
@@ -292,12 +296,19 @@ type PageHostConfig struct {
 	// Setup runs on the page thread right after the page Window is created,
 	// before its first frame: build the widget tree here.
 	Setup func(w *Window)
+	// NoScrollLayers: scrollers paint their content into the frame instead
+	// of committing scroll layers — the page side of a remote page, whose
+	// transport carries the frame's tiles only.
+	NoScrollLayers bool
 }
 
 // PageHost is one page: a qui.Window on the embedded backend, driven by a
 // PageThread. See the file comment for the threading contract.
 type PageHost struct {
 	thread *PageThread
+	// link is the transport of a remote page (page_host_remote.go): no
+	// thread, no Window, frames from CommitRemoteFrame.
+	link PageLink
 	pw     *embeddedWindow
 	// win is written once on the page thread; host-side code must not
 	// touch the Window, only post work to it.
@@ -355,6 +366,7 @@ type PageHost struct {
 func (t *PageThread) NewPageHost(cfg PageHostConfig) *PageHost {
 	h := &PageHost{thread: t}
 	h.pw = newEmbeddedWindow(h, cfg.Width, cfg.Height, cfg.Scale)
+	h.pw.noLayers = cfg.NoScrollLayers
 	t.post(func() { h.createOnThread(cfg) })
 	return h
 }
@@ -393,6 +405,10 @@ func (h *PageHost) Do(fn func(w *Window)) {
 	if h == nil || fn == nil {
 		return
 	}
+	if h.link != nil {
+		logRemote("Do on a remote page dropped")
+		return
+	}
 	h.thread.post(func() {
 		if h.win != nil && !h.closed.Load() {
 			fn(h.win)
@@ -404,6 +420,10 @@ func (h *PageHost) Do(fn func(w *Window)) {
 // from any goroutine; the page lays out at the new size on its next frame.
 func (h *PageHost) SetViewport(width, height int, scale float32) {
 	if h == nil || !h.pw.setGeometry(width, height, scale) {
+		return
+	}
+	if h.link != nil {
+		h.link.SetViewport(width, height, scale)
 		return
 	}
 	h.thread.post(func() {
@@ -442,68 +462,48 @@ func (h *PageHost) sendInput(fn func(hd platformHandler)) {
 
 // SendMouseMove delivers a pointer move at page-logical (x, y).
 func (h *PageHost) SendMouseMove(x, y float64, mods Modifiers) {
-	h.sendInput(func(hd platformHandler) {
-		h.pw.cursorX, h.pw.cursorY, h.pw.mods = x, y, mods
-		hd.onMouseMove(x, y, mods)
-	})
+	h.input(PageInput{Kind: PageInputMouseMove, X: x, Y: y, Mods: mods})
 }
 
 // SendMouseButton delivers a press or release at page-logical (x, y).
 func (h *PageHost) SendMouseButton(btn MouseButton, down bool, x, y float64, mods Modifiers) {
-	h.sendInput(func(hd platformHandler) {
-		if h.pw.cursorX != x || h.pw.cursorY != y {
-			h.pw.cursorX, h.pw.cursorY = x, y
-			hd.onMouseMove(x, y, mods)
-		}
-		h.pw.mods = mods
-		hd.onMouseButton(btn, down, mods)
-	})
+	h.input(PageInput{Kind: PageInputMouseButton, Button: btn, Down: down, X: x, Y: y, Mods: mods})
 }
 
 // SendScroll delivers a wheel or trackpad scroll at page-logical (x, y);
 // dx, dy are logical points as the host window received them.
 func (h *PageHost) SendScroll(x, y, dx, dy float64, mods Modifiers, phase GesturePhase, precise bool) {
-	h.sendInput(func(hd platformHandler) {
-		h.pw.cursorX, h.pw.cursorY, h.pw.mods = x, y, mods
-		hd.onScroll(x, y, dx, dy, mods, phase, precise)
-	})
+	h.input(PageInput{Kind: PageInputScroll, X: x, Y: y, DX: dx, DY: dy, Mods: mods, Phase: phase, Precise: precise})
 }
 
 // SendGesture delivers a pinch / rotate / smart-magnify step.
 func (h *PageHost) SendGesture(kind EventType, phase GesturePhase, dScale, dRotation float32, mods Modifiers) {
-	h.sendInput(func(hd platformHandler) { hd.onGesture(kind, phase, dScale, dRotation, mods) })
+	h.input(PageInput{Kind: PageInputGesture, Gesture: kind, Phase: phase, DScale: dScale, DRotation: dRotation, Mods: mods})
 }
 
 // SendKey delivers a key press or release.
 func (h *PageHost) SendKey(k Key, scancode int, down, repeat bool, mods Modifiers) {
-	h.sendInput(func(hd platformHandler) {
-		h.pw.mods = mods
-		hd.onKey(k, scancode, down, repeat, mods)
-	})
+	h.input(PageInput{Kind: PageInputKey, Key: k, Scancode: scancode, Down: down, Repeat: repeat, Mods: mods})
 }
 
 // SendChar delivers typed text, one rune.
-func (h *PageHost) SendChar(r rune) {
-	h.sendInput(func(hd platformHandler) { hd.onChar(r) })
-}
+func (h *PageHost) SendChar(r rune) { h.input(PageInput{Kind: PageInputChar, Rune: r}) }
 
 // SendFocus tells the page whether it has keyboard focus.
-func (h *PageHost) SendFocus(focused bool) {
-	h.sendInput(func(hd platformHandler) { hd.onFocus(focused) })
-}
+func (h *PageHost) SendFocus(focused bool) { h.input(PageInput{Kind: PageInputFocus, Focused: focused}) }
 
 // SendPreedit and SendCommitText forward input-method composition.
 func (h *PageHost) SendPreedit(text string, cursor int) {
-	h.sendInput(func(hd platformHandler) { hd.onPreedit(text, cursor) })
+	h.input(PageInput{Kind: PageInputPreedit, Text: text, Cursor: cursor})
 }
 
 func (h *PageHost) SendCommitText(text string) {
-	h.sendInput(func(hd platformHandler) { hd.onCommitText(text) })
+	h.input(PageInput{Kind: PageInputCommitText, Text: text})
 }
 
 // SendFileDrop delivers files dropped at page-logical (x, y).
 func (h *PageHost) SendFileDrop(paths []string, x, y float64) {
-	h.sendInput(func(hd platformHandler) { hd.onFileDrop(paths, x, y) })
+	h.input(PageInput{Kind: PageInputFileDrop, Paths: paths, X: x, Y: y})
 }
 
 // OnFrame registers fn to run after each commit. It runs on the page
@@ -715,7 +715,7 @@ func scrollLayersSig(ls []ScrollLayerFrame) string {
 // (a ScrollLayerFrame.Key) to the logical offsets (x, y). seq orders the
 // requests; commits report the last one applied (ScrollLayerFrame.Applied).
 func (h *PageHost) SetScrollLayerOffset(key any, x, y float32, seq uint64) {
-	if h == nil || h.closed.Load() {
+	if h == nil || h.closed.Load() || h.link != nil {
 		return
 	}
 	h.thread.post(func() {
@@ -897,6 +897,14 @@ func (h *PageHost) OnCrash(fn func()) {
 // down on the page thread.
 func (h *PageHost) Close() {
 	if h == nil || !h.closed.CompareAndSwap(false, true) {
+		return
+	}
+	if h.link != nil {
+		h.link.Close()
+		h.frameMu.Lock()
+		releaseTiles(h.tiles)
+		h.tiles = nil
+		h.frameMu.Unlock()
 		return
 	}
 	h.thread.post(h.destroyOnThread)
