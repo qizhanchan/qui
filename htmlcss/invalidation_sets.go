@@ -254,6 +254,11 @@ type invIndex struct {
 	// when one concerns it; a document's <head> gaining a <script> used
 	// to restyle its 700 other children.
 	kidsBy map[string]bool
+	// structStar holds the selectors structBy["*"] would otherwise get for
+	// which a change of a child list P can matter only under a condition
+	// on P (starRequirement); structStarSet builds the set of those that
+	// hold for a given P.
+	structStar []starRule
 	// off disables the cutoff for sheets whose descendant styles depend on
 	// ancestors in ways the sets do not describe (counters, container
 	// style queries).
@@ -349,6 +354,10 @@ func (ix *invIndex) addSelector(sel Selector) {
 	feats := map[string]bool{}
 	last := len(sel.parts) - 1
 	var structKeys []string
+	// A "*" key with a requirement (starRequirement) for each compound
+	// that made one; starAny: one made it with none.
+	var starReqs []starReq
+	starAny := false
 	for i, part := range sel.parts {
 		if i < last {
 			// A sibling combinator or positional pseudo-class left of the
@@ -360,6 +369,13 @@ func (ix *invIndex) addSelector(sel Selector) {
 			addFeatures(part.sel, feats, "p:struct")
 			at := len(structKeys)
 			structKeys = structKeysOf(sel.parts, i, structKeys)
+			if slices.Contains(structKeys[at:], "*") {
+				if r, ok := starRequirement(sel.parts, i); ok {
+					starReqs = append(starReqs, r)
+				} else {
+					starAny = true
+				}
+			}
 			if slices.Contains(structKeys[at:], ":empty") {
 				// Which elements' emptiness a rule reads (emptyOf).
 				k := compoundName(part.sel)
@@ -428,6 +444,13 @@ func (ix *invIndex) addSelector(sel Selector) {
 			structKeys = append(structKeys, "*") // read somewhere this did not place
 		}
 		for _, k := range structKeys {
+			if k == "*" && !starAny && len(starReqs) > 0 {
+				// Every compound that read a position without a name to key
+				// it by has a requirement on the changed list: kept apart,
+				// joined to a list's sets only where one holds.
+				ix.structStar = append(ix.structStar, starRule{reqs: starReqs, sel: sel})
+				continue
+			}
 			if debugStyle && (k == "*" || k == ":empty") && os.Getenv("QUI_DEBUG_STYLE_SETS") != "" {
 				fmt.Fprintf(os.Stderr, "style: structBy[%s] gets%s\n", k, debugSelector(sel))
 			}
@@ -783,7 +806,11 @@ func (eng *StyleEngine) childPolicy(e *El, pol *invPolicy, root bool) *invPolicy
 	// it — the sets keyed by its names.
 	if next != nil && pol != nil && eng.flushIdx != nil && e.node != nil && len(pol.kidsOf) > 0 &&
 		slices.Contains(pol.kidsOf, e.node.Parent) {
-		if sets := eng.flushIdx.structSets(e.node, nil); len(sets) > 0 {
+		sets := eng.flushIdx.structSets(e.node, nil)
+		if star := eng.structStarFor(e.node.Parent); star != nil {
+			sets = append(sets, star)
+		}
+		if len(sets) > 0 {
 			with := &invPolicy{kidsOf: next.kidsOf, idx: next.idx}
 			with.sets = append(append(with.sets, next.sets...), sets...)
 			next = with
@@ -993,4 +1020,177 @@ func debugSelector(sel Selector) string {
 		}
 	}
 	return b.String()
+}
+
+// starReq is a necessary condition for a positional rule keyed "*" to
+// change its match when the child list of an element P changes:
+//
+//   - anchor: the position is read inside a descendant-relative :has()
+//     argument (`.group:has(div:first-child) a`). The element whose
+//     position changed is a child of P and a descendant of the :has()
+//     anchor, so the anchor — the compound named name — is P or one of
+//     P's ancestors.
+//   - sibling: the position is reached through a sibling chain with a
+//     compound named name (`.trigger:checked ~ * .details`): that
+//     compound's element is in the list, a child of P — now, or before
+//     the change (a removed child: the engine's record of the list's
+//     changed children, StyleEngine.listChanged).
+type starReq struct {
+	anchor bool
+	name   string // compoundName form: "c:x", "i:x", "t:x"
+}
+
+type starRule struct {
+	reqs []starReq // any one holding brings the rule in
+	sel  Selector
+}
+
+// starRequirement is the requirement of compound i of parts, which
+// structKeysOf keyed "*", or false when there is none to go by (a
+// sibling-relative :has(), :nth-child(… of S), a logical pseudo-class
+// over several compounds, a nameless anchor, a nameless compound reading
+// its own position).
+func starRequirement(parts []compound, i int) (starReq, bool) {
+	part := parts[i]
+	hasArg, otherArg, own := false, false, isSiblingComb(part.comb)
+	var visit func(sel simpleSelector)
+	visit = func(sel simpleSelector) {
+		for _, ps := range sel.pseudos {
+			if isStructuralPseudo(ps.kind) {
+				own = true
+				if len(ps.args) > 0 {
+					otherArg = true
+				}
+				continue
+			}
+			for _, arg := range ps.args {
+				if ps.kind != pseudoHas && len(arg.parts) == 1 {
+					visit(arg.parts[0].sel)
+					continue
+				}
+				probe := map[string]bool{}
+				for _, ap := range arg.parts {
+					addFeatures(ap.sel, probe, "p:struct")
+					if isSiblingComb(ap.comb) {
+						probe["p:struct"] = true
+					}
+				}
+				if !probe["p:struct"] {
+					continue
+				}
+				if ps.kind == pseudoHas && len(arg.parts) > 0 && !isSiblingComb(arg.parts[0].comb) {
+					hasArg = true
+				} else {
+					otherArg = true
+				}
+			}
+		}
+		if len(sel.slotArgs) > 0 {
+			otherArg = true
+		}
+	}
+	visit(part.sel)
+	if otherArg {
+		return starReq{}, false
+	}
+	if hasArg {
+		if own {
+			return starReq{}, false // its own position too: it is a child of P
+		}
+		name := compoundName(part.sel)
+		return starReq{anchor: true, name: name}, name != ""
+	}
+	// A nameless compound reading its own position (structKeysOf's "own"
+	// case): every compound of its sibling chain before it is a sibling,
+	// a child of P — the first one with a name is required.
+	j := i
+	for j > 0 && isSiblingComb(parts[j].comb) {
+		j--
+	}
+	for k := j; k < i; k++ {
+		if name := compoundName(parts[k].sel); name != "" {
+			return starReq{name: name}, true
+		}
+	}
+	return starReq{}, false
+}
+
+// nodeHasName reports whether n has the compoundName-form name.
+func nodeHasName(n *Node, name string) bool {
+	if n == nil || len(name) < 3 {
+		return false
+	}
+	v := name[2:]
+	switch name[0] {
+	case 'c':
+		for _, c := range n.classFields() {
+			if strings.EqualFold(c, v) {
+				return true
+			}
+		}
+	case 'i':
+		return strings.EqualFold(n.ID(), v)
+	case 't':
+		return strings.EqualFold(n.Tag, v)
+	}
+	return false
+}
+
+// structStarSet is the set of the structStar rules a change of p's child
+// list can concern (nil when none). The caller memoizes it per list.
+func (ix *invIndex) structStarSet(p *Node, changed []*Node) *invSet {
+	if len(ix.structStar) == 0 || p == nil {
+		return nil
+	}
+	var set *invSet
+	for _, r := range ix.structStar {
+		if !r.holds(p, changed) {
+			continue
+		}
+		if set == nil {
+			set = newInvSet()
+		}
+		set.addSelector(r.sel, true, true)
+	}
+	return set
+}
+
+func (r starRule) holds(p *Node, changed []*Node) bool {
+	for _, q := range r.reqs {
+		if q.anchor {
+			for a := p; a != nil; a = a.Parent {
+				if nodeHasName(a, q.name) {
+					return true
+				}
+			}
+			continue
+		}
+		for _, k := range p.Children {
+			if nodeHasName(k, q.name) {
+				return true
+			}
+		}
+		for _, k := range changed {
+			if nodeHasName(k, q.name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// structStarFor is flushIdx.structStarSet(p), once per list per flush.
+func (eng *StyleEngine) structStarFor(p *Node) *invSet {
+	if len(eng.flushIdx.structStar) == 0 || p == nil {
+		return nil
+	}
+	if set, ok := eng.starMemo[p]; ok {
+		return set
+	}
+	if eng.starMemo == nil {
+		eng.starMemo = map[*Node]*invSet{}
+	}
+	set := eng.flushIdx.structStarSet(p, eng.listChanged[p])
+	eng.starMemo[p] = set
+	return set
 }

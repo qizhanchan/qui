@@ -91,6 +91,16 @@ func (d *Document) SetViewport(w, h float32) {
 
 // SetColor supplies the embedding element's inherited CSS color for currentColor.
 // Authored colors on SVG descendants still override this inherited value.
+// Instance is a new document drawing what d draws, for a caller that will
+// set its own root paints (SetColor, SetRootPaints): the root group is
+// copied, the elements below it are shared and must stay unmodified.
+func (d *Document) Instance() *Document {
+	n := &Document{ViewBox: d.ViewBox, Width: d.Width, Height: d.Height, Root: d.Root, XMLNS: d.XMLNS,
+		viewportW: d.viewportW, viewportH: d.viewportH}
+	n.Root.Children = n.Root.Children[:len(n.Root.Children):len(n.Root.Children)] // Add reallocates
+	return n
+}
+
 func (d *Document) SetColor(c qui.Color) {
 	if d.Root.Style.Color == SolidPaint(c) {
 		return

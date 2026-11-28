@@ -5,6 +5,7 @@ import (
 	"html"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/qizhanchan/qui"
 	"github.com/qizhanchan/qui/svg"
@@ -39,10 +40,7 @@ func (e *El) setInlineSVGMarkup(markup string) {
 		return
 	}
 	e.inlineSVGMarkup = markup
-	doc, err := svg.ParseBytes([]byte(markup))
-	if err != nil || doc == nil {
-		doc = &svg.Document{}
-	}
+	doc := parseInlineSVG(markup)
 	e.inlineSVG = doc
 	e.inlineSVGFill, e.inlineSVGStroke = doc.Root.Style.Fill, doc.Root.Style.Stroke
 	e.imgSrc = "\x00reload"
@@ -421,4 +419,39 @@ func svgContains(a, d *El) bool {
 		}
 	}
 	return false
+}
+
+// inlineSVGParsed remembers parsed inline drawings by markup. A page
+// repeats the same icon markup many times (react.dev's tutorial: every
+// sidebar chevron, every code block's buttons), and each element parses
+// its markup twice on insertion (setInlineSVGMarkup, then
+// refreshSVGStyles). The parsed tree below the root is read-only once
+// built — only the root's style changes per element (SetColor,
+// SetRootPaints) — so an element gets its own Document whose root is a
+// copy and whose children are shared.
+var (
+	inlineSVGParsedMu sync.Mutex
+	inlineSVGParsed   = map[string]*svg.Document{}
+)
+
+const inlineSVGParsedMax = 512
+
+func parseInlineSVG(markup string) *svg.Document {
+	inlineSVGParsedMu.Lock()
+	t := inlineSVGParsed[markup]
+	inlineSVGParsedMu.Unlock()
+	if t == nil {
+		var err error
+		t, err = svg.ParseBytes([]byte(markup))
+		if err != nil || t == nil {
+			t = &svg.Document{}
+		}
+		inlineSVGParsedMu.Lock()
+		if len(inlineSVGParsed) >= inlineSVGParsedMax {
+			clear(inlineSVGParsed)
+		}
+		inlineSVGParsed[markup] = t
+		inlineSVGParsedMu.Unlock()
+	}
+	return t.Instance()
 }

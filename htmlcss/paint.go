@@ -104,7 +104,7 @@ func (d *El) paintThrough(canvas qui.Canvas, clip qui.Rect, phase int) {
 	hidden := false
 	if phase == phaseBlockBg {
 		v = d.preparePaint()
-		hidden = d.effectiveHidden(v)
+		hidden = d.paintsHidden(v)
 		d.paintHidden = hidden
 	} else {
 		hidden = d.paintHidden

@@ -26,8 +26,8 @@ import (
 // evicts the longhands an earlier winner set, and logical box properties
 // map onto physical ones.
 func foldCascade(decls []matchedDecl, flow logicalFlow) map[string]string {
-	chains := map[string][]int{}
-	var order []string
+	chains := make(map[string][]int, len(decls))
+	order := make([]string, 0, len(decls))
 	var alls []int
 	for i := range decls {
 		p := decls[i].decl.Property

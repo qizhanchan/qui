@@ -183,6 +183,11 @@ type StyleEngine struct {
 	// them with the very same parent style. Reset whenever pass changes.
 	memo     map[cascadeMemoKey]*ComputedStyle
 	memoPass int
+	// sibMemo shares a computed style between siblings that must match the
+	// same rules (sibling_share.go); one style pass, like memo.
+	sibMemo map[sibShareKey]sibShareEntry
+	// sibKeyedMemo: siblingKeyed per parent, this pass.
+	sibKeyedMemo map[*Node]bool
 
 	// stateDeps maps a TRIGGER element to the elements whose ancestor-state
 	// styling (`.row:hover .del`, `.a:active ~ .b`) its interactive state
@@ -200,13 +205,19 @@ type StyleEngine struct {
 	// Invalidation sets (invalidation_sets.go). changes records why each
 	// element of the pending burst is dirty; flush moves it to
 	// flushChanges and walks with walkPol / walkRoot.
-	invIdx         *invIndex
-	invIdxSheet    *Stylesheet
-	invIdxKey      [3]int
-	changes        map[*El]*elChange
-	flushChanges   map[*El]*elChange
-	flushIdx       *invIndex
-	parentEq       map[[2]*ComputedStyle]bool
+	invIdx       *invIndex
+	invIdxSheet  *Stylesheet
+	invIdxKey    [3]int
+	changes      map[*El]*elChange
+	flushChanges map[*El]*elChange
+	flushIdx     *invIndex
+	parentEq     map[[2]*ComputedStyle]bool
+	// starMemo: structStarFor per child list, this flush.
+	starMemo map[*Node]*invSet
+	// listChanged records, per element whose child list changed since the
+	// last flush, the children added or removed (structStarFor: a removed
+	// child is no longer in the list). Cleared by the flush.
+	listChanged    map[*Node][]*Node
 	recording      *El
 	recordingFeats []string
 	walkPol        *invPolicy
@@ -394,6 +405,21 @@ func (eng *StyleEngine) register(e *El) {
 }
 
 func (eng *StyleEngine) unregister(e *El) { delete(eng.roots, e) }
+
+// inDocument reports whether e is styled at all: always, except in a
+// script DOM, where only the tree under the engine's root is (an element a
+// script created and has not inserted, or removed, has no style — as in
+// Chromium, getComputedStyle of a disconnected element is empty).
+func (eng *StyleEngine) inDocument(e *El) bool {
+	if !eng.opts.ScriptDOM || eng.root == nil {
+		return true
+	}
+	top := e
+	for p := e.inheritParent(); p != nil; p = p.inheritParent() {
+		top = p
+	}
+	return top == eng.root
+}
 
 // addStateDep records that dep's ancestor-state styling is driven by
 // trigger. focus marks a focus-kind dependency, which additionally hooks
@@ -753,12 +779,37 @@ func (eng *StyleEngine) childrenChanged(e *El, changed []*El) {
 		eng.slotChange(e)
 	}
 	eng.reflowRunOwner(e)
+	if eng.root != nil && e.node != nil {
+		if eng.listChanged == nil {
+			eng.listChanged = map[*Node][]*Node{}
+		}
+		for _, ke := range changed {
+			if ke.node != nil {
+				eng.listChanged[e.node] = append(eng.listChanged[e.node], ke.node)
+			}
+		}
+	}
+	var adopted []*El
+	for _, ke := range changed {
+		if ke.elParent == e && ke.orphan {
+			ke.orphan = false
+			adopted = append(adopted, ke)
+		}
+	}
 	if eng.root == nil {
 		// Before the mount nothing is styled and nothing can be marked
 		// (markDirtyKind): the first Restyle styles the whole tree.
 		// Looking for the :has() anchors and positional rules each new
 		// child list concerns was a fifth of building a large document.
 		return
+	}
+	// A subtree that was out of the tree comes in unstyled, or with a
+	// style from before it left that changes inside it may have outdated
+	// (a script DOM does not restyle a disconnected subtree): it is styled
+	// whole, an unknown change at its root (Chromium recalculates an
+	// inserted subtree in full too).
+	for _, ke := range adopted {
+		eng.markDirtyKind(ke, dirtySelf)
 	}
 	has, _, structural := eng.sheetFlags()
 	if structural {
@@ -1112,6 +1163,16 @@ func (eng *StyleEngine) flush() {
 		}
 		// nil scope: detached element — styled when (re)adopted.
 	}
+	// A script DOM styles only what is in the document: a subtree a script
+	// assembles out of it (React renders the next page off-document, a few
+	// milliseconds per task) would otherwise be restyled whole after every
+	// task. It is styled when adopted (childrenChanged: orphan).
+	for s := range scopes {
+		if !eng.inDocument(s) {
+			delete(scopes, s)
+			delete(attrOnly, s)
+		}
+	}
 	for s := range attrOnly {
 		if k, ok := dirty[s]; ok && k != dirtyStyleAttr {
 			delete(attrOnly, s)
@@ -1183,6 +1244,7 @@ func (eng *StyleEngine) flush() {
 	defer func() {
 		eng.scoped, eng.mustApply = false, nil
 		eng.flushChanges, eng.flushIdx, eng.dirtyBelow, eng.parentEq = nil, nil, nil, nil
+		eng.starMemo, eng.listChanged = nil, nil
 		eng.styleInputs = nil
 		eng.varRebased, eng.varChangeMemo, eng.rebaseMemo = nil, nil, nil
 		eng.walkPol, eng.walkRoot = nil, nil
@@ -1287,6 +1349,7 @@ type cascadeMemoKey struct {
 func (eng *StyleEngine) computeMemo(n *Node, parent *ComputedStyle) *ComputedStyle {
 	if eng.memoPass != eng.pass || eng.memo == nil {
 		eng.memo = map[cascadeMemoKey]*ComputedStyle{}
+		eng.sibMemo, eng.sibKeyedMemo = nil, nil
 		eng.memoPass = eng.pass
 		eng.customEqual = nil
 		if debugStyle && eng.share != nil && eng.share.hits+eng.share.misses > 50 {
@@ -1303,9 +1366,23 @@ func (eng *StyleEngine) computeMemo(n *Node, parent *ComputedStyle) *ComputedSty
 	if cs, ok := eng.memo[k]; ok {
 		return cs
 	}
+	sk, sib := eng.sibShareKeyOf(n, parent)
+	if sib {
+		if e, ok := eng.sibMemo[sk]; ok && sameAttrs(e.n, n) {
+			eng.stats.SiblingShares++
+			eng.memo[k] = e.cs
+			return e.cs
+		}
+	}
 	eng.stats.Cascades++
 	cs := computeNode(n, eng.sheet, parent, eng.share)
 	eng.memo[k] = cs
+	if sib {
+		if eng.sibMemo == nil {
+			eng.sibMemo = map[sibShareKey]sibShareEntry{}
+		}
+		eng.sibMemo[sk] = sibShareEntry{n, cs}
+	}
 	return cs
 }
 
@@ -1882,6 +1959,9 @@ type RestyleStats struct {
 	Cascades  int
 	Applied   int
 	Relayouts int
+	// SiblingShares counts elements that took an earlier sibling's
+	// computed style without a cascade (sibling_share.go).
+	SiblingShares int
 	// RuleSetInvalidations counts stylesheet changes handled by
 	// restyling only what the changed rules can match.
 	RuleSetInvalidations int
@@ -1896,6 +1976,7 @@ func (s RestyleStats) Sub(o RestyleStats) RestyleStats {
 		FullRestyles:  s.FullRestyles - o.FullRestyles,
 		Restyled:      s.Restyled - o.Restyled,
 		Cascades:      s.Cascades - o.Cascades,
+		SiblingShares: s.SiblingShares - o.SiblingShares,
 		Applied:       s.Applied - o.Applied,
 		Relayouts:     s.Relayouts - o.Relayouts,
 	}
@@ -1928,6 +2009,12 @@ func (eng *StyleEngine) Restyle() {
 	eng.pass++
 	for r := range eng.roots {
 		if r.styleParent == nil {
+			if !eng.inDocument(r) {
+				// A script's element not (yet) in the document: styled
+				// whole when inserted (orphan).
+				r.orphan = true
+				continue
+			}
 			eng.restyleWalk(r, nil)
 		}
 	}

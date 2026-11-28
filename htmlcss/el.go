@@ -132,6 +132,12 @@ type El struct {
 	// styledIn is the parent element at that styling: a child adopted by
 	// a different parent needs restyling even though it has a style.
 	styledIn *El
+	// orphan: the element has been out of any parent (created, or removed)
+	// since it was last adopted. A script DOM does not style a subtree out
+	// of the document (Chromium computes no style for a disconnected
+	// node), so whatever changed in it meanwhile went unrecorded: adopting
+	// an orphan restyles its whole subtree.
+	orphan bool
 	// structRel: a structural rule concerned this element at that styling
 	// (see StyleEngine.markDirty).
 	structRel bool
@@ -522,6 +528,7 @@ func newEl(tag string, engine *StyleEngine) *El {
 	e.BaseWidget = qui.NewBaseWidget()
 	e.LayoutEngine = qui.FlowLayout{}
 	e.SetSelf(e)
+	e.orphan = true
 	if tag == "svg" && engine.opts.ScriptDOM {
 		// Script-created SVGs acquire their drawing as attributes and children
 		// arrive, just like SVGs built from the initial document.
@@ -865,11 +872,37 @@ func (e *El) SetElementChildren(kids []qui.Widget) {
 	// A styled element in a live engine re-syncs its widgets in the
 	// reflow childrenChanged records (once per flush, not per append:
 	// 25,000 appends would each rebuild the list); otherwise now.
+	changed := changedKids(old, kids)
+	if len(changed) > 0 {
+		// A child the new list dropped (and no other parent has adopted
+		// meanwhile) is out of the tree, as RemoveElementChild leaves it.
+		var cur map[*El]bool
+		for _, ke := range changed {
+			if ke.elParent != e {
+				continue
+			}
+			if cur == nil {
+				cur = make(map[*El]bool, len(kids))
+				for _, k := range kids {
+					if c, ok := k.(*El); ok {
+						cur[c] = true
+					}
+				}
+			}
+			if !cur[ke] {
+				ke.elParent = nil
+				if ke.node.Parent == e.node {
+					ke.node.Parent = nil
+				}
+				ke.orphan = true
+			}
+		}
+	}
 	if e.engine == nil || e.lastCS == nil || e.engine.root == nil {
 		e.syncChildren()
 	}
 	if e.engine != nil {
-		e.engine.childrenChanged(e, changedKids(old, kids))
+		e.engine.childrenChanged(e, changed)
 	}
 }
 
@@ -926,6 +959,13 @@ func (e *El) RemoveElementChild(child *El) {
 		}
 	}
 	e.flowKids = nil
+	// The child is out of the tree: parentNode is null, it is no longer
+	// connected, and a change inside it no longer reaches e's scope.
+	child.elParent = nil
+	if child.node.Parent == e.node {
+		child.node.Parent = nil
+	}
+	child.orphan = true
 	if e.engine == nil {
 		e.syncChildren()
 	}
@@ -4526,6 +4566,9 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 		st.Margin = qui.Insets{}
 		st.Padding = qui.Insets{}
 		st.Background = qui.Color{}
+		// Each element of the run is about a span and a text part (more
+		// when nested): reserve for that.
+		ib.Reserve(2*len(run)+1, len(run))
 		if leading {
 			n0 := ib.PartCount()
 			ib.AddTextPaint(transformText(e.text, cs.TextTransform), fontFrom(cs), cs.Color, cs.decoration(), cs.decorationPaint(), "")
@@ -5752,8 +5795,13 @@ func (e *El) updateScrollContentAt(cw, viewH float32) {
 	if viewH > 0 && nat.H < viewH {
 		nat.H = viewH
 	}
-	if nat != e.scrollView.ContentSize || e.scrollView.Content != e.scrollInner {
+	switch {
+	case e.scrollView.Content != e.scrollInner:
 		e.scrollView.SetContent(e.scrollInner, nat)
+	case nat != e.scrollView.ContentSize:
+		// Mostly from Layout: only the ScrollView re-lays out unless its
+		// ancestors measured it on the old size (SetContentExtent).
+		e.scrollView.SetContentExtent(nat)
 	}
 }
 
@@ -6335,6 +6383,16 @@ func (e *El) effectiveHidden(v *ancestorVariant) bool {
 	return hidden
 }
 
+// paintsHidden reports whether e paints as visibility: hidden this frame:
+// declared on e (effectiveHidden), or inherited from an ancestor that
+// declares it — the computed value inherits, so the text of a <div> inside
+// a hidden one is hidden too, not only the hidden element's own text.
+// (react.dev's code tabs keep an invisible copy of the tab list under the
+// visible one to measure it; its label showed through as a ghost.)
+func (e *El) paintsHidden(v *ancestorVariant) bool {
+	return e.effectiveHidden(v) || e.inheritsVisibilityHidden()
+}
+
 // VisibilityHidden exposes the element's current CSS visibility state to
 // qui's shared hit-test, focus, and accessibility walks. Unlike display:none
 // this preserves the layout box while removing the subtree from interaction.
@@ -6642,7 +6700,7 @@ func (e *El) Draw(canvas qui.Canvas) {
 	} else {
 		e.Box.PaintChildren, e.Box.HitChildren = nil, nil
 	}
-	if e.effectiveHidden(v) {
+	if e.paintsHidden(v) {
 		// visibility: hidden hides the box's own paint and text, not its
 		// descendants: one with visibility: visible still shows
 		// (css-display-3 §4.1). Only child elements draw, each deciding

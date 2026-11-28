@@ -29,6 +29,32 @@ func TestVisibilityVisibleDescendant(t *testing.T) {
 	}
 }
 
+// visibility: hidden inherits: a grandchild that declares nothing paints
+// nothing either — neither its background nor its text. (react.dev's code
+// tabs keep an invisible copy of the tab list, <div class=invisible><div>
+// <div><button>App.js</button>…, under the visible tab: its label showed
+// through as a ghost.) A descendant that declares visible still paints.
+func TestVisibilityHiddenInheritsToGrandchildren(t *testing.T) {
+	const css = `body{margin:0;font-size:20px}#h{visibility:hidden}` +
+		`#g{background:#f00;height:20px;color:#00f}#v{visibility:visible;background:#0f0;height:20px}`
+	for _, web := range []bool{false, true} {
+		res := RenderDoc(`<body><div id=h><div><div id=g>App.js</div></div><div><div id=v></div></div></div></body>`, css, Options{Web: web})
+		res.Root.Layout(qui.Rect{W: 100, H: 60})
+		img := image.NewRGBA(image.Rect(0, 0, 100, 60))
+		res.Root.Draw(qui.NewImageCanvas(img))
+		for y := 0; y < 20; y++ {
+			for x := 0; x < 100; x++ {
+				if p := img.RGBAAt(x, y); p.A != 0 {
+					t.Fatalf("web=%v: hidden grandchild painted at %d,%d: %v", web, x, y, p)
+				}
+			}
+		}
+		if p := img.RGBAAt(20, 30); p.G < 200 || p.R > 50 {
+			t.Errorf("web=%v: visible descendant not painted: %v", web, p)
+		}
+	}
+}
+
 // TestOutlineOffsetStyleAndEffects (audit 05 S7): outline-offset moves the
 // ring off the border box, and the box's opacity applies to it.
 func TestOutlineOffsetStyleAndEffects(t *testing.T) {

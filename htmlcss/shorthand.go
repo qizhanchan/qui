@@ -548,6 +548,11 @@ func (f logicalFlow) sides() (bs, be, is, ie string, inlineX bool) {
 // while folding the cascade, so logical and physical properties compete in
 // cascade order.
 func mergeLogicalBox(m map[string]string, d Declaration, flow logicalFlow) {
+	// Every flow-relative property names its axis or edge ("inline",
+	// "block"): the rest — nearly every declaration — map to themselves.
+	if !strings.Contains(d.Property, "inline") && !strings.Contains(d.Property, "block") {
+		return
+	}
 	bs, be, is, ie, inlineX := flow.sides()
 	inlineDim, blockDim := "width", "height"
 	if !inlineX {

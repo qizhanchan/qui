@@ -54,6 +54,14 @@ func (e *El) ComputedValue(cs *ComputedStyle, prop string) string {
 		}
 	}
 	switch prop {
+	case "visibility":
+		// Inherited: the computed field carries the ancestor's value even
+		// when no rule here names visibility (cs.raw holds only this
+		// element's cascade).
+		if cs.Visibility == "" {
+			return "visible"
+		}
+		return cs.Visibility
 	case "animation":
 		if s, ok := e.computedAnimation(cs); ok {
 			return s

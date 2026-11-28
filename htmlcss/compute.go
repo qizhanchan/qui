@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/qizhanchan/qui"
@@ -753,8 +754,27 @@ func pseudoDecls(n *Node, sheet *Stylesheet, which string) map[string]string {
 // pseudoDeclsState is pseudoDecls with the originating element in state st
 // (`input:focus::placeholder`).
 func pseudoDeclsState(n *Node, sheet *Stylesheet, which string, st selectorState) map[string]string {
-	var decls []matchedDecl
-	order := 0
+	return pseudoCascade(n, sheet, which, st, false)
+}
+
+// generatedDecls is pseudoDecls for ::before / ::after: nil also when no
+// matched rule declares `content`, which then computes to none and the
+// pseudo-element generates no box (css-content-3 §2). Tailwind's preflight
+// (`*, ::before, ::after { --tw-…: … }`, ~45 declarations) matches both
+// pseudo-elements of every element: sorting and folding those for nothing
+// was half of what building react.dev's tic-tac-toe tutorial (17,000
+// elements) allocated — 0.8 GB of 2.4 GB.
+func generatedDecls(n *Node, sheet *Stylesheet, which string) map[string]string {
+	return pseudoCascade(n, sheet, which, selectorState{}, which == "before" || which == "after")
+}
+
+func pseudoCascade(n *Node, sheet *Stylesheet, which string, st selectorState, needContent bool) map[string]string {
+	// The matched rules first (a few words each); their declarations only
+	// once it is known they will be folded.
+	type hit struct{ ri, a, b, c int }
+	var hits []hit
+	ndecls := 0
+	hasContent := false
 	for _, ri := range sheet.candidateRules(n) {
 		rule := &sheet.Rules[ri]
 		if !matchesContainers(n, rule.Containers) {
@@ -777,21 +797,34 @@ func pseudoDeclsState(n *Node, sheet *Stylesheet, which string, st selectorState
 			}
 		}
 		if best >= 0 {
-			for _, d := range rule.Declarations {
-				decls = append(decls, matchedDecl{decl: d, a: ba, b: bb, c: bc, order: order, tier: 1, layer: rule.Layer, context: ruleContext(rule), rule: ri + 1})
-				order++
+			hits = append(hits, hit{ri, ba, bb, bc})
+			ndecls += len(rule.Declarations)
+			if needContent && !hasContent {
+				for _, d := range rule.Declarations {
+					if d.Property == "content" {
+						hasContent = true
+						break
+					}
+				}
 			}
 		}
 	}
-	if len(decls) == 0 {
+	if ndecls == 0 || needContent && !hasContent {
 		return nil
+	}
+	decls := make([]matchedDecl, 0, ndecls)
+	for _, h := range hits {
+		rule := &sheet.Rules[h.ri]
+		for _, d := range rule.Declarations {
+			decls = append(decls, matchedDecl{decl: d, a: h.a, b: h.b, c: h.c, order: len(decls), tier: 1, layer: rule.Layer, context: ruleContext(rule), rule: h.ri + 1})
+		}
 	}
 	sort.SliceStable(decls, func(i, j int) bool { return cascadeKey(decls[i]) < cascadeKey(decls[j]) })
 	return foldCascade(decls, logicalFlow{})
 }
 
 func pseudoStyle(n *Node, sheet *Stylesheet, which string, parent *ComputedStyle) (*ComputedStyle, string) {
-	merged := pseudoDecls(n, sheet, which)
+	merged := generatedDecls(n, sheet, which)
 	if merged == nil {
 		return nil, ""
 	}
@@ -808,7 +841,7 @@ func pseudoStyle(n *Node, sheet *Stylesheet, which string, parent *ComputedStyle
 // content is — ::marker styles the default marker without one. nil style
 // when no rule matches at all.
 func pseudoStyleContent(n *Node, sheet *Stylesheet, which string, parent *ComputedStyle) (cs *ComputedStyle, content string, has bool) {
-	merged := pseudoDecls(n, sheet, which)
+	merged := generatedDecls(n, sheet, which)
 	if merged == nil {
 		return nil, "", false
 	}
@@ -1154,8 +1187,16 @@ func collectDecls(n *Node, sheet *Stylesheet, st selectorState, rest *restMatche
 				ba, bb, bc = best/10000, best/100%100, best%100
 			}
 		} else {
-			for _, sel := range rule.Selectors {
-				if sel.matches(n, st) {
+			for si, sel := range rule.Selectors {
+				var ok bool
+				if debugMatch {
+					t0 := time.Now()
+					ok = sel.matches(n, st)
+					tallyMatch(&rule.Selectors[si], ok, time.Since(t0))
+				} else {
+					ok = sel.matches(n, st)
+				}
+				if ok {
 					a, b, c := sel.specificity()
 					score := min(a, 99)*10000 + min(b, 99)*100 + min(c, 99)
 					if score > best {
@@ -4128,7 +4169,25 @@ func (cs *ComputedStyle) fallbackList() []string {
 	if cs.FontFallbacks == "" {
 		return nil
 	}
-	return strings.Split(cs.FontFallbacks, ",")
+	return internFallbacks(cs.FontFallbacks)
+}
+
+// internedFallbacks shares one read-only list per fallback string: every
+// font built from a style (styleFont, for each text run, line box and
+// measurement) used to split the string anew — an allocation each time,
+// and a different Fallbacks array per call, which defeated the font
+// metrics cache's identity check (typeset.sameFontIdentity). The lists
+// are capacity-clipped so an append copies instead of writing into them.
+var internedFallbacks sync.Map // string → []string
+
+func internFallbacks(s string) []string {
+	if v, ok := internedFallbacks.Load(s); ok {
+		return v.([]string)
+	}
+	l := strings.Split(s, ",")
+	l = l[:len(l):len(l)]
+	v, _ := internedFallbacks.LoadOrStore(s, l)
+	return v.([]string)
 }
 
 // parentUnitContext is the conversion data an element's font-size reads:

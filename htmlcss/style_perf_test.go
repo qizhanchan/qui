@@ -446,3 +446,35 @@ func TestChildListChangeRestylesOnlyPositionalChildren(t *testing.T) {
 		t.Errorf("mentionsAttr / hasAttrInHas disagree with the sheet")
 	}
 }
+
+// `P > B ~ C` and `P > B + C`: P must be C's parent (parentGate checks it
+// before walking C's preceding siblings). The gate only rejects: what it
+// lets through still matches as before, nested sibling chains included.
+func TestSiblingChainUnderParentCompound(t *testing.T) {
+	res := RenderDoc(`<body>
+		<div class="sp"><p id=a1></p><p id=a2></p><p id=a3 hidden></p><p id=a4></p></div>
+		<div class="other"><p id=b1></p><p id=b2></p></div>
+		<ul class="sp"><li id=c1></li><li id=c2><i id=x1></i><i id=x2></i></li></ul>
+	</body>`, `
+		.sp > :not([hidden]) ~ :not([hidden]) { color: rgb(1,1,1) }
+		.sp > p + p { background: rgb(2,2,2) }
+		.sp > li ~ li > i ~ i { color: rgb(3,3,3) }`, Options{})
+	color := func(id string) string {
+		return res.ByID[id].(*El).ComputedValue(nil, "color")
+	}
+	bg := func(id string) string {
+		return res.ByID[id].(*El).ComputedValue(nil, "background-color")
+	}
+	const one, black = "rgb(1, 1, 1)", "rgb(0, 0, 0)"
+	for id, want := range map[string]string{"a1": black, "a2": one, "a4": one, "b1": black, "b2": black, "c2": one, "x1": one /* inherited from #c2 */, "x2": "rgb(3, 3, 3)"} {
+		if got := color(id); got != want {
+			t.Errorf("#%s color %s, want %s", id, got, want)
+		}
+	}
+	if got := bg("a2"); got != "rgb(2, 2, 2)" {
+		t.Errorf("#a2 background %s", got)
+	}
+	if got := bg("b2"); got == "rgb(2, 2, 2)" {
+		t.Errorf("#b2 under .other took .sp > p + p")
+	}
+}

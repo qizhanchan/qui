@@ -187,7 +187,7 @@ func (eng *StyleEngine) markHasAnchors(parent, x *El) { eng.markHasAnchorsFor(pa
 // element against each :has()'s features). An attribute change was already
 // checked against its old and new values (hasIdentityInHas).
 func (eng *StyleEngine) markHasAnchorsFor(parent, x *El, inserted bool) {
-	if parent == nil {
+	if parent == nil || !hasAnchorCandidateStyled(parent, x) {
 		return
 	}
 	var entries []*hasEntry
@@ -288,6 +288,40 @@ func subtreeRelevant(k *structKeys, n *Node) bool {
 	for _, c := range n.Children {
 		if subtreeRelevant(k, c) {
 			return true
+		}
+	}
+	return false
+}
+
+// hasAnchorCandidateStyled reports whether any element markHasAnchorsFor
+// could mark for a change at x under parent — the ancestors and their
+// preceding siblings it walks — has a style. Marking skips unstyled
+// elements, so without one there is nothing to do, and the walk of x's
+// subtree for :has() features can be skipped: a script cloning or
+// assembling a subtree out of the document adopts children level by
+// level, and each adoption scanned the whole subtree below (github.com:
+// seconds in one cloneNode).
+func hasAnchorCandidateStyled(parent, x *El) bool {
+	child := x
+	for a := parent; a != nil; child, a = a, a.elParent {
+		if a.lastCS != nil {
+			return true
+		}
+		if child == nil {
+			continue
+		}
+		removed := child.elParent != a
+		for _, w := range a.elementKids {
+			s, ok := w.(*El)
+			if !ok {
+				continue
+			}
+			if s == child && !removed {
+				break
+			}
+			if s.lastCS != nil {
+				return true
+			}
 		}
 	}
 	return false

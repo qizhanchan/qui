@@ -36,6 +36,9 @@ var frameworkCSS struct {
 	hasNonSubject, hasSiblingArg bool
 	hasThenSibling               bool
 	hasEntries                   []hasEntry
+	// sib keys the elements framework selectors can tell apart from a
+	// like sibling (sibling_share.go).
+	sib sibRelevance
 }
 
 // RegisterFrameworkCSS appends css to the framework stylesheet. Call it
@@ -59,6 +62,7 @@ func RegisterFrameworkCSS(css string) {
 	frameworkCSS.hasEntries = append(frameworkCSS.hasEntries, sheet.hasEntries...)
 	for _, rule := range sheet.Rules {
 		for _, sel := range rule.Selectors {
+			sel.addSibRelevance(&frameworkCSS.sib)
 			h, f, a := sel.stateGates()
 			fv := sel.usesFocusVisible()
 			if h || f || a || fv {

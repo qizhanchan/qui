@@ -1786,6 +1786,33 @@ func (s Selector) matchesElement(n *Node, st selectorState) bool {
 // matchesAnchored is matchesElement for a relative selector when anchor is
 // non-nil (a :has() argument): the leftmost compound must also stand in
 // parts[0].comb's relation to anchor.
+// parentGate rejects early what `P > B ~ C` (or `P > B + C`) cannot match:
+// B and C are siblings, so P must match C's parent. The general walk
+// tests P once per preceding sibling that matches B — Tailwind's spacing
+// utilities (`.space-y-2 > :not([hidden]) ~ :not([hidden])`) have `:not()`
+// as their subject, so every element tried ten of them against each of its
+// preceding siblings: on react.dev's tutorial, whose code lines hold
+// hundreds of token spans, that was 2.3 of 2.4 s of matching. false only
+// when the selector certainly fails.
+func (s Selector) parentGate(n *Node, st selectorState, compState func(selectorState, *Node, bool) selectorState) bool {
+	i := len(s.parts) - 1
+	for i > 0 && isSiblingComb(s.parts[i].comb) {
+		i--
+	}
+	if i == len(s.parts)-1 || i == 0 || s.parts[i].comb != combChild {
+		return true // no sibling step, or none joined to a parent compound
+	}
+	p := n.Parent
+	gate := s.parts[i-1].sel
+	if p == nil {
+		return false
+	}
+	if p.Tag == "#shadow-root" || gate.isHost() || len(gate.slotArgs) > 0 || gate.partName != "" {
+		return true // the full walk resolves the shadow boundary
+	}
+	return gate.matches(p, compState(st, p, true))
+}
+
 func (s Selector) matchesAnchored(n *Node, st selectorState, anchor *Node) bool {
 	if len(s.parts) == 0 || n.Tag == "#shadow-root" {
 		return false
@@ -1869,6 +1896,9 @@ func (s Selector) matchesAnchored(n *Node, st selectorState, anchor *Node) bool 
 		return false
 	}
 	if len(s.anc) > 0 && !n.ancestorsMayHave(s.anc) {
+		return false
+	}
+	if !s.parentGate(n, st, compState) {
 		return false
 	}
 	// matchLeft reports whether parts[:i] match given parts[i] matched at
@@ -2300,6 +2330,9 @@ type ruleIndex struct {
 	// states[i] is the interactive-state pseudos rule i uses anywhere in
 	// any selector (stateHover | …), for stateMask.
 	states []uint8
+	// sib is which elements a selector can tell apart from their siblings
+	// of the same tag and attributes (sibling_share.go).
+	sib sibRelevance
 	// statePlain[i]: rule i's state pseudos all sit directly on a compound,
 	// none inside a pseudo-class argument (:not(:hover), :has(:focus)), so
 	// turning states on can only add matches (stateSwitchable).
@@ -2330,6 +2363,11 @@ func buildRuleIndex(rules []Rule) *ruleIndex {
 		statePlain: make([]bool, len(rules))}
 	for i := range ix.statePlain {
 		ix.statePlain[i] = true
+	}
+	for i := range rules {
+		for _, sel := range rules[i].Selectors {
+			sel.addSibRelevance(&ix.sib)
+		}
 	}
 	if len(rules) > 0 {
 		ix.first = &rules[0]
