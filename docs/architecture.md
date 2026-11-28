@@ -56,6 +56,8 @@ The core invariant is that **nothing paints unless something invalidated**.
 - `Invalidate` / `InvalidateRect` mark pure visual changes.
 - `InvalidateLayout` marks size-affecting changes. It dirty-rects only the caller's paint extent (not the whole window) and bubbles a flag to the root. The layout pass then promotes to a full repaint only if some widget's bounds actually changed (`BaseWidget.Layout` → `noteBoundsChange`). Sub-pixel jitter under `boundsEpsilon` stays scoped; out-of-pass `Layout` calls invalidate old+new extents directly.
 - Measurement is cached (`layout_measure_cache.go`). Layout engines measure children through `MeasureChild`, which memoizes each widget's `Measure` per available size. `InvalidateLayout` drops the cache of the widget and every ancestor, so a change re-measures only its ancestor chain while clean sibling subtrees answer from their caches; theme, font, locale, window-size changes and `Window.InvalidateLayout` drop every cache. The contract is that a widget whose size-affecting state changes invalidates **itself** — changing a child and invalidating only an ancestor leaves the child's cached size stale. `QUI_DEBUG_LAYOUT_CACHE=1` re-measures every cache hit and logs widgets that break it.
+- A widget changing state in the middle of its parent's `Layout` that its own measured size does not depend on (a scroll container learning its content's extent) calls `InvalidateOwnLayout` instead: only its own cache and layout record drop. `InvalidateLayout` there would wipe every ancestor's cache mid-pass and leave their layout records stale, so the next frame laid the whole tree out again. `MeasuresHold(w, measure)` checks that every size w's ancestors asked it for still holds (`ScrollView.SetContentExtent` uses both).
+- Inline text has a size-only mode: `InlineLayoutOptions.MetricsOnly` gives a layout's widths, height and line geometry without building fragments. Intrinsic widths and measure probes use it. `QUI_VERIFY_INLINE_METRICS=1` lays every full layout out again MetricsOnly and panics where they differ — run the typeset / widgets / htmlcss tests with it after touching line placement.
 - A text tick that measures to the same size repaints just its own rect, so the window genuinely idles between updates and `WaitIdle` works against continuously-updating apps. Set `QUI_DEBUG_PAINT=1` to log full-repaint promotions and the first widget that moved.
 
 Text measurement is memoized (the `BuildTextLayout` cache in `internal/typeset/text.go`, invalidated on font-registry changes), so the full-tree relayout that any layout invalidation triggers costs map lookups for unchanged text rather than re-measurement.
@@ -234,3 +236,19 @@ The fluent HTML-element builders lower to reactive Elements backed by `htmlcss.E
 - **There is no lowering ceremony.** `reactive.Element` satisfies `h.Node`, so a component is a plain `func(...) h.Node`. `h.Component` / `h.Leaf` wrap the reactive constructors.
 - **Components can be written as HTML.** `h.MustParse` compiles a markup fragment once (typically `//go:embed`-ed); `Template.Bind(h.Scope{…})` fills it per render. There is deliberately no expression language: a hole names one key in a flat `Scope`. `{name}` interpolates; `:if` `:key` `:class` `:text` `:value` `:checked` `:selected` `:disabled` `:options` `:draggable` `:icon` `:ref` each take one Scope key; `@click` `@input` `@commit` `@toggle` `@select` `@contextmenu` `@keydown` `@drop` `@dragover` `@dragend` (and the rest) take a handler. A Scope value that is a signal binds instead of interpolating (`BindText`, `BindClass`, `Show`), so the update skips the render pass. Structural rules are shared with htmlcss's static build, so a template and the same markup through `htmlcss.Render` produce the same tree. Errors carry the template line number plus the element path; `Template.Names()` lists the Scope keys a template needs.
 - `h.Mount(window, css, app)` creates the style engine, stores it on the Runtime, renders, and wires the engine root — each window owns its engine; multiple windows never share styling state.
+
+### Font metrics on the hot path (2026-11-27)
+
+Line-box metrics ask `typeset.FontMetricsFor` several times per token. It
+is fronted by an 8-slot lock-free cache compared by *identity*
+(`sameFontIdentity`: scalars plus the Family / Fallbacks / Features data
+pointers) before the string key is built and hashed. That only works if
+fonts built from one style share their slices: `htmlcss`'s
+`fallbackList()` interns the fallback list per string (`internFallbacks`)
+— splitting it per call allocated and made every font look new. If a
+profile shows `makeFontCacheKey` / map hashing again, check for a code path
+that builds fresh `Fallbacks` / `Features` slices per call. The inline
+tokens' break-opportunity table (`InlineTokenCache.joined`) is cached with
+the tokens; both are width-independent. Profiling on macOS: prefer
+`sample PID 15 1` over Go's pprof, which misattributes much of the time to
+`runtime.madvise` (q-browser docs/debugging.md, sixth round).
