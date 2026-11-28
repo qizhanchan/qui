@@ -309,7 +309,7 @@ type PageHost struct {
 	// link is the transport of a remote page (page_host_remote.go): no
 	// thread, no Window, frames from CommitRemoteFrame.
 	link PageLink
-	pw     *embeddedWindow
+	pw   *embeddedWindow
 	// win is written once on the page thread; host-side code must not
 	// touch the Window, only post work to it.
 	win *Window
@@ -490,7 +490,9 @@ func (h *PageHost) SendKey(k Key, scancode int, down, repeat bool, mods Modifier
 func (h *PageHost) SendChar(r rune) { h.input(PageInput{Kind: PageInputChar, Rune: r}) }
 
 // SendFocus tells the page whether it has keyboard focus.
-func (h *PageHost) SendFocus(focused bool) { h.input(PageInput{Kind: PageInputFocus, Focused: focused}) }
+func (h *PageHost) SendFocus(focused bool) {
+	h.input(PageInput{Kind: PageInputFocus, Focused: focused})
+}
 
 // SendPreedit and SendCommitText forward input-method composition.
 func (h *PageHost) SendPreedit(text string, cursor int) {
