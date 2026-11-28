@@ -33,7 +33,7 @@ var scrollHolesOff = os.Getenv("QUI_SCROLL_HOLES") == "0"
 // not reach the frame — in window space, and under an opaque rectangular
 // fill, so that nothing painted before the content shows through it.
 func (s *ScrollView) holeWanted(canvas Canvas, win *Window, vp Rect, phys image.Rectangle) bool {
-	if scrollHolesOff || !win.WantsScrollLayers() {
+	if scrollHolesOff || !win.ScrollHolesWanted() {
 		return false
 	}
 	// Only a view that commits a scroll layer (ScrollLayer: one that

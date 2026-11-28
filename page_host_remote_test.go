@@ -27,6 +27,9 @@ func (l *loopLink) SetViewport(w, h int, s float32) {
 func (l *loopLink) SetHidden(h bool)           { l.hidden = h; l.page.SetHidden(h) }
 func (l *loopLink) SetHostCompositing(on bool) {}
 func (l *loopLink) Close()                     { l.closed = true }
+func (l *loopLink) SetScrollLayerOffset(key any, x, y float32, seq uint64) {
+	l.page.SetScrollLayerOffset(key, x, y, seq)
+}
 
 // relay copies the page's new frame into the remote host: changed tiles
 // only, each in a buffer of its own, freed through the callback.

@@ -8,6 +8,7 @@ package audioout
 
 import (
 	"errors"
+	"sync/atomic"
 	"time"
 )
 
@@ -56,7 +57,29 @@ type Sink interface {
 
 // Open returns a Sink for the given format, or ErrNotSupported when no sink is
 // available. The concrete implementation is selected by build tags.
-func Open(format Format) (Sink, error) { return open(format) }
+func Open(format Format) (Sink, error) {
+	if fn := opener.Load(); fn != nil {
+		return (*fn)(format)
+	}
+	return open(format)
+}
+
+// OpenDevice opens the platform's own output, whatever SetOpener installed.
+func OpenDevice(format Format) (Sink, error) { return open(format) }
+
+// opener replaces the platform output for the whole process (SetOpener).
+var opener atomic.Pointer[func(Format) (Sink, error)]
+
+// SetOpener makes Open use fn (nil restores the platform output): a process
+// that may not touch the audio device — a sandboxed browser renderer —
+// hands its PCM to another process that plays it.
+func SetOpener(fn func(Format) (Sink, error)) {
+	if fn == nil {
+		opener.Store(nil)
+		return
+	}
+	opener.Store(&fn)
+}
 
 // Available reports whether an audio sink can be opened on this build.
-func Available() bool { return available() }
+func Available() bool { return opener.Load() != nil || available() }

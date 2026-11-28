@@ -147,6 +147,18 @@ func (w *Window) WantsScrollLayers() bool {
 	return ok && !pw.noLayers
 }
 
+// ScrollHolesWanted reports whether w's scrollers may leave their content
+// out of the frame for the host to composite under it (RFC 0007 C3): a
+// page window, unless its host carries only the frame's own pixels across
+// a process boundary (PageHostConfig.NoScrollHoles).
+func (w *Window) ScrollHolesWanted() bool {
+	if !w.WantsScrollLayers() {
+		return false
+	}
+	pw, _ := w.plat.(*embeddedWindow)
+	return pw != nil && !pw.noHoles
+}
+
 // LayerFrameSeqs reports, for a page window, how many frames it has
 // committed and the last one the host has adopted: from then on the UI
 // thread draws from that frame's scroll layers only, so tile buffers no

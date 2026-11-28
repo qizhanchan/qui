@@ -300,6 +300,10 @@ type PageHostConfig struct {
 	// of committing scroll layers — the page side of a remote page, whose
 	// transport carries the frame's tiles only.
 	NoScrollLayers bool
+	// NoScrollHoles: scrollers keep their content in the frame (they still
+	// commit scroll layers): the page side of a remote page, whose host
+	// composites a layer's tiles only while it is ahead of the page.
+	NoScrollHoles bool
 }
 
 // PageHost is one page: a qui.Window on the embedded backend, driven by a
@@ -314,9 +318,11 @@ type PageHost struct {
 	// touch the Window, only post work to it.
 	win *Window
 
-	closed  atomic.Bool
-	crashed atomic.Bool
-	hidden  atomic.Bool
+	closed atomic.Bool
+	// destroyed: destroyOnThread ran (the page thread's).
+	destroyed bool
+	crashed   atomic.Bool
+	hidden    atomic.Bool
 	// view is the PageView showing the page (one per host), for the agent's
 	// target tree (Window.EmbeddingWindow).
 	view atomic.Pointer[PageView]
@@ -367,6 +373,7 @@ func (t *PageThread) NewPageHost(cfg PageHostConfig) *PageHost {
 	h := &PageHost{thread: t}
 	h.pw = newEmbeddedWindow(h, cfg.Width, cfg.Height, cfg.Scale)
 	h.pw.noLayers = cfg.NoScrollLayers
+	h.pw.noHoles = cfg.NoScrollHoles
 	t.post(func() { h.createOnThread(cfg) })
 	return h
 }
@@ -410,7 +417,9 @@ func (h *PageHost) Do(fn func(w *Window)) {
 		return
 	}
 	h.thread.post(func() {
-		if h.win != nil && !h.closed.Load() {
+		// A job posted before Close still runs (it may be the page's own
+		// teardown, posted just before); destroyOnThread comes after it.
+		if h.win != nil && !h.destroyed {
 			fn(h.win)
 		}
 	})
@@ -717,7 +726,11 @@ func scrollLayersSig(ls []ScrollLayerFrame) string {
 // (a ScrollLayerFrame.Key) to the logical offsets (x, y). seq orders the
 // requests; commits report the last one applied (ScrollLayerFrame.Applied).
 func (h *PageHost) SetScrollLayerOffset(key any, x, y float32, seq uint64) {
-	if h == nil || h.closed.Load() || h.link != nil {
+	if h == nil || h.closed.Load() {
+		return
+	}
+	if h.link != nil {
+		h.link.SetScrollLayerOffset(key, x, y, seq)
 		return
 	}
 	h.thread.post(func() {
@@ -917,6 +930,7 @@ func (h *PageHost) Closed() bool { return h == nil || h.closed.Load() }
 
 func (h *PageHost) destroyOnThread() {
 	h.closed.Store(true)
+	h.destroyed = true
 	t := h.thread
 	t.mu.Lock()
 	for i, x := range t.hosts {

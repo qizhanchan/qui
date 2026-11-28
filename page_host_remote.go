@@ -64,6 +64,9 @@ type PageLink interface {
 	SetViewport(width, height int, scale float32)
 	SetHidden(hidden bool)
 	SetHostCompositing(on bool)
+	// SetScrollLayerOffset forwards a UI-thread scroll of a remote page's
+	// scroll layer (key as the frame's ScrollLayerFrame.Key carried it).
+	SetScrollLayerOffset(key any, x, y float32, seq uint64)
 	// Close: the host is done with the page.
 	Close()
 }
@@ -151,6 +154,10 @@ type RemoteFrame struct {
 	Tiles        []RemoteTile
 	ChangedRects []image.Rectangle
 	Meta         PageMeta
+	// Layers are the page's scroll layers (no holes: the frame holds their
+	// content; tiles TileSize square at most, Keys comparable values the
+	// transport maps back).
+	Layers []ScrollLayerFrame
 }
 
 // CommitRemoteFrame installs a frame of a remote page and tells its view.
@@ -213,6 +220,23 @@ func (h *PageHost) CommitRemoteFrame(f RemoteFrame) bool {
 		}
 	}
 	bounds := image.Rectangle{Max: f.Size}
+	h.layers = h.layers[:0:0]
+	for _, l := range f.Layers {
+		if l.Hole || l.TileSize <= 0 || l.TileSize > 1024 || !l.Viewport.In(bounds) {
+			continue // not something a remote page may ask the host to draw
+		}
+		ok := true
+		for _, t := range l.Tiles {
+			if t.Pix == nil || t.Pix.Bounds().Dx() > l.TileSize || t.Pix.Bounds().Dy() > l.TileSize {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			l.Backdrops, l.CoverLayers, l.OverlayKeys = nil, nil, nil
+			h.layers = append(h.layers, l)
+		}
+	}
 	for _, r := range f.ChangedRects {
 		if r = r.Intersect(bounds); !r.Empty() {
 			h.pending.add(r)
