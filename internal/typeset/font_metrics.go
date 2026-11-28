@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"golang.org/x/image/font"
 
@@ -76,12 +77,16 @@ func FontMetricsFor(spec gfx.Font) font.Metrics {
 	if spec.Size <= 0 {
 		spec.Size = 14
 	}
-	key := makeFontCacheKey(spec)
 	gen := FontRegistryGeneration()
+	if m, ok := recentFontMetrics(&spec, gen); ok {
+		return m
+	}
+	key := makeFontCacheKey(spec)
 	fontMetricsMu.RLock()
 	e, ok := fontMetricsCache[key]
 	fontMetricsMu.RUnlock()
 	if ok && e.gen == gen {
+		rememberFontMetrics(spec, gen, e.m)
 		return e.m
 	}
 	face := GetFontFaceFor(spec)
@@ -94,6 +99,7 @@ func FontMetricsFor(spec gfx.Font) font.Metrics {
 	}
 	fontMetricsCache[key] = fontMetricsEntry{gen: gen, m: m}
 	fontMetricsMu.Unlock()
+	rememberFontMetrics(spec, gen, m)
 	return m
 }
 
@@ -101,6 +107,73 @@ func invalidateFontMetricsCache() {
 	fontMetricsMu.Lock()
 	fontMetricsCache = map[fontCacheKey]fontMetricsEntry{}
 	fontMetricsMu.Unlock()
+	for i := range recentMetrics {
+		recentMetrics[i].Store(nil)
+	}
+}
+
+// recentMetrics is a lock-free front for FontMetricsFor keyed by the
+// spec's identity rather than its contents. Line-box metrics ask for the
+// metrics of every token several times over (ascent, descent, leading,
+// the CSS rounding) and the tokens of one span all carry copies of one
+// gfx.Font — same family string, same Fallbacks / Features backing
+// arrays — so comparing those pointers answers nearly every call without
+// building and hashing the string key (react.dev's tutorial: ~15% of a
+// page insertion's style + layout time was that hashing). A miss falls
+// through to the keyed cache, which then fills a slot.
+type recentFontMetricsEntry struct {
+	spec gfx.Font
+	gen  uint64
+	m    font.Metrics
+}
+
+var (
+	recentMetrics     [8]atomic.Pointer[recentFontMetricsEntry]
+	recentMetricsNext atomic.Uint32
+	recentMetricsHit  atomic.Uint32 // the slot that answered last
+)
+
+func recentFontMetrics(spec *gfx.Font, gen uint64) (font.Metrics, bool) {
+	last := recentMetricsHit.Load() % uint32(len(recentMetrics))
+	if e := recentMetrics[last].Load(); e != nil && e.gen == gen && sameFontIdentity(&e.spec, spec) {
+		return e.m, true
+	}
+	for i := range recentMetrics {
+		if e := recentMetrics[i].Load(); i != int(last) && e != nil && e.gen == gen && sameFontIdentity(&e.spec, spec) {
+			recentMetricsHit.Store(uint32(i))
+			return e.m, true
+		}
+	}
+	return font.Metrics{}, false
+}
+
+func rememberFontMetrics(spec gfx.Font, gen uint64, m font.Metrics) {
+	i := recentMetricsNext.Add(1) % uint32(len(recentMetrics))
+	recentMetricsHit.Store(i)
+	recentMetrics[i].Store(&recentFontMetricsEntry{spec: spec, gen: gen, m: m})
+}
+
+// sameFontIdentity reports that a and b certainly make the same
+// fontCacheKey: equal scalars, equal family, and the very same
+// Fallbacks / Features / Variations (by identity — equal contents in
+// different arrays answer false, which only costs a keyed lookup).
+// Spacing, small-caps and synthesis are not part of the key.
+func sameFontIdentity(a, b *gfx.Font) bool {
+	return a.Size == b.Size && a.Weight == b.Weight && a.Bold == b.Bold && a.Italic == b.Italic &&
+		sameStrings(a.Fallbacks, b.Fallbacks) && sameStrings(a.Features, b.Features) &&
+		sameVariations(a.Variations, b.Variations) &&
+		len(a.Family) == len(b.Family) && (unsafe.StringData(a.Family) == unsafe.StringData(b.Family) || a.Family == b.Family)
+}
+
+func sameStrings(a, b []string) bool {
+	return len(a) == len(b) && (len(a) == 0 || unsafe.SliceData(a) == unsafe.SliceData(b))
+}
+
+func sameVariations(a, b map[string]float32) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return len(a) == len(b)
+	}
+	return *(*unsafe.Pointer)(unsafe.Pointer(&a)) == *(*unsafe.Pointer)(unsafe.Pointer(&b))
 }
 
 // usedFontKey keys the fallback face that draws one rune for a spec.

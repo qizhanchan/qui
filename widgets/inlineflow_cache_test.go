@@ -196,3 +196,82 @@ func TestInlineIntrinsicProbePreservesPaintedLines(t *testing.T) {
 		t.Fatalf("intrinsic probe replaced painted lines: %d -> %d (height %.2f -> %.2f)", len(before.Lines), len(after.Lines), before.Height, after.Height)
 	}
 }
+
+// The run's tokenization is kept across widths (InlineBox.tokens): every
+// width lays out exactly as a fresh box does, long words split by the
+// line loop included (its pieces must not land in the shared tokens), and
+// a content change is seen at once.
+func TestInlineTokenCacheMatchesFreshLayout(t *testing.T) {
+	text := "useState(0); const nextSquares = squares.slice(); supercalifragilisticexpialidocious end"
+	mk := func(pre bool) *InlineBox {
+		b := inlineWithText(text)
+		b.Wrap, b.BreakLongWords, b.PreserveWhitespace = true, true, pre
+		return b
+	}
+	for _, pre := range []bool{false, true} {
+		cached := mk(pre)
+		for round := 0; round < 2; round++ {
+			for _, w := range []float32{40, 75, 120, 300, 900, 40} {
+				cached.haveLay, cached.haveFit = false, false // force a layout; tokens stay
+				cached.probes = [len(cached.probes)]inlineProbe{}
+				got := cached.Measure(Size{W: w})
+				fresh := mk(pre)
+				want := fresh.Measure(Size{W: w})
+				if got != want {
+					t.Fatalf("pre=%v round %d width %v: cached %+v, fresh %+v", pre, round, w, got, want)
+				}
+				cached.buildLayout(w) // Measure probes without fragments
+				fresh.buildLayout(w)
+				if a, b := cached.layout.Lines, fresh.layout.Lines; len(a) != len(b) {
+					t.Fatalf("pre=%v width %v: %d lines, fresh %d", pre, w, len(a), len(b))
+				}
+			}
+		}
+		if mc := cached.MinContentWidth(); mc != mk(pre).MinContentWidth() {
+			t.Fatalf("pre=%v: min-content %v differs", pre, mc)
+		}
+		// New content: the tokens are rebuilt.
+		before := cached.Measure(Size{W: 2000})
+		cached.AddText(" and a much longer tail that needs room", Font{Size: 14}, Color{A: 1}, TextDecoration(0), "")
+		if after := cached.Measure(Size{W: 2000}); after.W <= before.W {
+			t.Fatalf("pre=%v: width %v after appending text, was %v (stale tokens?)", pre, after.W, before.W)
+		}
+	}
+}
+
+// Measure, LastLineEnd and the intrinsic widths answer from memos across
+// the widths a layout pass revisits; every answer matches a fresh box's,
+// and a content change drops them.
+func TestInlineProbeMemosMatchFreshBox(t *testing.T) {
+	text := "Lift state up: the board passes squares and onSquareClick to each Square"
+	mk := func() *InlineBox {
+		b := inlineWithText(text)
+		b.Wrap = true
+		return b
+	}
+	b := mk()
+	for round := 0; round < 3; round++ {
+		for _, w := range []float32{844, 270, 720, 844, 120, 876, 270} {
+			fresh := mk()
+			if got, want := b.Measure(Size{W: w}), fresh.Measure(Size{W: w}); got != want {
+				t.Fatalf("width %v: Measure %+v, fresh %+v", w, got, want)
+			}
+			gt, gr, gok := b.LastLineEnd(w)
+			wt, wr, wok := mk().LastLineEnd(w)
+			if gt != wt || gr != wr || gok != wok {
+				t.Fatalf("width %v: LastLineEnd %v %v %v, fresh %v %v %v", w, gt, gr, gok, wt, wr, wok)
+			}
+		}
+		if got, want := b.MinContentWidth(), mk().MinContentWidth(); got != want {
+			t.Fatalf("min-content %v, fresh %v", got, want)
+		}
+		if got, want := b.MaxContentWidth(), mk().MaxContentWidth(); got != want {
+			t.Fatalf("max-content %v, fresh %v", got, want)
+		}
+	}
+	minW, maxW, h := b.MinContentWidth(), b.MaxContentWidth(), b.Measure(Size{W: 270}).H
+	b.AddText(" supercalifragilisticexpialidocious and more words after it", Font{Size: 14}, Color{A: 1}, TextDecoration(0), "")
+	if b.MinContentWidth() <= minW || b.MaxContentWidth() <= maxW || b.Measure(Size{W: 270}).H <= h {
+		t.Fatalf("memos survived a content change: min %v max %v h %v", b.MinContentWidth(), b.MaxContentWidth(), b.Measure(Size{W: 270}).H)
+	}
+}

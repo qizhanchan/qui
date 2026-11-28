@@ -60,6 +60,18 @@ type inlineSpanRec struct {
 	parts  int     // len(parts) when it opened, start edge included
 }
 
+// Reserve makes room for about parts more runs / edges and spans more
+// inline elements, so a box filled from a long run of elements (a code
+// block's thousand token spans) does not regrow its slices as it goes.
+func (b *InlineBox) Reserve(parts, spans int) {
+	if n := len(b.parts) + parts; n > cap(b.parts) {
+		b.parts = append(make([]inlinePart, 0, n), b.parts...)
+	}
+	if n := len(b.spans) + spans; n > cap(b.spans) {
+		b.spans = append(make([]inlineSpanRec, 0, n), b.spans...)
+	}
+}
+
 // OpenSpan starts an inline element; content added until the matching
 // CloseSpan belongs to it. It returns the span's id (> 0).
 func (b *InlineBox) OpenSpan(st InlineSpanStyle) int32 {
@@ -79,6 +91,7 @@ func (b *InlineBox) OpenSpan(st InlineSpanStyle) int32 {
 	}
 	b.spans[id-1].parts = len(b.parts)
 	b.haveLay, b.haveFit = false, false
+	b.resetRunCache()
 	b.InvalidateLayout()
 	return id
 }
@@ -103,6 +116,7 @@ func (b *InlineBox) CloseSpan() {
 		b.parts = append(b.parts, inlinePart{inset: w, insetEnd: true, span: id})
 	}
 	b.haveLay, b.haveFit = false, false
+	b.resetRunCache()
 	b.InvalidateLayout()
 }
 

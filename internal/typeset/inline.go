@@ -16,7 +16,10 @@ package typeset
 // BoxIndex the caller maps back to a child widget.
 
 import (
+	"fmt"
 	"math"
+	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -133,6 +136,21 @@ type InlineBaselineProvider interface {
 
 // InlineLayoutOptions configures line breaking and placement.
 type InlineLayoutOptions struct {
+	// Tokens, when set, keeps the run's tokenization (its words, spaces
+	// and breaks, each measured) between calls: the caller guarantees the
+	// items it passes are the same as on the call that filled it, and
+	// Resets it when they change. A run is laid out at several widths per
+	// layout pass — min-content, max-content, the fit check, the final
+	// width — and tokenizing was most of each: react.dev's tutorial, whose
+	// code blocks are 17,000 spans, spent ~1 s and 0.3 GB per build there.
+	Tokens *InlineTokenCache
+	// MetricsOnly lays the run out for its size alone: Width,
+	// ContentWidth, Height and each line's Y / Width / Baseline / Height
+	// are what a full layout gives, but lines carry no Frags. Intrinsic
+	// widths and measure probes need nothing else, and building fragments
+	// (320 bytes each, re-made at every width tried) was most of what a
+	// probe allocated.
+	MetricsOnly bool
 	// MaxWidth in logical pixels. <=0 means unbounded (no wrapping).
 	MaxWidth float32
 	// Wrap enables soft-wrapping at word boundaries when MaxWidth > 0.
@@ -372,8 +390,23 @@ func inlineLineVMetrics(toks []inlineTok, idxs []int, scale, spacing, mid, baseA
 		haveMetrics = true
 	}
 	var topBox, bottomBox float32 // tallest vertical-align: top / bottom box
+	// Consecutive text tokens of one span share their font, line-height
+	// and shift, so their extents are the same: memo the last text
+	// token's (ASCII text only — other text adds its fallback faces'
+	// extents, FallbackNormalExtents).
+	var memo *inlineTok
+	var memoAb, memoBb, memoInkA, memoInkD float32
 	for _, ti := range idxs {
-		t := toks[ti]
+		t := &toks[ti]
+		if !t.box {
+			if memo != nil && t.lh == memo.lh && t.shift == memo.shift && isASCII(t.text) &&
+				sameFontIdentity(&t.font, &memo.font) {
+				include(memoAb, memoBb)
+				text = true
+				inkA, inkD = max(inkA, memoInkA), max(inkD, memoInkD)
+				continue
+			}
+		}
 		if t.box && t.span > 0 && t.font.Size > 0 && !strutText {
 			// An enclosing non-replaced inline box contributes its line-height
 			// even when its only child is an image or SVG.
@@ -395,11 +428,10 @@ func inlineLineVMetrics(toks []inlineTok, idxs []int, scale, spacing, mid, baseA
 		include(ab, bb)
 		if !t.box {
 			text = true
-			if fa := inlineAscent(t.font); fa > inkA {
-				inkA = fa
-			}
-			if fd := inlineDescent(t.font); fd > inkD {
-				inkD = fd
+			fa, fd := inlineAscent(t.font), inlineDescent(t.font)
+			inkA, inkD = max(inkA, fa), max(inkD, fd)
+			if isASCII(t.text) {
+				memo, memoAb, memoBb, memoInkA, memoInkD = t, ab, bb, fa, fd
 			}
 		}
 	}
@@ -761,8 +793,59 @@ func (t *inlineTok) spaceStyledLike() bool {
 		t.spaceSpan == t.span
 }
 
+// InlineTokenCache holds one tokenization of a run (see
+// InlineLayoutOptions.Tokens). The zero value is empty.
+type InlineTokenCache struct {
+	toks     []inlineTok
+	preserve bool
+	ok       bool
+	// joined is buildInlineLayout's per-token "no break opportunity
+	// before this token" (width-independent, like the tokens); nil until
+	// the first layout computes it.
+	joined []bool
+}
+
+// Reset empties the cache: the run's items changed.
+func (c *InlineTokenCache) Reset() { *c = InlineTokenCache{} }
+
 // BuildInlineLayout lays out a mix of text runs and atomic boxes into lines.
 func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayout {
+	if opts.MetricsOnly && opts.MaxLines > 0 {
+		opts.MetricsOnly = false // the clamp edits the last line's fragments
+	}
+	l := buildInlineLayout(items, opts)
+	if verifyInlineMetrics && !opts.MetricsOnly && opts.MaxLines == 0 {
+		m := opts
+		m.MetricsOnly = true
+		if msg := inlineMetricsDiff(l, buildInlineLayout(items, m)); msg != "" {
+			panic("typeset: MetricsOnly layout differs from the full one: " + msg)
+		}
+	}
+	return l
+}
+
+// verifyInlineMetrics (QUI_VERIFY_INLINE_METRICS=1) lays every full layout
+// out again with MetricsOnly and panics where the sizes differ: run the
+// typeset, widgets and htmlcss tests with it after touching placement.
+var verifyInlineMetrics = os.Getenv("QUI_VERIFY_INLINE_METRICS") == "1"
+
+// inlineMetricsDiff describes how m (MetricsOnly) differs from full in
+// what MetricsOnly promises; "" when it does not.
+func inlineMetricsDiff(full, m InlineLayout) string {
+	if full.Width != m.Width || full.ContentWidth != m.ContentWidth || full.Height != m.Height || len(full.Lines) != len(m.Lines) {
+		return fmt.Sprintf("width %v/%v content %v/%v height %v/%v lines %d/%d",
+			full.Width, m.Width, full.ContentWidth, m.ContentWidth, full.Height, m.Height, len(full.Lines), len(m.Lines))
+	}
+	for i := range full.Lines {
+		a, b := full.Lines[i], m.Lines[i]
+		if a.Y != b.Y || a.Width != b.Width || a.Baseline != b.Baseline || a.Height != b.Height {
+			return fmt.Sprintf("line %d: y %v/%v width %v/%v baseline %v/%v height %v/%v", i, a.Y, b.Y, a.Width, b.Width, a.Baseline, b.Baseline, a.Height, b.Height)
+		}
+	}
+	return ""
+}
+
+func buildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayout {
 	if opts.MaxLines > 0 {
 		n := opts.MaxLines
 		opts.MaxLines = 0
@@ -777,6 +860,7 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 				mid := (lo + hi) / 2
 				trial := opts
 				trial.MaxWidth = mid
+				trial.MetricsOnly = true // only the line count
 				if len(BuildInlineLayout(items, trial).Lines) > lines {
 					lo = mid
 				} else {
@@ -815,38 +899,38 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 	// The two line-height units travel together so every metric below
 	// resolves them the same way (see lineBox).
 	scale, spacing := opts.LineHeightScale, opts.LineSpacing
-	toks := tokenizeInline(items, opts.PreserveWhitespace)
+	var toks []inlineTok
+	if c := opts.Tokens; c != nil && c.ok && c.preserve == opts.PreserveWhitespace {
+		// Capacity cut to the length: the line loop appends the pieces of
+		// split tokens, which must not land in the shared array.
+		toks = c.toks[:len(c.toks):len(c.toks)]
+	} else {
+		toks = tokenizeInline(items, opts.PreserveWhitespace)
+		if c != nil {
+			c.toks, c.preserve, c.ok, c.joined = toks, opts.PreserveWhitespace, true, nil
+			toks = toks[:len(toks):len(toks)]
+		}
+	}
+	cloned := opts.Tokens == nil
 	for i := range toks {
 		// text-top / text-bottom measure against the parent's font: the
 		// enclosing inline's, else the block's.
 		if t := &toks[i]; t.box && (t.valign == InlineTextTop || t.valign == InlineTextBottom) && t.font.Size <= 0 {
-			t.font = opts.BaseFont
+			if !cloned { // the cached tokens are shared: read-only
+				toks, cloned = slices.Clone(toks), true
+			}
+			toks[i].font = opts.BaseFont
 		}
 	}
 	// A style boundary is not a Unicode line-break opportunity. Preserve
 	// words and NBSP sequences split by markup, as well as nowrap spans.
-	joined := make([]bool, len(toks))
-	for i := 1; i < len(toks); i++ {
-		a, b := toks[i-1], toks[i]
-		if a.forceBreak || b.forceBreak {
-			continue
-		}
-		ga, gb := items[a.srcItem].NoWrapGroup, items[b.srcItem].NoWrapGroup
-		if ga != 0 && ga == gb {
-			joined[i] = true
-			continue
-		}
-		if a.box || b.box || b.spaceBefore || a.srcItem == b.srcItem || a.text == "" || b.text == "" {
-			continue
-		}
-		runes := []rune(a.text + b.text)
-		boundary := len([]rune(a.text))
-		joined[i] = true
-		for _, br := range LineBreakBoundaries(runes) {
-			if br.Offset == boundary {
-				joined[i] = false
-				break
-			}
+	var joined []bool
+	if c := opts.Tokens; c != nil && c.ok && c.preserve == opts.PreserveWhitespace && len(c.joined) == len(toks) {
+		joined = c.joined
+	} else {
+		joined = inlineJoined(items, toks)
+		if c := opts.Tokens; c != nil && c.ok && c.preserve == opts.PreserveWhitespace {
+			c.joined = joined
 		}
 	}
 	paragraphRunes := make([]rune, 0, 64)
@@ -1284,8 +1368,14 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 				}
 			}
 
-			segFrags, segWidth := placeInlineLine(toks, segIdxs, baseline, lineAsc[li], lineDesc[li], mid, justify, ind,
-				opts.PreserveWhitespace, &opts)
+			var segFrags []InlineFrag
+			var segWidth float32
+			if opts.MetricsOnly {
+				segWidth = inlineLineAdvance(toks, segIdxs, justify, ind, &opts)
+			} else {
+				segFrags, segWidth = placeInlineLine(toks, segIdxs, baseline, lineAsc[li], lineDesc[li], mid, justify, ind,
+					opts.PreserveWhitespace, &opts)
+			}
 			// The slot's left edge and the first-line indent are both a shift
 			// of the whole slot. Tab stops stay measured from the layout's
 			// left edge (Word keeps them paragraph-relative), so content
@@ -1316,7 +1406,11 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 			for fi := range segFrags {
 				segFrags[fi].Rect.X += shift
 			}
-			frags = append(frags, segFrags...)
+			if frags == nil {
+				frags = segFrags // the usual single slot: no copy (placeInlineLine's own slice)
+			} else {
+				frags = append(frags, segFrags...)
+			}
 			if right := shift + segWidth; right > lineW {
 				lineW = right
 			}
@@ -1367,7 +1461,7 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 // contentArea is a text-top / text-bottom box's parent content area: the
 // ascent above and descent below the baseline of the font it carries
 // (whole pixels where the layout rounds normal metrics, as Blink does).
-func (t inlineTok) contentArea(round bool) (ascent, descent float32) {
+func (t *inlineTok) contentArea(round bool) (ascent, descent float32) {
 	ascent, descent = inlineAscent(t.font), inlineDescent(t.font)
 	if round {
 		ascent = float32(math.Round(float64(ascent)))
@@ -1379,7 +1473,7 @@ func (t inlineTok) contentArea(round bool) (ascent, descent float32) {
 // aboveBelow returns the token's extent above and below the baseline. mid is
 // the reference font's ink-center offset above the baseline (used to size
 // vertical-align:middle boxes so the line grows symmetrically around them).
-func (t inlineTok) aboveBelow(scale, spacing, mid float32, leadBelow, roundNormal bool) (above, below float32) {
+func (t *inlineTok) aboveBelow(scale, spacing, mid float32, leadBelow, roundNormal bool) (above, below float32) {
 	if t.box {
 		switch t.valign {
 		case InlineBaselineMiddle:
@@ -1459,6 +1553,49 @@ func (t inlineTok) aboveBelow(scale, spacing, mid float32, leadBelow, roundNorma
 // to know about it before the shift happens.
 // asc / desc are the line box's extent above / below baseline, which
 // vertical-align: top / bottom boxes are pinned to.
+// inlineLineAdvance is the width placeInlineLine returns for the same
+// line, without making its fragments (InlineLayoutOptions.MetricsOnly).
+// Placement advances by the same amounts whichever way it merges
+// fragments: a word by its leading gap plus its width (padding included),
+// an atomic box by gap plus its size, a tab to its stop; a placeholder not
+// at all. Keep the two in step (TestInlineMetricsOnlyMatchesFullLayout).
+func inlineLineAdvance(toks []inlineTok, idxs []int, justify, ind float32, opts *InlineLayoutOptions) float32 {
+	logicalIdxs := idxs
+	idxs = visualInlineTokenOrder(toks, idxs, opts)
+	reordered := !sameTokenOrder(logicalIdxs, idxs)
+	var x float32
+	seenContent := false
+	for pos, ti := range idxs {
+		t := &toks[ti]
+		spaceBefore, spaceWidth := t.spaceBefore, t.spaceWidth
+		if reordered && pos > 0 && !spaceBefore {
+			if prev := &toks[idxs[pos-1]]; prev.spaceBefore {
+				spaceBefore, spaceWidth = true, prev.spaceWidth
+			}
+		}
+		gap := float32(0)
+		if seenContent && spaceBefore {
+			gap = spaceWidth + justify
+		}
+		switch {
+		case t.tab:
+			seenContent = true
+			end, _ := tabAdvance(x+gap+ind, lineRunWidth(toks, idxs, pos+1, justify), t.width, opts)
+			x = end - ind
+		case t.box:
+			if t.placeholder {
+				continue
+			}
+			seenContent = true
+			x += gap + t.size.W
+		default:
+			seenContent = true
+			x += gap + t.width
+		}
+	}
+	return x
+}
+
 func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, justify, ind float32, preserve bool, opts *InlineLayoutOptions) ([]InlineFrag, float32) {
 	logicalIdxs := idxs
 	idxs = visualInlineTokenOrder(toks, idxs, opts)
@@ -1928,22 +2065,36 @@ func tokenizeInline(items []InlineItem, preserve bool) []inlineTok {
 // are precise.
 func tokenizePreserve(items []InlineItem) []inlineTok {
 	// One token per run of spaces or of other characters, per line break
-	// and per tab: counted first, since a token is a few hundred bytes and
-	// growing the slice by doubling tripled what a code block allocated.
+	// and per tab — and a word splits again at its UAX #14 break
+	// opportunities, which in code (`useState(0);`, `a.b`) follow most
+	// punctuation. Counted first, as an upper bound: a token is a few
+	// hundred bytes, and growing the slice by doubling tripled what a code
+	// block allocated (react.dev's tutorial, 2026-11-27: 0.65 of 1.5 GB).
+	// Punctuation and non-ASCII runes (CJK breaks between ideographs) count
+	// as tokens of their own.
 	n := 0
 	for i := range items {
 		t := items[i].Text
-		if t == "" {
-			n++
-			continue
-		}
+		n++ // an inset edge or a box
 		prev := byte(0)
 		for j := 0; j < len(t); j++ {
 			c := t[j]
-			if c == ' ' {
+			switch {
+			case c == ' ':
 				c = 1 // a space run
-			} else if c != '\n' && c != '\t' {
+			case c >= 0x80:
+				if c >= 0xC0 { // a rune's lead byte
+					n++
+				}
+				prev = 0
+				continue
+			case c == '\n' || c == '\t':
+			case 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '_':
 				c = 2 // a word (any other space breaks the estimate, not the result)
+			default:
+				n++ // punctuation: a break may follow it
+				prev = 0
+				continue
 			}
 			if c != prev || c == '\n' || c == '\t' {
 				n++
@@ -2487,4 +2638,44 @@ func clampInlineLines(l InlineLayout, n int, opts InlineLayoutOptions) InlineLay
 		l.ContentWidth = max(l.ContentWidth, ln.Width)
 	}
 	return l
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// inlineJoined marks the tokens with no line-break opportunity before
+// them: a style boundary inside a word (or a no-wrap group) is not one.
+// It depends on the tokens only, not on the width being laid out.
+func inlineJoined(items []InlineItem, toks []inlineTok) []bool {
+	joined := make([]bool, len(toks))
+	for i := 1; i < len(toks); i++ {
+		a, b := &toks[i-1], &toks[i]
+		if a.forceBreak || b.forceBreak {
+			continue
+		}
+		ga, gb := items[a.srcItem].NoWrapGroup, items[b.srcItem].NoWrapGroup
+		if ga != 0 && ga == gb {
+			joined[i] = true
+			continue
+		}
+		if a.box || b.box || b.spaceBefore || a.srcItem == b.srcItem || a.text == "" || b.text == "" {
+			continue
+		}
+		runes := []rune(a.text + b.text)
+		boundary := len([]rune(a.text))
+		joined[i] = true
+		for _, br := range LineBreakBoundaries(runes) {
+			if br.Offset == boundary {
+				joined[i] = false
+				break
+			}
+		}
+	}
+	return joined
 }

@@ -931,6 +931,17 @@ func (s *ScrollView) repaintDamage(window Canvas, m Matrix, off image.Point, vie
 		if len(ks) == 0 {
 			continue
 		}
+		// Only the part over the tiles repainted here: a damage rectangle
+		// can cover a whole page-long subtree (React replacing the page)
+		// while only the tiles near the view are kept in place — it was
+		// rasterized whole, 50 MB scratch buffers on react.dev's tutorial.
+		var over image.Rectangle
+		for _, k := range ks {
+			over = over.Union(tileRect(k))
+		}
+		if d = d.Intersect(over); d.Empty() {
+			continue
+		}
 		cc, rec := NewPictureCanvas(d.Inset(-filterPad))
 		if s.drawContentInto(window, cc, m, off, layers) {
 			return true

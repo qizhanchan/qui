@@ -266,6 +266,35 @@ func (s *ScrollView) SetContent(widget Widget, contentSize Size) {
 // layout (ContentSize then always reflects the content's natural size).
 func (s *ScrollView) SetContentAuto(widget Widget) { s.SetContent(widget, Size{}) }
 
+// SetContentExtent is SetContent(s.Content, contentSize) for a parent in
+// the middle of its Layout that lays s out next (an htmlcss scroll
+// container learning its content's size). When every size s already
+// reported to its ancestors still holds under the new content size
+// (MeasuresHold: only the scrolled extent moved, which Measure does not
+// read), s re-lays itself out without marking them (InvalidateOwnLayout);
+// otherwise this is SetContent and the change propagates.
+func (s *ScrollView) SetContentExtent(contentSize Size) {
+	main := contentSize.H
+	if s.Orientation == ScrollHorizontal {
+		main = contentSize.W
+	}
+	if s.Content == nil || main <= 0 {
+		s.SetContent(s.Content, contentSize)
+		return
+	}
+	auto, last, ew, eh, was := s.sizeAuto, s.lastAuto, s.explicitW, s.explicitH, s.ContentSize
+	s.sizeAuto, s.lastAuto = false, contentSize
+	s.explicitW, s.explicitH = contentSize.W > 0, contentSize.H > 0
+	s.ContentSize = contentSize
+	if !MeasuresHold(s, s.Measure) {
+		s.sizeAuto, s.lastAuto, s.explicitW, s.explicitH, s.ContentSize = auto, last, ew, eh, was
+		s.SetContent(s.Content, contentSize)
+		return
+	}
+	s.ClampScroll()
+	s.InvalidateOwnLayout()
+}
+
 func (s *ScrollView) ReleaseChildForTransfer(child Widget) bool {
 	if s.Content != child {
 		return false

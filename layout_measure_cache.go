@@ -170,6 +170,36 @@ func MeasureChild(w Widget, avail Size) Size {
 	return size
 }
 
+// MeasuresHold reports whether every size w's ancestors have asked it for
+// since its last invalidation — the avail→size answers in its measure memo
+// — is still what measure(avail) gives. A widget changing state in the
+// middle of its parent's Layout uses it to tell whether anything above it
+// can have sized itself on a stale answer (if not, InvalidateOwnLayout
+// suffices). Cached intrinsic widths count as answers it cannot re-check.
+func MeasuresHold(w Widget, measure func(Size) Size) bool {
+	mc, ok := w.(measureCacher)
+	if !ok {
+		return false
+	}
+	c := mc.measureCacheRef()
+	if c.epoch != currentMeasureEpoch() {
+		return len(c.entries) == 0
+	}
+	for _, k := range c.intrinsic {
+		for _, e := range k {
+			if e.ok {
+				return false
+			}
+		}
+	}
+	for _, e := range c.entries {
+		if measure(e.avail) != e.size {
+			return false
+		}
+	}
+	return true
+}
+
 // cachedIntrinsic returns compute() — w's content min-content (max false)
 // or max-content (max true) width — memoized like MeasureChild: the value
 // stands until something in w's subtree invalidates layout or a global

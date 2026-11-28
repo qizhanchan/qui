@@ -1140,6 +1140,27 @@ func (b *BaseWidget) InvalidateLayout() {
 	b.markLayoutDirty()
 }
 
+// InvalidateOwnLayout drops this widget's own cached measurements and
+// layout record and repaints it, WITHOUT marking its ancestors: for a
+// parent in the middle of its Layout that changes state this widget's
+// measured size does not depend on, and lays the widget out next (a scroll
+// container learning its content's extent). InvalidateLayout there would
+// wipe the memo of every ancestor mid-pass — they re-measure — and leave
+// their layout records stale, so the next frame laid the whole tree out
+// again.
+func (b *BaseWidget) InvalidateOwnLayout() {
+	b.assertUIThread("BaseWidget.InvalidateOwnLayout")
+	if b.window != nil {
+		b.window.assertNotPainting("InvalidateOwnLayout")
+		self := Widget(b)
+		if b.self != nil {
+			self = b.self
+		}
+		b.window.InvalidateRect(DamageBoundsInWindow(self))
+	}
+	b.measureMemo.invalidate()
+}
+
 // markLayoutDirty walks up the Parent chain and records layout
 // dirtiness on the tree root — the only flag Window.Step consults —
 // WITHOUT InvalidateLayout's repaint side effect (each ancestor's paint

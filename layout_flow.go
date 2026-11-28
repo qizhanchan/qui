@@ -352,7 +352,13 @@ func edgeMargin(w Widget, bottom bool) marginRun {
 		}
 		// Only "is it empty?" is asked, often before w has a width: a probe,
 		// not the width c is laid out at — a query container must not
-		// restyle its subtree for it (measureIntrinsic).
+		// restyle its subtree for it (measureIntrinsic). Most blocks
+		// answer from their structure; measuring c there laid its whole
+		// subtree out at 1 px (every word on its own line) — on a page's
+		// root wrapper, the whole page once more per layout.
+		if flowSurelyHasContent(c, 0) {
+			break
+		}
 		if measureIntrinsic(c, Size{W: max(1, w.Bounds().W)}, MeasureChild).H != 0 {
 			break
 		}
@@ -361,6 +367,56 @@ func edgeMargin(w Widget, bottom bool) marginRun {
 		r.merge(edgeMargin(c, !bottom))
 	}
 	return r
+}
+
+// flowSurelyHasContent reports, without measuring, that the block w has
+// in-flow content giving it a height, so no margin collapses through it:
+// an inline run (never an empty block, see edgeMargin) or a box with
+// vertical padding or border among its in-flow children (flow, flex or
+// grid), at any depth.
+// false means "not known": measure. A box whose height or max-height is
+// set is not known — its content may be held to nothing.
+func flowSurelyHasContent(w Widget, depth int) bool {
+	if depth > 64 || blockSizeSet(w) {
+		return false
+	}
+	// Any container: a flex or grid box is at least as tall as an item
+	// with content (its height is not set, checked above).
+	h, ok := w.(interface{ inFlowChildren() []Widget })
+	if !ok {
+		return false
+	}
+	for _, k := range h.inFlowChildren() {
+		if fs, _, _ := floatStyle(k); fs != FloatNone {
+			continue
+		}
+		if blockSizeSet(k) {
+			return false
+		}
+		if _, run := k.(InlineLastLiner); run {
+			return true
+		}
+		if s := k.Style(); s != nil {
+			if in := s.ContentInsets(); in.Top != 0 || in.Bottom != 0 {
+				return true
+			}
+		}
+		if flowSurelyHasContent(k, depth+1) {
+			return true
+		}
+	}
+	return false
+}
+
+// blockSizeSet reports a height, max-height (fixed or percentage) or a
+// preferred height on w.
+func blockSizeSet(w Widget) bool {
+	s := w.Style()
+	if s == nil {
+		return true
+	}
+	return s.HeightSet || s.Height != 0 || s.HeightPct != 0 || s.MaxHeight != 0 || s.MaxHeightPct != 0 ||
+		widgetPreferredSize(w).H != 0 || widgetMaxSize(w).H != 0
 }
 
 // run is the one normal-flow pass behind Measure and Apply: it positions

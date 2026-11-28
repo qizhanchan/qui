@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"unsafe"
 
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
@@ -509,47 +508,65 @@ func makeFontCacheKey(spec gfx.Font) fontCacheKey {
 // a font key. Every text measurement makes a key, most of them for the
 // same handful of font stacks: lower-casing the family and joining the
 // fallbacks each time was megabytes of strings per page layout. The
-// strings are remembered by the identity of the spec's own (the family
-// string and the slices' backing arrays, which styles share), checked
-// against a copy of their contents.
+// strings are remembered by a hash of the spec's contents, checked against
+// a copy of them. (Remembering them by the identity of the spec's slices
+// missed on most calls: every computed style carries its own Fallbacks
+// slice, and react.dev's tutorial, 17,000 elements, allocated 0.1 GB here
+// per page build.)
 func fontKeyStrings(family string, features, fallbacks []string) (string, string) {
-	id := fontKeyID{family, unsafe.SliceData(features), len(features), unsafe.SliceData(fallbacks), len(fallbacks)}
+	h := fontKeyHash(family, features, fallbacks)
 	fontKeyMemoMu.RLock()
-	e := fontKeyMemo[id]
+	e := fontKeyMemo[h]
 	fontKeyMemoMu.RUnlock()
-	if e != nil && slices.Equal(e.features, features) && slices.Equal(e.fallbacks, fallbacks) {
+	if e != nil && e.rawFamily == family && slices.Equal(e.features, features) && slices.Equal(e.fallbacks, fallbacks) {
 		return e.family, e.key
 	}
 	e = &fontKeyEntry{
-		features: slices.Clone(features), fallbacks: slices.Clone(fallbacks),
+		rawFamily: family,
+		features:  slices.Clone(features), fallbacks: slices.Clone(fallbacks),
 		family: strings.ToLower(strings.TrimSpace(family)),
 		key:    canonicalFeatureKey(features) + "|" + strings.ToLower(strings.Join(fallbacks, ",")),
 	}
 	fontKeyMemoMu.Lock()
 	if fontKeyMemo == nil || len(fontKeyMemo) >= 1024 {
-		fontKeyMemo = map[fontKeyID]*fontKeyEntry{}
+		fontKeyMemo = map[uint64]*fontKeyEntry{}
 	}
-	fontKeyMemo[id] = e
+	fontKeyMemo[h] = e
 	fontKeyMemoMu.Unlock()
 	return e.family, e.key
 }
 
-type fontKeyID struct {
-	family     string
-	features   *string
-	nFeatures  int
-	fallbacks  *string
-	nFallbacks int
+// fontKeyHash is FNV-1a over the strings, each followed by a separator
+// byte and the lists by their lengths.
+func fontKeyHash(family string, features, fallbacks []string) uint64 {
+	const prime = 1099511628211
+	h := uint64(14695981039346656037)
+	add := func(s string) {
+		for i := 0; i < len(s); i++ {
+			h = (h ^ uint64(s[i])) * prime
+		}
+		h = (h ^ 0xff) * prime
+	}
+	add(family)
+	for _, f := range features {
+		add(f)
+	}
+	h = (h ^ uint64(len(features))) * prime
+	for _, f := range fallbacks {
+		add(f)
+	}
+	return (h ^ uint64(len(fallbacks))) * prime
 }
 
 type fontKeyEntry struct {
+	rawFamily           string
 	features, fallbacks []string // copies: what the strings were made from
 	family, key         string
 }
 
 var (
 	fontKeyMemoMu sync.RWMutex
-	fontKeyMemo   map[fontKeyID]*fontKeyEntry
+	fontKeyMemo   map[uint64]*fontKeyEntry
 )
 
 func canonicalFeatureKey(features []string) string {

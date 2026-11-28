@@ -94,6 +94,26 @@ type InlineBox struct {
 	fitKey        inlineLayoutKey
 	haveFit       bool
 	fitOK, fitBad bool
+	// tokens keeps the run's tokenization across the widths one layout
+	// pass tries (min-content, max-content, fit, the final width) and
+	// across relayouts, for a run without atomic boxes (whose sizes vary
+	// with the width). Content changes Reset it where they clear haveLay;
+	// tokGen is the font registry and locale it was measured under.
+	tokens InlineTokenCache
+	tokGen [2]uint64
+	// items is the item list of such a run, which no width changes either
+	// (nil: build it again).
+	items []InlineItem
+	// Intrinsic widths and probe sizes, memoized on their layout keys:
+	// flex and grid ask a run for its min- and max-content widths and
+	// probe it at a few widths on every relayout, and each answer re-placed
+	// the whole run (react.dev's tutorial page: a third of its layout).
+	// resetRunCache drops them with the content.
+	minCW, maxCW         float32
+	minCWKey, maxCWKey   inlineLayoutKey
+	haveMinCW, haveMaxCW bool
+	probes               [4]inlineProbe
+	probeNext            uint8
 
 	// Cross-widget text selection state (qui.TextSelectable). Offsets are
 	// rune indices into the LAID-OUT text: fragment texts in visual order,
@@ -184,6 +204,7 @@ func (b *InlineBox) AddLinkText(text string, font Font, color Color, deco TextDe
 		span: b.curSpan(), shift: b.curShift(), lh: b.curLineHeight(), hyphenate: b.currentHyphenation(), language: b.Language})
 	b.haveLay = false
 	b.haveFit = false
+	b.resetRunCache()
 	b.InvalidateLayout()
 }
 
@@ -221,6 +242,7 @@ func (b *InlineBox) AddBox(w Widget, valign InlineVAlign) {
 	b.parts = append(b.parts, inlinePart{isBox: true, child: w, valign: valign, span: b.curSpan(), font: font, lh: b.curLineHeight()})
 	b.haveLay = false
 	b.haveFit = false
+	b.resetRunCache()
 	b.InvalidateLayout()
 }
 
@@ -229,6 +251,7 @@ func (b *InlineBox) AddBreak() {
 	b.parts = append(b.parts, inlinePart{text: "\n"})
 	b.haveLay = false
 	b.haveFit = false
+	b.resetRunCache()
 	b.InvalidateLayout()
 }
 
@@ -245,6 +268,7 @@ func (b *InlineBox) Clear() {
 	b.ClearChildren()
 	b.haveLay = false
 	b.haveFit = false
+	b.resetRunCache()
 	b.selStart, b.selEnd = -1, 0
 	b.InvalidateLayout()
 }
@@ -253,6 +277,92 @@ func (b *InlineBox) Clear() {
 // engine's item list. Box items carry a BoxIndex counting box parts in order,
 // which matches the order children were AddChild'd.
 func (b *InlineBox) buildItems(maxW float32) []InlineItem {
+	if b.items != nil {
+		return b.items // a run without atomic boxes: the same at any width
+	}
+	hasBox := false
+	for i := range b.parts {
+		if b.parts[i].isBox {
+			hasBox = true
+			break
+		}
+	}
+	items := b.buildItemsAt(maxW)
+	if !hasBox {
+		b.items = items[:len(items):len(items)]
+	}
+	return items
+}
+
+// resetRunCache drops the run's cached tokens and items: its parts or spans
+// changed.
+func (b *InlineBox) resetRunCache() {
+	b.tokens.Reset()
+	b.items = nil
+	b.haveMinCW, b.haveMaxCW = false, false
+	b.probes = [4]inlineProbe{}
+}
+
+// inlineProbe is what Measure and LastLineEnd need from a layout at one
+// width, kept apart from the painted layout: grid track sizing probes a
+// run at several widths and comes back to each. A Measure probe is laid
+// out MetricsOnly (no fragments) and knows the size alone; full marks one
+// that also knows the last line.
+type inlineProbe struct {
+	key            inlineLayoutKey
+	sz             Size
+	lastTop, lastR float32
+	hasLines       bool
+	full, ok       bool
+}
+
+func probeOf(key inlineLayoutKey, l *InlineLayout) inlineProbe {
+	p := inlineProbe{key: key, sz: Size{W: l.ContentWidth, H: l.Height}, full: true, ok: true}
+	if n := len(l.Lines); n > 0 {
+		ln := l.Lines[n-1]
+		p.hasLines, p.lastTop = true, ln.Y
+		for _, f := range ln.Frags {
+			p.lastR = max(p.lastR, f.Rect.X+f.Rect.W)
+		}
+	}
+	return p
+}
+
+func (b *InlineBox) keepProbe(p inlineProbe) {
+	b.probes[b.probeNext] = p
+	b.probeNext = (b.probeNext + 1) % uint8(len(b.probes))
+}
+
+// probe answers for width w from the painted layout or a kept probe;
+// otherwise it lays the run out — MetricsOnly unless full is asked for, in
+// which case the result becomes the box's layout (callers that must keep
+// the painted one save and restore it).
+func (b *InlineBox) probe(w float32, full bool) inlineProbe {
+	key := b.layoutKeyFor(w)
+	if b.haveLay && b.layoutKey == key {
+		return probeOf(key, &b.layout)
+	}
+	for _, p := range b.probes {
+		if p.ok && p.key == key && (p.full || !full) {
+			return p
+		}
+	}
+	if !full {
+		opts := b.options(w)
+		opts.MetricsOnly = true
+		l := BuildInlineLayout(b.buildItems(w), opts)
+		p := inlineProbe{key: key, sz: Size{W: l.ContentWidth, H: l.Height}, ok: true}
+		b.keepProbe(p)
+		return p
+	}
+	b.layout = BuildInlineLayout(b.buildItems(w), b.options(w))
+	b.layoutW, b.layoutKey, b.haveLay = w, key, true
+	p := probeOf(key, &b.layout)
+	b.keepProbe(p)
+	return p
+}
+
+func (b *InlineBox) buildItemsAt(maxW float32) []InlineItem {
 	items := make([]InlineItem, 0, len(b.parts))
 	boxN := 0
 	for _, p := range b.parts {
@@ -342,6 +452,7 @@ func (b *InlineBox) options(maxW float32) InlineLayoutOptions {
 	if b.FirstIndentPercent != 0 && maxW > 0 && maxW < indefiniteInlineWidth {
 		o.FirstIndent += b.FirstIndentPercent * maxW
 	}
+	o.Tokens = b.tokenCache()
 	if maxW > 0 && len(b.floatEx) > 0 {
 		in := b.Style().ContentInsets()
 		for _, e := range b.floatEx {
@@ -352,6 +463,22 @@ func (b *InlineBox) options(maxW float32) InlineLayoutOptions {
 		}
 	}
 	return o
+}
+
+// tokenCache is the run's token cache when its items do not depend on the
+// width the run is laid out at (no atomic boxes: their sizes do); nil
+// otherwise.
+func (b *InlineBox) tokenCache() *InlineTokenCache {
+	for i := range b.parts {
+		if b.parts[i].isBox {
+			return nil
+		}
+	}
+	if gen := [2]uint64{FontRegistryGeneration(), LocaleGeneration()}; gen != b.tokGen {
+		b.resetRunCache()
+		b.tokGen = gen
+	}
+	return &b.tokens
 }
 
 // SetFloatExclusions implements qui.FloatExclusionReceiver: the run's
@@ -475,18 +602,55 @@ func (b *InlineBox) buildLayout(maxW float32) {
 // MinContentWidth implements qui.MinContentWidther: the run laid out with
 // a break at every opportunity and no word broken — its widest line.
 func (b *InlineBox) MinContentWidth() float32 {
-	if !b.Wrap {
-		return BuildInlineLayout(b.buildItems(0), b.options(0)).Width
+	w := float32(0)
+	if b.Wrap {
+		w = 0.01
 	}
-	opts := b.options(0.01)
-	opts.BreakLongWords = false
-	return BuildInlineLayout(b.buildItems(0.01), opts).Width
+	key := b.layoutKeyFor(w)
+	if b.haveMinCW && b.minCWKey == key {
+		return b.minCW
+	}
+	opts := b.options(w)
+	opts.MetricsOnly = true
+	if b.Wrap {
+		opts.BreakLongWords = false
+	}
+	b.minCW = BuildInlineLayout(b.buildItems(w), opts).Width
+	b.minCWKey, b.haveMinCW = key, true
+	return b.minCW
 }
 
 // MaxContentWidth implements qui.MaxContentWidther: the run laid out on
 // lines broken only where it must (hard breaks), atomic boxes at their own
 // max-content widths.
 func (b *InlineBox) MaxContentWidth() float32 {
+	// Atomic boxes measure at their own max-content widths here, which
+	// the key does not cover: only a box-free run is memoized.
+	boxFree := !b.hasBox()
+	var key inlineLayoutKey
+	if boxFree {
+		key = b.layoutKeyFor(0)
+		if b.haveMaxCW && b.maxCWKey == key {
+			return b.maxCW
+		}
+	}
+	w := b.maxContentWidth()
+	if boxFree {
+		b.maxCW, b.maxCWKey, b.haveMaxCW = w, key, true
+	}
+	return w
+}
+
+func (b *InlineBox) hasBox() bool {
+	for _, p := range b.parts {
+		if p.isBox {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *InlineBox) maxContentWidth() float32 {
 	items := b.buildItems(0)
 	for i, p := range b.parts {
 		if !p.isBox || i >= len(items) {
@@ -497,7 +661,9 @@ func (b *InlineBox) MaxContentWidth() float32 {
 		sz := inlineChildSize(p.child, Size{W: w})
 		items[i].Size = Size{W: w + m.Horizontal(), H: sz.H + m.Vertical()}
 	}
-	return BuildInlineLayout(items, b.options(0)).Width
+	opts := b.options(0)
+	opts.MetricsOnly = true
+	return BuildInlineLayout(items, opts).Width
 }
 
 // MeasuresByWidthOnly implements qui.WidthOnlyMeasurer: the run's size
@@ -515,8 +681,11 @@ func (b *InlineBox) Measure(available Size) Size {
 	if sz, ok := b.measureFit(available.W); ok {
 		return sz
 	}
-	b.buildLayout(available.W)
-	return Size{W: b.layout.ContentWidth, H: b.layout.Height}
+	// Before the first Layout a probe is usually at the width the box is
+	// then laid out at: build it whole and it becomes the painted layout.
+	// After, Measure keeps the painted one (above), so a probe at another
+	// width is for its size alone.
+	return b.probe(available.W, !b.laidOut).sz
 }
 
 // measureFit answers Measure from the max-content size when the run fits
@@ -542,7 +711,9 @@ func (b *InlineBox) measureFit(w float32) (Size, bool) {
 		key.childSig, itemsW = b.childLayoutSig(w), w
 	}
 	if !b.haveFit || b.fitKey != key {
-		l := BuildInlineLayout(b.buildItems(itemsW), b.options(0))
+		opts := b.options(0)
+		opts.MetricsOnly = true
+		l := BuildInlineLayout(b.buildItems(itemsW), opts)
 		b.fit = Size{W: l.ContentWidth, H: l.Height}
 		b.fitKey, b.haveFit = key, true
 		b.fitOK, b.fitBad = false, false
@@ -621,15 +792,8 @@ func (b *InlineBox) LastLineEnd(w float32) (top, right float32, ok bool) {
 		layout, width, key, have := b.layout, b.layoutW, b.layoutKey, b.haveLay
 		defer func() { b.layout, b.layoutW, b.layoutKey, b.haveLay = layout, width, key, have }()
 	}
-	b.buildLayout(w)
-	if len(b.layout.Lines) == 0 {
-		return 0, 0, false
-	}
-	ln := b.layout.Lines[len(b.layout.Lines)-1]
-	for _, f := range ln.Frags {
-		right = max(right, f.Rect.X+f.Rect.W)
-	}
-	return ln.Y, right, true
+	p := b.probe(w, true)
+	return p.lastTop, p.lastR, p.hasLines
 }
 
 func (b *InlineBox) Draw(canvas Canvas) {

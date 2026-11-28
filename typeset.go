@@ -61,6 +61,9 @@ type (
 
 	// InlineLayoutOptions configures line breaking and placement.
 	InlineLayoutOptions = typeset.InlineLayoutOptions
+	// InlineTokenCache keeps a run's tokenization between layouts
+	// (InlineLayoutOptions.Tokens).
+	InlineTokenCache = typeset.InlineTokenCache
 
 	// InlineLine is one laid-out line of an inline layout.
 	InlineLine = typeset.InlineLine
