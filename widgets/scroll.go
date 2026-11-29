@@ -193,8 +193,9 @@ type ScrollView struct {
 	// scrollable width at the last layout.
 	scrollX   float32
 	overflowW float32
-	// overflowMain is a horizontal view's laid-out content extent (see
-	// Layout), which can exceed ContentSize.W.
+	// overflowMain is the laid-out content extent on the main axis (see
+	// Layout) of a horizontal or a cross-scrolling view, which can exceed
+	// ContentSize.
 	overflowMain float32
 	barDragX     ScrollBarDrag
 
@@ -402,7 +403,11 @@ func (s *ScrollView) Layout(rect Rect) {
 	s.registerScrollLayer()
 	s.ensureContentSize(s.unzoom(s.innerBounds()))
 	horizontal := s.Orientation == ScrollHorizontal
-	if s.Content == nil || !horizontal {
+	// A cross-scrolling view's vertical range also counts its laid-out
+	// overflow, known only after the content's layout below: keep the last
+	// one until then, so the offset is not clamped to the measured height
+	// (and lost) on every pass.
+	if s.Content == nil || !horizontal && !s.crossScrolls() {
 		s.overflowMain = 0
 		s.ClampScroll()
 	}
@@ -451,7 +456,12 @@ func (s *ScrollView) Layout(rect Rect) {
 		}
 	}
 	if s.crossScrolls() {
-		s.overflowW = scrollableWidth(s.Content, r.X)
+		// CSS scrollable overflow on both axes: descendants reaching past
+		// the content's own box extend the range. A document whose root is
+		// `height: 100%` is viewport-tall, its body running far below it
+		// (lite.cnn.com): the page scrolls over the body, not the root.
+		s.overflowW, s.overflowMain = scrollableExtent(s.Content, r.X, r.Y)
+		s.ClampScroll()
 	} else {
 		s.overflowW = 0
 	}
@@ -531,7 +541,16 @@ func (s *ScrollView) crossScrolls() bool {
 // clips its children (overflow: hidden, a nested scroller) — what CSS
 // counts as a scroll container's scrollable overflow.
 func scrollableWidth(w Widget, originX float32) float32 {
-	var right float32
+	right, _ := scrollableExtent(w, originX, 0)
+	return right
+}
+
+// scrollableExtent is scrollableWidth and its vertical twin from one walk:
+// how far right of originX and below originY the subtree's border boxes
+// reach (Chromium's layout overflow: margins do not count, so a body's
+// bottom margin past a viewport-tall root adds nothing).
+func scrollableExtent(w Widget, originX, originY float32) (width, height float32) {
+	var right, bottom float32
 	var walk func(Widget)
 	walk = func(w Widget) {
 		if w == nil || boxChildHidden(w) {
@@ -540,8 +559,12 @@ func scrollableWidth(w Widget, originX float32) float32 {
 		if ViewportPositioningOf(w) == ViewportFixed {
 			return // a fixed box does not extend the document
 		}
-		if b := w.Bounds(); b.W > 0 && b.X+b.W > right {
+		b := w.Bounds()
+		if b.W > 0 && b.X+b.W > right {
 			right = b.X + b.W
+		}
+		if b.H > 0 && b.Y+b.H > bottom {
+			bottom = b.Y + b.H
 		}
 		if _, ok := w.(PaintClipper); ok {
 			return
@@ -556,7 +579,7 @@ func scrollableWidth(w Widget, originX float32) float32 {
 		}
 	}
 	walk(w)
-	return max(0, right-originX)
+	return max(0, right-originX), max(0, bottom-originY)
 }
 
 // contentRect is the rect the content is laid out at: the viewport
@@ -1175,7 +1198,7 @@ func (s *ScrollView) maxScroll() float32 {
 	if s.Orientation == ScrollHorizontal {
 		over = max(s.ContentSize.W, s.overflowMain) - inner.W
 	} else {
-		over = s.ContentSize.H - inner.H
+		over = max(s.ContentSize.H, s.overflowMain) - inner.H
 	}
 	if over <= 0 {
 		return 0
@@ -1264,7 +1287,7 @@ func (s *ScrollView) contentMainSize() float32 {
 	if s.Orientation == ScrollHorizontal {
 		return max(s.ContentSize.W, s.overflowMain)
 	}
-	return s.ContentSize.H
+	return max(s.ContentSize.H, s.overflowMain)
 }
 
 // barTrack returns the bar's track rectangle along the trailing edge

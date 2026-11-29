@@ -83,3 +83,55 @@ func TestScrollViewCrossScrollWheelAndHit(t *testing.T) {
 		t.Fatal("wheel at the right edge was swallowed instead of chaining")
 	}
 }
+
+// shortBox measures (and lays itself out) at a fixed height while its child
+// keeps its own, taller one: content overflowing its box without clipping,
+// as a `height: 100%` root holds a long body.
+type shortBox struct {
+	BaseWidget
+	h     float32
+	child Widget
+}
+
+func (b *shortBox) Measure(avail Size) Size { return Size{W: avail.W, H: b.h} }
+func (b *shortBox) Layout(r Rect) {
+	b.BaseWidget.Layout(r)
+	sz := b.child.Measure(Size{W: r.W})
+	b.child.Layout(Rect{X: r.X, Y: r.Y, W: r.W, H: sz.H})
+}
+func (b *shortBox) ChildList() []Widget { return []Widget{b.child} }
+
+// A cross-scrolling view (the document viewport) scrolls over what its
+// content's descendants reach below the content's own box — CSS scrollable
+// overflow — and a re-layout keeps the offset (lite.cnn.com: `html {
+// height: 100% }` left the page unscrollable).
+func TestScrollViewCrossScrollVerticalOverflow(t *testing.T) {
+	long := newFixedBox(50, 3000)
+	root := &shortBox{BaseWidget: NewBaseWidget(), h: 100, child: long}
+	root.SetSelf(root)
+	long.SetParent(root)
+	sv := NewScrollView()
+	sv.OverlayBar = true
+	sv.CrossScroll = true
+	sv.SetContent(root, Size{W: 200})
+	sv.Layout(Rect{W: 200, H: 100})
+	if got, want := sv.MaxScroll(), float32(3000-100); got != want {
+		t.Fatalf("MaxScroll = %v, want %v (3000px child of a 100px root)", got, want)
+	}
+	sv.ScrollTo(1500)
+	sv.InvalidateLayout()
+	sv.Layout(Rect{W: 200, H: 100})
+	if sv.ScrollY() != 1500 {
+		t.Fatalf("re-layout moved the offset to %v, want 1500", sv.ScrollY())
+	}
+	// Without CrossScroll the range stays the measured content (app views
+	// skip the walk).
+	plain := NewScrollView()
+	root2 := &shortBox{BaseWidget: NewBaseWidget(), h: 100, child: newFixedBox(50, 3000)}
+	root2.SetSelf(root2)
+	plain.SetContent(root2, Size{W: 200})
+	plain.Layout(Rect{W: 200, H: 100})
+	if plain.MaxScroll() != 0 {
+		t.Fatalf("plain view MaxScroll = %v, want 0", plain.MaxScroll())
+	}
+}
