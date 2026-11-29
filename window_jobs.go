@@ -1,7 +1,9 @@
 package qui
 
 import (
+	"container/heap"
 	"sync"
+	"time"
 )
 
 // window_jobs.go — main-goroutine job queue.
@@ -197,6 +199,7 @@ func (w *Window) runJobs() int {
 		return 0
 	}
 	w.assertUIThread("Window.runJobs")
+	defer w.runDelayedJobs()
 	pri, nor := w.jobs.drain()
 	count := 0
 	for _, fn := range pri {
@@ -278,4 +281,78 @@ func (w *Window) runBeforeLayout() {
 			fn()
 		}
 	}
+}
+
+// PostJobAt runs fn on the UI thread once at has come, after the jobs
+// already queued then — a delayed task on the thread's own queue, as
+// Chromium's sequence manager keeps them (DelayedIncomingQueue): the loop
+// sleeps until the earliest one is due (nextFrameWait), and no goroutine
+// or timer exists per task. A page's script timers (setTimeout) came due a
+// hundred times a second, each on a goroutine of its own that then woke
+// the page thread. UI thread only.
+func (w *Window) PostJobAt(at time.Time, fn func()) {
+	if w == nil || fn == nil {
+		return
+	}
+	w.assertUIThread("Window.PostJobAt")
+	w.delayed.seq++
+	heap.Push(&w.delayed, delayedJob{at: at, seq: w.delayed.seq, fn: fn})
+}
+
+// runDelayedJobs runs the delayed jobs that are due, earliest first (in
+// posting order among equals). One they post for now — a job that
+// finishes what the due ones started, such as running the script timers
+// they marked ready in their own order — runs in the same pass, after
+// them; a few rounds at most.
+func (w *Window) runDelayedJobs() {
+	for round := 0; round < 4 && len(w.delayed.q) > 0; round++ {
+		now := time.Now()
+		var due []func()
+		for len(w.delayed.q) > 0 && !w.delayed.q[0].at.After(now) {
+			due = append(due, heap.Pop(&w.delayed).(delayedJob).fn)
+		}
+		if len(due) == 0 {
+			return
+		}
+		for _, fn := range due {
+			runJob(fn)
+		}
+	}
+}
+
+// nextDelayedJob is when the earliest delayed job is due (zero: none).
+func (w *Window) nextDelayedJob() time.Time {
+	if len(w.delayed.q) == 0 {
+		return time.Time{}
+	}
+	return w.delayed.q[0].at
+}
+
+type delayedJob struct {
+	at  time.Time
+	seq uint64
+	fn  func()
+}
+
+// delayedJobs is a min-heap of delayed jobs by (at, seq).
+type delayedJobs struct {
+	q   []delayedJob
+	seq uint64
+}
+
+func (h *delayedJobs) Len() int { return len(h.q) }
+func (h *delayedJobs) Less(i, j int) bool {
+	if c := h.q[i].at.Compare(h.q[j].at); c != 0 {
+		return c < 0
+	}
+	return h.q[i].seq < h.q[j].seq
+}
+func (h *delayedJobs) Swap(i, j int) { h.q[i], h.q[j] = h.q[j], h.q[i] }
+func (h *delayedJobs) Push(x any)    { h.q = append(h.q, x.(delayedJob)) }
+func (h *delayedJobs) Pop() any {
+	n := len(h.q) - 1
+	x := h.q[n]
+	h.q[n] = delayedJob{}
+	h.q = h.q[:n]
+	return x
 }

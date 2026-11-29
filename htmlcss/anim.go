@@ -867,7 +867,7 @@ func (a *runAnimation) compileFrames(fs float32, cs *ComputedStyle) *compiledFra
 }
 
 // sample interpolates the compiled frames at progress p, like
-// keyframeValue for every property the frames set.
+// valueAt for every property the frames set.
 // sampleInto writes the values of the animation's properties at progress
 // p into out (over what an earlier animation put there).
 func (c *compiledFrames) sampleInto(out map[string]animVal, frames []keyframe, p float64, sp animSpec, cs *ComputedStyle) {
@@ -1452,35 +1452,37 @@ func progressAt(p, iter float64, dir string) float64 {
 	return p
 }
 
-// keyframeValue interpolates prop's keyframes at progress p; base (the
-// computed value) stands in for a missing 0% / 100%. Pure: the compositor
-// curve (compositorCurve) calls it off the UI thread.
-func keyframeValue(prop string, frames []keyframe, p float64, sp animSpec, fs float32, base animVal) (animVal, bool) {
-	// Bracketing keyframes that set prop.
-	var lo, hi *keyframe
+// valueAt interpolates the compiled frames' prop at progress p; base (the
+// computed value) stands in for a missing 0% / 100%. Pure — it reads only
+// the compiled values, which are never changed once built — so the
+// compositor curve (compositorCurve) calls it off the UI thread.
+func (c *compiledFrames) valueAt(prop string, frames []keyframe, p float64, sp animSpec, base animVal) (animVal, bool) {
+	j := slices.Index(c.props, prop)
+	if j < 0 || len(frames) != c.n {
+		return animVal{}, false
+	}
+	lo, hi := -1, -1
 	for i := range frames {
-		if _, ok := frames[i].decls[prop]; !ok {
+		if !c.has[i][j] {
 			continue
 		}
 		if float64(frames[i].offset) <= p {
-			lo = &frames[i]
+			lo = i
 		}
-		if float64(frames[i].offset) >= p && hi == nil {
-			hi = &frames[i]
+		if float64(frames[i].offset) >= p && hi < 0 {
+			hi = i
 		}
 	}
-	if lo == nil && hi == nil {
+	if lo < 0 && hi < 0 {
 		return animVal{}, false
 	}
 	loV, loOff := base, float32(0)
-	if lo != nil {
-		loV, _ = valueFromDecl(prop, lo.decls, fs)
-		loOff = lo.offset
+	if lo >= 0 {
+		loV, loOff = c.vals[lo][j], frames[lo].offset
 	}
 	hiV, hiOff := base, float32(1)
-	if hi != nil {
-		hiV, _ = valueFromDecl(prop, hi.decls, fs)
-		hiOff = hi.offset
+	if hi >= 0 {
+		hiV, hiOff = c.vals[hi][j], frames[hi].offset
 	}
 	t := 1.0
 	if hiOff > loOff {
@@ -1490,10 +1492,8 @@ func keyframeValue(prop string, frames []keyframe, p float64, sp animSpec, fs fl
 	// eases the interval from that keyframe to the next one, in place of
 	// the element's.
 	ease := sp.ease
-	if lo != nil {
-		if v, ok := lo.decls["animation-timing-function"]; ok {
-			ease = parseEasing(v)
-		}
+	if lo >= 0 && c.eases[lo] != nil {
+		ease = c.eases[lo]
 	}
 	return lerpVal(prop, loV, hiV, ease(t)), true
 }
@@ -1510,6 +1510,13 @@ func (e *El) compositorCurve(a *runAnimation) (func(time.Time) (*widgets.BoxTran
 	sp, frames, start := a.spec, a.frames, a.start
 	fs := cs.FontSize
 	base := valueOf("transform", cs)
+	// The keyframes as the element computes them — var() resolved against
+	// its custom properties — as Blink snapshots a composited animation's
+	// keyframes against the element's style
+	// (KeyframeEffectModelBase::SnapshotCompositableProperties). Read raw,
+	// Bilibili's translateX(var(--translateX)) came out with the wrong
+	// sign and every comment slid off to the right on the GPU.
+	cf := a.compileFrames(fs, cs)
 	var ox, oy, oxPx, oyPx float32
 	hasOrigin := false
 	if t := cs.Transform; t != nil {
@@ -1533,7 +1540,7 @@ func (e *El) compositorCurve(a *runAnimation) (func(time.Time) (*widgets.BoxTran
 		}
 		iterF := float64(el) / float64(sp.dur)
 		iter := math.Floor(iterF)
-		v, ok := keyframeValue("transform", frames, progressAt(iterF-iter, iter, sp.direction), sp, fs, base)
+		v, ok := cf.valueAt("transform", frames, progressAt(iterF-iter, iter, sp.direction), sp, base)
 		if !ok {
 			return nil, false
 		}
@@ -1592,11 +1599,56 @@ func (e *El) syncCompositorCurve(layer bool) {
 		if st != nil && st.curveOf != nil {
 			st.curveOf = nil
 			e.Box.SetCompositorCurve(nil, widgets.CurveTiming{})
+			e.syncStaticLayer() // will-change: transform keeps it a layer
 		}
 		return
 	}
+	if e.staticLayer {
+		e.staticLayer = false
+		e.Box.SetStaticLayer(false)
+	}
 	st.curveOf, st.curveStart, st.curveSpec, st.curveCS = pick, pick.start, pick.spec, e.lastCS
 	e.Box.SetCompositorCurve(e.compositorCurve(pick))
+}
+
+// syncStaticLayer makes the box a static layer when its style says
+// will-change: transform and no layer animation moves it (Blink's
+// kWillChangeTransform compositing reason, CompositingReasonFinder::
+// CompositingReasonsForWillChange): the box gets a curve that always
+// gives its computed transform, so inside a fixed / sticky box it is
+// composited as a layer that stands still (widgets.Box.SetStaticLayer).
+func (e *El) syncStaticLayer() {
+	cs := e.lastCS
+	want := cs != nil && cs.Display != "none" && willChangeTransform(cs.raw["will-change"])
+	if st := e.anim; st != nil && st.curveOf != nil {
+		want = false // the animation's curve moves it
+	}
+	if !want {
+		if e.staticLayer {
+			e.staticLayer = false
+			e.Box.SetStaticLayer(false)
+			if st := e.anim; st == nil || st.curveOf == nil {
+				e.Box.SetCompositorCurve(nil, widgets.CurveTiming{})
+			}
+		}
+		return
+	}
+	bt := boxTransformOf(cs)
+	e.staticLayer = true
+	e.Box.SetStaticLayer(true)
+	e.Box.SetCompositorCurve(func(time.Time) (*widgets.BoxTransform, bool) { return bt, true },
+		widgets.CurveTiming{Start: time.Now(), Period: time.Hour})
+}
+
+// willChangeTransform reports whether a will-change value lists transform
+// (css-will-change-1 §2: a comma-separated list of <custom-ident>s).
+func willChangeTransform(v string) bool {
+	for _, part := range strings.Split(v, ",") {
+		if strings.EqualFold(strings.TrimSpace(part), "transform") {
+			return true
+		}
+	}
+	return false
 }
 
 // applyAnimated puts the animated values on the box (and restores the

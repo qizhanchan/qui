@@ -71,6 +71,19 @@ func (v *VideoView) submitRemote(sub qui.VideoSubmitter) {
 	if !frame.Composite(&c, v, r, r) || !c.ok {
 		return
 	}
+	// Once per frame, as Chromium's VideoFrameSubmitter submits a
+	// compositor frame only for a new video frame: Draw, the tick and the
+	// present loop all call here, and a 25 fps video went across 80 times
+	// a second — each message a wake-up of the browser's IPC thread.
+	v.mu.Lock()
+	dup := c.f.Version != 0 && v.submitted == c.f.Version && v.surfaceID == id
+	if !dup {
+		v.submitted = c.f.Version
+	}
+	v.mu.Unlock()
+	if dup {
+		return
+	}
 	sub.SubmitVideoFrame(id, c.f)
 	if vvSample("remote_submit", 30) {
 		vvDebugf("remote submit surface=%d pts=%v", id, frame.PTS())
@@ -90,6 +103,7 @@ func (v *VideoView) endRemote() {
 	id := v.surfaceID
 	v.surfaceID = 0
 	v.remoteSub = nil
+	v.submitted = 0
 	v.mu.Unlock()
 	if id == 0 {
 		return

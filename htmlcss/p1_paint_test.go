@@ -139,10 +139,11 @@ func TestP1KeyframeTimingFunction(t *testing.T) {
 		{offset: 1, decls: map[string]string{"opacity": "1"}},
 	}
 	sp := animSpec{ease: parseEasing("steps(1, end)")}
-	if v, ok := keyframeValue("opacity", frames, 0.25, sp, 16, animVal{}); !ok || absf(v.f-0.25) > 1e-3 {
+	cf := (&runAnimation{frames: frames}).compileFrames(16, nil)
+	if v, ok := cf.valueAt("opacity", frames, 0.25, sp, animVal{}); !ok || absf(v.f-0.25) > 1e-3 {
 		t.Errorf("first interval (linear keyframe easing) at 25%%: %v, want 0.25", v.f)
 	}
-	if v, ok := keyframeValue("opacity", frames, 0.75, sp, 16, animVal{}); !ok || absf(v.f-0.5) > 1e-3 {
+	if v, ok := cf.valueAt("opacity", frames, 0.75, sp, animVal{}); !ok || absf(v.f-0.5) > 1e-3 {
 		t.Errorf("second interval (element's steps(1)) at 75%%: %v, want 0.5", v.f)
 	}
 }

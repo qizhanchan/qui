@@ -143,6 +143,17 @@ func (w *Window) RequestTickAt(at time.Time) {
 // Step: frameInterval while it is changing, the distance to its earliest
 // deadline while it waits on one, pumpForever when it is idle.
 func (w *Window) nextFrameWait(now time.Time) time.Duration {
+	wait := w.nextStepWait(now)
+	if at := w.nextDelayedJob(); !at.IsZero() {
+		// A delayed job (PostJobAt) runs when due, whatever the frame
+		// cadence; one due already waits for nothing.
+		wait = min(wait, max(at.Sub(now), 0))
+	}
+	return wait
+}
+
+// nextStepWait is nextFrameWait without the delayed jobs.
+func (w *Window) nextStepWait(now time.Time) time.Duration {
 	if len(w.rafCallbacks) > 0 && !w.framePainted && w.dirtyRegion.IsEmpty() && w.PendingJobs() == 0 {
 		// Frame callbacks wait for their period (runAnimationFrames gates
 		// them on the time of the last run), not a full interval from now.

@@ -101,6 +101,9 @@ type El struct {
 	// is laid out as a block in its parent's flow — the anonymous line
 	// boxes around a lone block hold nothing and take no height.
 	blockInInline bool
+	// staticLayer: the box is a static layer with a standing compositor
+	// curve (syncStaticLayer).
+	staticLayer bool
 	// floats is the float bookkeeping of this element's flow layout.
 	floats *qui.FloatState
 	node   *Node // mirror used for selector matching / cascade
@@ -3149,17 +3152,20 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	if prev != nil && cs != nil && transformChanged(prev, cs) {
 		if b := e.Bounds(); (b.W > 0 || b.H > 0) && e.Window() != nil {
 			w := e.Window()
-			w.InvalidateRect(qui.DamageBoundsInWindow(e))
+			w.InvalidateRectFrom(e, qui.DamageBoundsInWindow(e))
 			// Where it paints now is known once laid out: container query
 			// units and percentages in the transform resolve there.
 			w.AfterLayout(func() {
 				if w := e.Window(); w != nil {
-					w.InvalidateRect(qui.DamageBoundsInWindow(e))
+					w.InvalidateRectFrom(e, qui.DamageBoundsInWindow(e))
 				}
 			})
 		}
 	}
 	e.lastCS = cs
+	if cs != prev {
+		e.syncStaticLayer()
+	}
 	if cs != nil && (prev == nil || prev.displayNoneFlag()) && cs.Display != "none" {
 		// First style (or back from display: none): transitions start
 		// from the @starting-style style, when one applies.

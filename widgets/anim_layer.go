@@ -83,9 +83,54 @@ func (b *Box) SetWindow(w *Window) {
 		}
 		delete(animLayersOf(old, false), b)
 	}
+	if old := b.Window(); old != nil && old != w {
+		delete(staticLayersOf(old, false), b)
+	}
 	b.Container.SetWindow(w)
 	if b.animLayer && w != nil {
 		animLayersOf(w, true)[b] = struct{}{}
+	}
+	if b.staticLayer && w != nil {
+		staticLayersOf(w, true)[b] = struct{}{}
+	}
+}
+
+type staticLayersKey struct{}
+
+// staticLayersOf is the window's static layer candidates (SetStaticLayer).
+func staticLayersOf(w *Window, create bool) map[*Box]struct{} {
+	if w == nil {
+		return nil
+	}
+	m, _ := w.LocalValue(staticLayersKey{}).(map[*Box]struct{})
+	if m == nil && create {
+		m = map[*Box]struct{}{}
+		w.SetLocalValue(staticLayersKey{}, m)
+	}
+	return m
+}
+
+// SetStaticLayer marks (or unmarks) b as a layer that does not move — CSS
+// will-change: transform, Blink's kWillChangeTransform compositing reason
+// — for the layers inside fixed / sticky boxes only (anim_layer_box.go):
+// it moves by a compositor curve that stands still (the caller sets one),
+// so a mask over it changing every frame no longer repaints it in the
+// frame. A video page's comments that stand still among the scrolling
+// ones were painted through the player's mask each video frame.
+func (b *Box) SetStaticLayer(on bool) {
+	if b.staticLayer == on {
+		return
+	}
+	b.staticLayer = on
+	if on {
+		if m := staticLayersOf(b.Window(), true); m != nil {
+			m[b] = struct{}{}
+		}
+		return
+	}
+	delete(staticLayersOf(b.Window(), false), b)
+	if !b.animLayer {
+		b.releaseLayerRasters(b.Window())
 	}
 }
 

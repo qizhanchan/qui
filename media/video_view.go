@@ -139,6 +139,9 @@ type VideoView struct {
 	remote    bool
 	surfaceID uint64
 	remoteSub qui.VideoSubmitter
+	// submitted: the frame version last handed to remoteSub for surfaceID
+	// (0: none) — a frame goes across once, however often it is drawn.
+	submitted uint64
 	// drawWin is the window whose retained draw shows the frames (set by
 	// Draw): presentLoop asks its compositor for redraws.
 	drawWin atomic.Pointer[qui.Window]

@@ -175,8 +175,8 @@ func (w *Window) flushMovedRects() {
 			// Named here: InvalidateRect below would only say "caller".
 			w.noteDamage("jitter:"+damageLabel(j.w), now)
 		}
-		w.InvalidateRect(j.paint)
-		w.InvalidateRect(now)
+		w.InvalidateRectFrom(j.w, j.paint)
+		w.InvalidateRectFrom(j.w, now)
 	}
 	for i, wd := range w.movedWidgets {
 		old := w.movedRects[i]
@@ -187,8 +187,8 @@ func (w *Window) flushMovedRects() {
 		if rectsNearlyEqual(old, now, boundsEpsilon) {
 			continue
 		}
-		w.InvalidateRect(old)
-		w.InvalidateRect(now)
+		w.InvalidateRectFrom(wd, old)
+		w.InvalidateRectFrom(wd, now)
 	}
 	if w.boundsChanged {
 		w.InvalidateRect(w.movedUnion)

@@ -168,6 +168,7 @@ type Box struct {
 	// Animated layer state (anim_layer.go).
 	layerSeq     uint64 // window paint it was last drawn as a layer
 	animLayer    bool   // SetAnimatedLayer(true): registered with its window
+	staticLayer  bool   // SetStaticLayer(true): registered with its window
 	layerDrawing bool   // being drawn as a layer right now
 	// layerCoverSet: what was found painting over the layer (anim_layer.go).
 	layerCoverSet map[Widget]bool
@@ -178,6 +179,7 @@ type Box struct {
 	gpuLayer   *gpuLayer                             // composited on the GPU (anim_layer_gpu.go)
 	compCurve  func(time.Time) (*BoxTransform, bool) // SetCompositorCurve
 	compTiming CurveTiming                           // how compCurve repeats
+	compGen    uint64                                // bumped by every SetCompositorCurve
 	gpuCapture *gpuCapture                           // collecting child bitmaps right now
 	// maskComp: the box's Mask as the compositor applies it to layers
 	// under it (anim_layer_box.go); nil for nearly every box.

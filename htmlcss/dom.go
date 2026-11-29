@@ -48,6 +48,9 @@ type Node struct {
 	// is the only child for :first-child / `+` / `~` purposes.
 	StyleOnlyParent bool
 	live            *El
+	// inline: the style attribute's declarations as last parsed
+	// (inlineDeclsOf), kept while the attribute and viewport stand.
+	inline *inlineDecls
 
 	// ancBloom holds the type, id and class names of n's ancestors (the
 	// Parent chain) as a Bloom filter (ancestor_filter.go), valid while

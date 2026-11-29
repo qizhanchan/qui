@@ -286,6 +286,7 @@ type Window struct {
 	// clears it once reached. framePainted records that the last Step
 	// painted, which buys the window another frame (see window_idle.go).
 	tickAt       time.Time
+	delayed      delayedJobs // PostJobAt (window_jobs.go)
 	framePainted bool
 
 	// Rest releases (window_rest.go): the last painted frame's time, the

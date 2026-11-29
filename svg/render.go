@@ -81,8 +81,14 @@ func putScanner(s *rasterx.ScannerGV) {
 // rasterizeDocumentInto renders d into img, which is zeroed and has its
 // origin at (0,0).
 func rasterizeDocumentInto(d *Document, img *image.RGBA) {
+	rasterizeDocumentAt(d, img, img.Bounds().Dx(), img.Bounds().Dy(), image.Point{})
+}
+
+// rasterizeDocumentAt renders into img the part at origin of the document
+// drawn at fullW×fullH.
+func rasterizeDocumentAt(d *Document, img *image.RGBA, fullW, fullH int, origin image.Point) {
 	width, height := img.Bounds().Dx(), img.Bounds().Dy()
-	if d == nil || width <= 0 || height <= 0 {
+	if d == nil || width <= 0 || height <= 0 || fullW <= 0 || fullH <= 0 {
 		return
 	}
 
@@ -92,7 +98,7 @@ func rasterizeDocumentInto(d *Document, img *image.RGBA) {
 	}
 
 	// The viewBox onto the image, by the root's preserveAspectRatio.
-	m := d.Aspect.viewBoxMatrix(vb, float32(width), float32(height))
+	m := d.Aspect.viewBoxMatrix(vb, float32(fullW), float32(fullH))
 
 	var scanner *rasterx.ScannerGV
 	if width*height >= pooledScannerPixels {
@@ -111,7 +117,11 @@ func rasterizeDocumentInto(d *Document, img *image.RGBA) {
 	// Root group's own style + transform participate in the cascade
 	// before walking children. <svg> is conceptually <g transform=...>.
 	root := d.Root
-	rootMatrix := applyElementMatrix(m.toMatrix2D(), root.Transform)
+	toImg := m.toMatrix2D()
+	if origin != (image.Point{}) {
+		toImg = rasterx.Matrix2D{A: 1, D: 1, E: -float64(origin.X), F: -float64(origin.Y)}.Mult(toImg)
+	}
+	rootMatrix := applyElementMatrix(toImg, root.Transform)
 	rootStyle := resolveStyle(defaultResolvedStyle(), root.Style)
 	ctx := &renderCtx{vw: vb.W, vh: vb.H}
 	rootStyle.ctx = ctx

@@ -1218,7 +1218,7 @@ func collectDecls(n *Node, sheet *Stylesheet, st selectorState, rest *restMatche
 
 	// Tier 2: inline style attribute (highest).
 	if inline, ok := n.Attr("style"); ok {
-		for _, d := range parsePropertyDeclarationsIn(inline, nodeViewport(n)) {
+		for _, d := range inlineDeclsOf(n, inline) {
 			decls = append(decls, matchedDecl{decl: d, tier: 2, context: shadowDepth(shadowScope(n)), rule: -1})
 		}
 	}
@@ -4316,4 +4316,27 @@ func (cs *ComputedStyle) resolveStretch() {
 // sameMap reports whether a and b are the same map value.
 func sameMap(a, b map[string]string) bool {
 	return reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer()
+}
+
+// inlineDecls is a style attribute parsed: its declarations for src under
+// viewport vp (viewport units resolve at parse time).
+type inlineDecls struct {
+	src   string
+	vp    viewportSize
+	decls []Declaration
+}
+
+// inlineDeclsOf is the declarations of n's style attribute, inline, parsed
+// once while it stands — Blink parses a style attribute when it changes
+// (StyledElement::StyleAttributeChanged), not on every recalc. A video
+// page's comments, each restyled as it is reused, re-parsed the same long
+// attribute every time. The slice is shared: callers must not change it.
+func inlineDeclsOf(n *Node, inline string) []Declaration {
+	vp := nodeViewport(n)
+	if c := n.inline; c != nil && c.src == inline && c.vp == vp {
+		return c.decls
+	}
+	ds := parsePropertyDeclarationsIn(inline, vp)
+	n.inline = &inlineDecls{src: inline, vp: vp, decls: ds}
+	return ds
 }

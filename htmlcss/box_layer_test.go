@@ -1,6 +1,7 @@
 package htmlcss
 
 import (
+	"image"
 	"runtime"
 	"strings"
 	"testing"
@@ -184,10 +185,14 @@ func TestLayerInStickyBoxIsCompositedWithEffects(t *testing.T) {
 	}
 }
 
-// A sticky box that paints under its layer keeps it: the host draws the
-// frame's pixels of the box above the overlay, so what the box paints
-// before the layer would end up over it.
-func TestLayerInStickyBoxOverItsBackgroundStaysInTheFrame(t *testing.T) {
+// A sticky box that paints under its layer (its background) does not keep
+// the layer in the frame: the layer is composited all the same, and the
+// box's pixels where it paints only under the layer are left out of the
+// rectangles the host draws again above the overlay (Covers) — they stay
+// under it, as a compositor's layer below. What the box paints after the
+// layer (its bar) stays above. Painting the layer into the frame there
+// instead left a stale copy the host never moved: a comment cut in two.
+func TestLayerInStickyBoxOverItsBackgroundStaysUnderTheOverlay(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	prev := webCompat
@@ -218,36 +223,45 @@ func TestLayerInStickyBoxOverItsBackgroundStaysInTheFrame(t *testing.T) {
 	}})
 	host.SetRoot(qui.NewPageView(h))
 	deadline := time.Now().Add(5 * time.Second)
+	var covers []image.Rectangle
 	for {
 		if time.Now().After(deadline) {
-			t.Fatal("the layer never showed in the frame")
+			t.Fatal("the layer was never composited")
 		}
 		host.Step()
 		time.Sleep(10 * time.Millisecond)
-		img, ls := h.FrameAndLayersForTest()
-		if img == nil {
-			continue
-		}
+		_, ls := h.FrameAndLayersForTest()
+		found := false
 		for _, l := range ls {
-			if len(l.OverlayKeys) > 0 {
-				t.Fatal("the layer was composited over a box that paints under it")
+			if l.Depth == 0 && l.Hole && len(l.OverlayKeys) > 0 {
+				found, covers = true, l.Covers
 			}
 		}
-		red := 0
-		for i := 0; i+3 < len(img.Pix); i += 4 {
-			if img.Pix[i] > 150 && img.Pix[i+1] < 90 && img.Pix[i+2] < 90 {
-				red++
-			}
-		}
-		if red > 0 {
+		if found {
 			break
 		}
 	}
-	follows := true
-	done := make(chan struct{})
-	h.Do(func(*qui.Window) { follows = dm.Box.GPULayerFollows(); close(done) })
-	<-done
-	if follows {
-		t.Fatal("the layer claims to follow on the GPU")
+	// The comment's row (device pixels, scale 1): under the overlay.
+	row := image.Rect(0, 20, 400, 40)
+	bar := image.Rect(0, 134, 400, 150)
+	barCovered := false
+	for _, c := range covers {
+		if c.Overlaps(row) {
+			t.Fatalf("the box's background under the layer is drawn above the overlay: covers %v", covers)
+		}
+		barCovered = barCovered || c.Overlaps(bar)
+	}
+	if !barCovered {
+		t.Fatalf("the bar painted after the layer is not above the overlay: covers %v", covers)
+	}
+	img, _ := h.FrameAndLayersForTest()
+	red := 0
+	for i := 0; img != nil && i+3 < len(img.Pix); i += 4 {
+		if img.Pix[i] > 150 && img.Pix[i+1] < 90 && img.Pix[i+2] < 90 && img.Pix[i+3] > 100 {
+			red++
+		}
+	}
+	if red > 0 {
+		t.Fatalf("%d pixels of the layer are painted into the frame", red)
 	}
 }

@@ -397,3 +397,91 @@ func TestKeyframesColorInherits(t *testing.T) {
 		t.Fatalf("own color after forwards = %+v, want black", c)
 	}
 }
+
+// A compositor curve moves the box as the UI thread's own sampling does
+// when the keyframes take var(): the values are the element's, resolved
+// against its custom properties (Blink snapshots a composited animation's
+// keyframes against the element's style). Bilibili's scrolling comments
+// are translateX(var(--translateX)) with a negative length; read raw, the
+// curve moved them right, off the player, and none showed on the GPU.
+func TestCompositorCurveResolvesKeyframeVars(t *testing.T) {
+	_, res := renderWeb(t, `<!doctype html><html><head><style>
+@keyframes roll { from { transform: translateX(0) } to { transform: translateX(var(--translateX)) } }
+#d { --translateX: -900px; width: 50px; height: 10px; will-change: transform; animation: roll 8s linear forwards }
+</style></head><body><div id=d></div></body></html>`)
+	d := res.ByID["d"].(*El)
+	if d.anim == nil || len(d.anim.anims) != 1 {
+		t.Fatal("no running animation")
+	}
+	a := d.anim.anims[0]
+	curve, tm := d.compositorCurve(a)
+	if curve == nil || tm.Period != 8*time.Second {
+		t.Fatalf("no curve (timing %+v)", tm)
+	}
+	at := a.start.Add(2 * time.Second)
+	bt, ok := curve(at)
+	if !ok || bt == nil || bt.Resolve == nil {
+		t.Fatalf("curve at 2s: %v %v", bt, ok)
+	}
+	got := bt.Resolve(50, 10).TX
+	out := map[string]animVal{}
+	d.sampleAnimation(a, at, d.lastCS.FontSize, out)
+	want := resolveTransformOps(out["transform"].ops, 50, 10).TX
+	if math.Abs(float64(got+225)) > 0.5 || math.Abs(float64(got-want)) > 0.01 {
+		t.Fatalf("curve at a quarter: tx=%v, want -225 (the UI thread samples %v)", got, want)
+	}
+}
+
+// A computed style asked for in state (getComputedStyle) is kept across
+// restyles of other elements — a page restyling something every frame
+// made every answer stale — and answered anew once the element itself is
+// restyled, even when its resting style is the same and only a :hover
+// rule tells the two classes apart.
+func TestComputedStyleForStateKeptAcrossOtherRestyles(t *testing.T) {
+	_, res := renderWeb(t, `<!doctype html><html><head><style>
+.a:hover { color: rgb(255, 0, 0) }
+</style></head><body><div id=x class=b>x</div><div id=o>o</div></body></html>`)
+	x, o := res.ByID["x"].(*El), res.ByID["o"].(*El)
+	eng := res.Engine
+	eng.InvalidateStateStyles()
+	first := x.ComputedStyleForState(x, nil)
+	if first == nil {
+		t.Fatal("no style")
+	}
+	o.SetAttr("style", "width: 10px")
+	eng.FlushPendingStyles()
+	eng.InvalidateStateStyles()
+	if again := x.ComputedStyleForState(x, nil); again != first {
+		t.Fatal("the answer was computed anew after a restyle of another element")
+	}
+	x.SetClass("a")
+	eng.FlushPendingStyles()
+	eng.InvalidateStateStyles()
+	cs := x.ComputedStyleForState(x, nil)
+	if c := cs.Color; c.R < 0.99 || c.G > 0.01 {
+		t.Fatalf("after the class change the hovered color is %+v, want red", c)
+	}
+}
+
+// will-change: transform with no animation makes the box a static layer
+// with a curve that stands at its computed transform; dropping it (or an
+// animation taking over) unmarks it.
+func TestWillChangeTransformIsStaticLayer(t *testing.T) {
+	_, res := renderWeb(t, `<!doctype html><html><head><style>
+#d { width: 50px; height: 10px; will-change: opacity, transform; transform: translateX(30px) }
+</style></head><body><div id=d></div></body></html>`)
+	d := res.ByID["d"].(*El)
+	if !d.staticLayer {
+		t.Fatal("will-change: transform did not make a static layer")
+	}
+	cs := d.lastCS
+	bt := boxTransformOf(cs)
+	if bt == nil || bt.TX != 30 && (bt.Resolve == nil || bt.Resolve(50, 10).TX != 30) {
+		t.Fatalf("transform %+v", bt)
+	}
+	d.SetAttr("style", "will-change: auto")
+	res.Engine.FlushPendingStyles()
+	if d.staticLayer {
+		t.Fatal("still a static layer after will-change: auto")
+	}
+}

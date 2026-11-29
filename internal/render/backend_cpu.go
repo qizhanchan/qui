@@ -900,6 +900,14 @@ func (b *CPUBackend) DrawVector(src gfx.VectorSource, dst gfx.Rect, clip gfx.Rec
 	if clipped.Empty() {
 		return
 	}
+	if rs, ok := src.(gfx.RegionVectorSource); ok && clipped != dstPix {
+		// Drawn once, and only partly shown: just that part.
+		img := gfx.GetRGBA(image.Rect(0, 0, clipped.Dx(), clipped.Dy()), true)
+		rs.RasterizeRegion(img, dstPix.Dx(), dstPix.Dy(), clipped.Min.Sub(dstPix.Min), tint)
+		xdraw.Draw(target, clipped, img, image.Point{}, xdraw.Over)
+		gfx.PutRGBA(img)
+		return
+	}
 	if once, ok := src.(gfx.OnceVectorSource); ok {
 		// Drawn once: through a pooled bitmap, nothing kept.
 		img := gfx.GetRGBA(image.Rect(0, 0, dstPix.Dx(), dstPix.Dy()), true)

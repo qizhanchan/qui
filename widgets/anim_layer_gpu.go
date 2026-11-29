@@ -83,11 +83,10 @@ type gpuLayerSet struct {
 	// masks the compositor applies to layers inside fixed / sticky boxes.
 	masks []*gpuMask
 	// under: where a fixed / sticky box paints something before its layers
-	// (physical pixels, disjoint; underWin: window coordinates). They are
-	// among covers — the overlay is cut there — and the frame paints the
-	// layers there itself (Box.frameCut).
-	under    []image.Rectangle
-	underWin []Rect
+	// and nothing after them (physical pixels, disjoint). Taken out of the
+	// box's ScrollLayerFrame.Covers: the host leaves the frame's pixels
+	// there under the overlay (anim_layer_box.go).
+	under []image.Rectangle
 }
 
 type gpuLayer struct {
@@ -104,6 +103,21 @@ type gpuLayer struct {
 	inBox   Widget
 	opacity float32
 	mask    *gpuMask
+	// motion: the offsets describe last sampled from the box's curve, kept
+	// while what they were sampled from stands (motionKey) — the set is
+	// described anew on every publish (a new mask each video frame), and
+	// sampling thirty curves each time was megabytes a second of garbage.
+	motion    SceneMotion
+	motionKey motionKey
+}
+
+// motionKey is what a layer's sampled motion depends on besides its
+// capture: the curve, its timing, the box's bounds and visual transform.
+type motionKey struct {
+	gen    uint64
+	timing CurveTiming
+	bounds Rect
+	visual Matrix
 }
 
 type gpuTile struct {
@@ -200,13 +214,21 @@ func (gl *gpuLayer) recaptureBefore(dx, dy float32) {
 	if cl == nil || cl.curve == nil {
 		return
 	}
+	// Followed on the sampled motion, not the curve: evaluating the
+	// keyframes 37 times a frame for each of thirty comments was most of a
+	// video page's garbage.
+	mo, ok := gl.sampledMotion(cl)
+	if !ok {
+		return
+	}
 	now := time.Now()
 	const step, horizon, lead = 16 * time.Millisecond, 600 * time.Millisecond, 300 * time.Millisecond
 	for d := step; d <= horizon; d += step {
-		fx, fy, ok := cl.offset(now.Add(d), false)
-		if !ok {
-			return // the animation ends there: its owner takes the layer back
+		t := now.Add(d)
+		if el := t.Sub(mo.Start); el < 0 || mo.Total > 0 && el >= mo.Total {
+			return // outside the animation's run: its owner takes the layer back
 		}
+		fx, fy := mo.At(t)
 		if covered(fx, fy) {
 			continue
 		}
@@ -224,6 +246,26 @@ func (gl *gpuLayer) recaptureBefore(dx, dy float32) {
 		return
 	}
 	set.win.RequestTickAt(now.Add(horizon - lead))
+}
+
+// sampledMotion is cl's curve sampled over a period (SampleSceneMotion),
+// kept on the layer while what it was sampled from stands. Page thread.
+func (gl *gpuLayer) sampledMotion(cl *committedLayer) (SceneMotion, bool) {
+	if cl.curve == nil || cl.timing.Period <= 0 {
+		return SceneMotion{}, false
+	}
+	key := motionKey{gen: cl.curveGen, timing: cl.timing, bounds: cl.bounds, visual: cl.visual}
+	if gl.motionKey == key && len(gl.motion.Samples) > 0 {
+		return gl.motion, true
+	}
+	m, ok := SampleSceneMotion(cl.timing.Start, cl.timing.Period, cl.timing.Total, func(t time.Time) (float32, float32, bool) {
+		return cl.offset(t, false)
+	})
+	if !ok {
+		return SceneMotion{}, false
+	}
+	gl.motion, gl.motionKey = m, key
+	return m, true
 }
 
 // offset is how far, in device pixels, the box's tiles must move from
@@ -367,11 +409,6 @@ func (s *ScrollView) drawGPULayers(canvas Canvas, effClip, vp Rect, layers []cac
 			}
 		}
 		set.under = disjoint(set.under)
-		for _, p := range set.under {
-			set.underWin = append(set.underWin, set.toWindow(p))
-		}
-		set.covers = append(set.covers, set.under...)
-		set.coversWin = append(set.coversWin, set.underWin...)
 	}
 	set.finishCuts()
 	// With every layer's motion a curve of time, the draw reads nothing
@@ -700,7 +737,7 @@ func (set *gpuLayerSet) draw(c Compositor) {
 				r := mk.rect
 				fx.MaskKey, fx.MaskVer = mk.key, mk.ver
 				fx.MaskPix, fx.MaskStride = unsafe.Pointer(&mk.img.Pix[0]), mk.img.Stride
-				fx.MaskW, fx.MaskH = r.Dx(), r.Dy()
+				fx.MaskW, fx.MaskH = mk.img.Rect.Dx(), mk.img.Rect.Dy() // may be coarser than r (gpuMask.render)
 				fx.MaskRect = Rect{X: float32(r.Min.X), Y: float32(r.Min.Y), W: float32(r.Dx()), H: float32(r.Dy())}
 				clip = clip.Intersect(fx.MaskRect)
 			}
@@ -771,9 +808,7 @@ func (set *gpuLayerSet) describe() *OverlayScene {
 		if cl.curve == nil || cl.timing.Period <= 0 {
 			return nil
 		}
-		m, ok := SampleSceneMotion(cl.timing.Start, cl.timing.Period, cl.timing.Total, func(t time.Time) (float32, float32, bool) {
-			return cl.offset(t, false)
-		})
+		m, ok := gl.sampledMotion(cl)
 		if !ok {
 			return nil
 		}
@@ -809,10 +844,11 @@ type committedLayer struct {
 	tiles []gpuTile
 	// curve samples the box's transform at a time (Box.SetCompositorCurve);
 	// bounds and visual are what it is resolved against.
-	curve  func(time.Time) (*BoxTransform, bool)
-	timing CurveTiming
-	bounds Rect
-	visual Matrix
+	curve    func(time.Time) (*BoxTransform, bool)
+	curveGen uint64 // Box.compGen of curve
+	timing   CurveTiming
+	bounds   Rect
+	visual   Matrix
 	// frozen is the box's offset at publish, for a layer without a curve
 	// drawn off the UI thread (between its curve being cleared and the
 	// repaint that hands it back to the UI thread): never live state.
@@ -834,7 +870,7 @@ func (set *gpuLayerSet) publish() bool {
 	safe := len(set.layers) > 0
 	for i, gl := range set.layers {
 		b := gl.box
-		cl := committedLayer{gl: gl, tiles: slices.Clone(gl.tiles), curve: b.compCurve, timing: b.compTiming, bounds: b.Bounds(), visual: IdentityMatrix(), opacity: gl.opacity}
+		cl := committedLayer{gl: gl, tiles: slices.Clone(gl.tiles), curve: b.compCurve, curveGen: b.compGen, timing: b.compTiming, bounds: b.Bounds(), visual: IdentityMatrix(), opacity: gl.opacity}
 		if gl.mask != nil {
 			cl.mask = 1 + slices.Index(set.masks, gl.mask)
 		}
@@ -893,6 +929,7 @@ type CurveTiming struct {
 func (b *Box) SetCompositorCurve(fn func(time.Time) (*BoxTransform, bool), tm CurveTiming) {
 	had := b.compCurve != nil
 	b.compCurve, b.compTiming = fn, tm
+	b.compGen++
 	if gl := b.gpuLayer; gl != nil && gl.set.s.gpuSet == gl.set {
 		gl.set.publish()
 		if had && fn == nil {

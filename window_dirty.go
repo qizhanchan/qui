@@ -87,7 +87,10 @@ func (w *Window) resetDirty() {
 // content counting as damaged: a few antd spinners animate 26 small
 // boxes per frame, and "all" re-rasterized every content tile each frame
 // (modelscope.cn: ~4 GB/s of tile allocations, GC starving the page).
-const maxContentDirty = 16
+// Room for a few dozen sources: a rectangle merged from two sources loses
+// its source, and every animated layer under it re-records its bitmaps —
+// thirty scrolling comments changing in one frame overflowed 16.
+const maxContentDirty = 64
 
 func (w *Window) noteContentDirty(r Rect) { w.noteContentDirtyOwned(r, w.currentDamageOwner()) }
 
@@ -130,6 +133,22 @@ func (w *Window) currentDamageOwner() damageOwner {
 	return damageOwner{known: true, src: w.damageSrc}
 }
 
+// InvalidateRectFrom is InvalidateRect for damage src causes (it moved,
+// changed its style, lost a child): a layer that keeps bitmaps of its own
+// subtree re-records them only for damage from inside it — Chromium's
+// raster invalidation names the display item client that changed. Damage
+// recorded with no source counts as everybody's.
+func (w *Window) InvalidateRectFrom(src Widget, r Rect) {
+	if w == nil {
+		return
+	}
+	if src == nil {
+		w.InvalidateRect(r)
+		return
+	}
+	w.withDamageSource(src, func() { w.InvalidateRect(r) })
+}
+
 // withDamageSource records the damage fn adds as src's.
 func (w *Window) withDamageSource(src Widget, fn func()) {
 	prev := w.damageSrc
@@ -141,6 +160,8 @@ func (w *Window) withDamageSource(src Widget, fn func()) {
 func (w *Window) noteContentDirtyOwned(r Rect, o damageOwner) {
 	if w.contentDirtyAll || r.IsEmpty() {
 		return
+	}
+	if o.src == nil {
 	}
 	w.contentDirty, w.contentOwners = addContentDamage(w.contentDirty, w.contentOwners, r, o)
 }
@@ -164,9 +185,26 @@ func addContentDamage(rects []Rect, owners []damageOwner, r Rect, o damageOwner)
 	if len(rects) < maxContentDirty {
 		return append(rects, r), append(owners, o)
 	}
-	// Merge r into the rectangle of the same owner whose union with it
-	// grows least; with none, into any, which then belongs to every
-	// layer. The list still covers every damaged pixel.
+	// Merge r into the rectangle of the same source whose union with it
+	// grows least — it keeps its source — else of the same owner, else
+	// into any, which then belongs to every layer. The list still covers
+	// every damaged pixel.
+	if o.src != nil {
+		bi, bg := -1, float32(0)
+		for i, d := range rects {
+			if owners[i].src != o.src || !owners[i].sameLayer(o) {
+				continue
+			}
+			u := d.Union(r)
+			if g := u.W*u.H - d.W*d.H; bi < 0 || g < bg {
+				bi, bg = i, g
+			}
+		}
+		if bi >= 0 {
+			rects[bi] = rects[bi].Union(r)
+			return rects, owners
+		}
+	}
 	best, bestGrow, same := 0, float32(-1), false
 	for i, d := range rects {
 		ownerMatch := owners[i].sameLayer(o)

@@ -44,3 +44,42 @@ func TestLineRelativeUnits(t *testing.T) {
 		t.Errorf("2rlh = %q, want 40px", got)
 	}
 }
+
+// A dimension is not looked for inside a string or a url(): a data: URL
+// of base64 is digits followed by letters throughout, and set anew every
+// video frame (a player's mask image) it was tokenized whole several
+// times a frame.
+func TestMayHaveUnitSkipsStringsAndURLs(t *testing.T) {
+	for _, c := range []struct {
+		v    string
+		want bool
+	}{
+		{`url("data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTAwdmgiLz4=")`, false},
+		{`url(data:image/svg+xml;base64,MTB2aDNlbQ==) no-repeat`, false},
+		{`URL( 'a3em.svg' ) 10vh`, true},
+		{`"3em"`, false},
+		{`url("x") 2em`, true},
+		{`calc(100vh - 3rem)`, true},
+		{`myurl(3vh)`, true},
+	} {
+		if got := mayHaveUnit(c.v, unitsViewport|unitsEm|unitsRem|unitsFont); got != c.want {
+			t.Errorf("mayHaveUnit(%q) = %v, want %v", c.v, got, c.want)
+		}
+	}
+}
+
+// A style attribute is parsed once while it stands (Blink parses it on
+// change, not per recalc), and again when it changes.
+func TestInlineDeclsParsedOncePerValue(t *testing.T) {
+	n := &Node{Type: ElementNode, Tag: "div", Attrs: map[string]string{"style": "width: 10px; --a: 1"}}
+	a := inlineDeclsOf(n, n.Attrs["style"])
+	b := inlineDeclsOf(n, n.Attrs["style"])
+	if len(a) != 2 || &a[0] != &b[0] {
+		t.Fatalf("parsed again for the same value (%d decls)", len(a))
+	}
+	n.Attrs["style"] = "width: 20px"
+	c := inlineDeclsOf(n, n.Attrs["style"])
+	if len(c) != 1 || c[0].Value != "20px" {
+		t.Fatalf("after the change: %+v", c)
+	}
+}

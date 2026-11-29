@@ -104,8 +104,20 @@ func (s *ScrollView) updateCoverRasters(canvas Canvas, win *Window, phys image.R
 		cr = &coverRaster{rect: r, key: key, bare: bare, at: time.Now()}
 		live[w] = cr
 		var cc Canvas
-		pc, rec := NewPictureCanvas(image.Rect(0, 0, r.Dx(), r.Dy()))
-		cc = coverCanvas{Canvas: pc, cr: cr}
+		var rec *PictureRecorder
+		if bare {
+			// Where the box is and what it filters: geometry only. A
+			// picture records every glyph's coverage and rasterizes every
+			// vector (a mask image the size of a video player, each video
+			// frame) to throw them away here.
+			gc := &RecordingCanvas{}
+			gc.ClipRect(Rect{W: float32(r.Dx()), H: float32(r.Dy())})
+			cc = coverCanvas{Canvas: gc, cr: cr}
+		} else {
+			var pc Canvas
+			pc, rec = NewPictureCanvas(image.Rect(0, 0, r.Dx(), r.Dy()))
+			cc = coverCanvas{Canvas: pc, cr: cr}
+		}
 		probe := &gpuProbe{}
 		if _, isGPU := canvas.(GPUCanvas); isGPU {
 			cc = gpuProbeCanvas{Canvas: cc, probe: probe}
@@ -117,7 +129,6 @@ func (s *ScrollView) updateCoverRasters(canvas Canvas, win *Window, phys image.R
 		cc.Translate(-float32(r.Min.X), -float32(r.Min.Y))
 		cc.Concat(m)
 		w.Draw(cc)
-		pic := rec.Finish()
 		if probe.used {
 			cr.flat = true
 			continue
@@ -125,6 +136,7 @@ func (s *ScrollView) updateCoverRasters(canvas Canvas, win *Window, phys image.R
 		if bare {
 			continue
 		}
+		pic := rec.Finish()
 		cr.img = pic.Rasterize(image.Rect(0, 0, r.Dx(), r.Dy()))
 		if debugTiles {
 			tileDbg.coverRasters++
@@ -146,7 +158,15 @@ func (s *ScrollView) coverLayers(f *ScrollLayerFrame, scale float32, shift image
 			// In the frame, over the hole: the host needs where it is (an
 			// overlay it moves is cut around it) and what it filters.
 			if r := cr.rect.Sub(shift).Intersect(f.Viewport); !r.Empty() {
-				f.Covers = append(f.Covers, r)
+				// Where the box paints only under its overlay layers, its
+				// pixels stay under the overlay (anim_layer_box.go).
+				parts := []image.Rectangle{r}
+				if set := s.gpuSet; set != nil {
+					for _, u := range set.under {
+						parts = imageRectsMinus(parts, u.Sub(shift))
+					}
+				}
+				f.Covers = append(f.Covers, parts...)
 				f.Backdrops = append(f.Backdrops, cr.backdrops...)
 			}
 			continue

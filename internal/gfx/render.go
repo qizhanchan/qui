@@ -30,6 +30,17 @@ type OnceVectorSource interface {
 	RasterizeInto(dst *image.RGBA, tint Color)
 }
 
+// RegionVectorSource is a OnceVectorSource that can render part of its
+// picture: RasterizeRegion renders what lies at origin of the picture
+// drawn at w×h into dst (zeroed, its origin at (0,0)), dst's size — a
+// canvas whose clip shows a small part of a large picture rasterizes that
+// part, as Chromium plays a display list back only over the rect a tile
+// needs.
+type RegionVectorSource interface {
+	OnceVectorSource
+	RasterizeRegion(dst *image.RGBA, w, h int, origin image.Point, tint Color)
+}
+
 // DrawVector is a thin shim that forwards to the canvas's own DrawVector
 // method. Kept as a free function for the historical call sites (svg
 // examples, widget helpers, embedded apps) that pre-date DrawVector

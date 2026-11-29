@@ -189,10 +189,11 @@ type StyleEngine struct {
 	stateMemo    map[*El]*ComputedStyle
 	stateMemoKey stateMemoKey
 	stateEpoch   uint64
-	// stateKept holds the answers across epochs within style generation
-	// stateKeptGen (extend.go: keptStateStyle).
-	stateKept    map[*El]keptStateStyle
-	stateKeptGen uint64
+	// stateKept holds the answers across epochs and style generations,
+	// each while its element is not restyled, for stateKeptSheet
+	// (extend.go: keptStateStyle).
+	stateKept      map[*El]keptStateStyle
+	stateKeptSheet *Stylesheet
 	fullGen      uint64 // styleGen of the last full Restyle
 	// QUI_DEBUG_STYLE bookkeeping (logFlush).
 	lastFlushScoped bool

@@ -21,12 +21,17 @@ import (
 // draws the content, then the overlay, then the frame's pixels of the
 // fixed / sticky boxes over it (PageView.overlaid) — so whatever the box
 // paints after the layer is above it without the overlay being cut. What
-// the box paints BEFORE the layer in the layer's area would end up above
-// it too: there the overlay is cut (gpuLayerSet.under) and the frame
-// paints the layer itself, over what is under it, in paint order — a
-// compositor paints what lies under a layer into a layer below; this is
-// the one layer the frame is, cut. Elsewhere under the layer is only the
-// content — or a video, which is drawn under the frame.
+// the box paints BEFORE the layer in the layer's area (gpuLayerSet.under)
+// is taken out of the boxes' rectangles the host draws again above the
+// overlay (ScrollLayerFrame.Covers): there the host leaves the frame's
+// pixels under the overlay, as a compositor paints what lies under a layer
+// into a layer below it. Where something is painted both before and after
+// the layers, the rectangle stays above (the earlier paint shows over the
+// layer there). Nothing of a layer is ever painted into the frame: it
+// moves on the host without the page repainting, so a part the frame
+// painted would be stale the next frame — a comment cut in two at the
+// edge of such a part. Elsewhere under the layer is only the content — or
+// a video, which is drawn under the frame.
 //
 // The layer's own opacity and an ancestor's mask are not painted into its
 // bitmaps: the compositor applies them (PixelEffects). A new mask is then
@@ -41,12 +46,21 @@ var boxLayersOff = os.Getenv("QUI_BOX_LAYERS") == "0"
 // runs the overlay. canvas is the frame's.
 func (s *ScrollView) boxLayers(canvas Canvas) (layers []cacheLayer, under []Rect) {
 	win := s.Window()
-	animLayers := animLayersOf(win, false)
-	if len(animLayers) == 0 || s.Content == nil || len(s.vpBoxes) == 0 {
+	animLayers, staticLayers := animLayersOf(win, false), staticLayersOf(win, false)
+	if len(animLayers)+len(staticLayers) == 0 || s.Content == nil || len(s.vpBoxes) == 0 {
 		return nil, nil
 	}
-	byBox := map[Widget][]cacheLayer{}
+	cands := make([]*Box, 0, len(animLayers)+len(staticLayers))
 	for b := range animLayers {
+		cands = append(cands, b)
+	}
+	for b := range staticLayers {
+		if _, dup := animLayers[b]; !dup {
+			cands = append(cands, b)
+		}
+	}
+	byBox := map[Widget][]cacheLayer{}
+	for _, b := range cands {
 		self := b.Self()
 		if b.Window() != win || isWidgetHiddenOrCollapsed(self) || slices.Contains(s.vpBoxes, self) {
 			continue
@@ -62,6 +76,11 @@ func (s *ScrollView) boxLayers(canvas Canvas) (layers []cacheLayer, under []Rect
 			if debugGPULayers {
 				gpuLayerFallback("a layer inside a fixed / sticky box has no compositor curve: " + describeForDebug(self))
 			}
+			continue
+		}
+		if !b.animLayer && p.mask == nil {
+			// A layer that stands still gains from compositing only what a
+			// changing mask over it would cost the frame.
 			continue
 		}
 		if b.Filter != nil || b.ClipPath != nil || b.Mask != nil || b.BackdropFilter != nil || b.BlendMode != BlendSrcOver {
@@ -124,9 +143,8 @@ func paintedBetween(rc *RecordingCanvas, a, b opCounts) (painted, cleared []Rect
 const underPad = 6
 
 // paintedUnder lists where box paints before the first of layers in the
-// area they can show in, content space (see the note at the top) — false
-// when that is most of the area, and the layers are better left to the
-// box. It notes on each layer's mask box whether the frame paints
+// area they can show in, and nothing after them, content space (see the
+// note at the top) — false when there is no such area. It notes on each layer's mask box whether the frame paints
 // anything of its subtree other than the layers (gpuMask.frameless).
 func (s *ScrollView) paintedUnder(canvas Canvas, box Widget, layers []cacheLayer) ([]Rect, bool) {
 	win := s.Window()
@@ -135,7 +153,12 @@ func (s *ScrollView) paintedUnder(canvas Canvas, box Widget, layers []cacheLayer
 	var masks []*Box
 	for i, l := range layers {
 		isLayer[l.box.Self()] = true
-		a := layerArea(l)
+		// The host moves the layer by its curve anywhere inside its clip,
+		// with no repaint here: all of that is its area.
+		a := l.clip
+		if a.IsEmpty() {
+			a = layerArea(l)
+		}
 		if i == 0 {
 			area = a
 		} else {
@@ -185,8 +208,7 @@ func (s *ScrollView) paintedUnder(canvas Canvas, box Widget, layers []cacheLayer
 	restore()
 	end := countOps(rc)
 	inLayer := func(w Widget) bool { return isLayer[w] || coveredBy(isLayer, w) }
-	var dirty []Rect
-	var dirtyBy []Widget // debug: who painted them
+	var dirty, over []Rect
 	seenLayer := false
 	for i, ev := range events {
 		next := end
@@ -208,16 +230,17 @@ func (s *ScrollView) paintedUnder(canvas Canvas, box Widget, layers []cacheLayer
 				}
 			}
 		}
-		if seenLayer {
-			continue
-		}
 		for _, r := range painted {
 			if r = r.Intersect(area); !r.IsEmpty() {
-				dirty = append(dirty, r)
-				if debugGPULayers && !slices.Contains(dirtyBy, ev.w) {
-					dirtyBy = append(dirtyBy, ev.w)
+				if seenLayer {
+					over = append(over, r)
+				} else {
+					dirty = append(dirty, r)
 				}
 			}
+		}
+		if seenLayer {
+			continue
 		}
 		// A hole punched after them (a video's) takes them away again.
 		for _, c := range cleared {
@@ -229,21 +252,20 @@ func (s *ScrollView) paintedUnder(canvas Canvas, box Widget, layers []cacheLayer
 		}
 	}
 	// (No layer drew at all: everything painted there counts.)
-	var sum float32
-	for i, r := range dirty {
-		r = Rect{X: r.X - underPad, Y: r.Y - underPad, W: r.W + 2*underPad, H: r.H + 2*underPad}.Intersect(area)
-		dirty[i] = r
-		sum += r.W * r.H
+	pad := func(r Rect) Rect {
+		return Rect{X: r.X - underPad, Y: r.Y - underPad, W: r.W + 2*underPad, H: r.H + 2*underPad}.Intersect(area)
 	}
-	if sum*2 > area.W*area.H {
-		if debugGPULayers {
-			var who []string
-			for _, w := range dirtyBy {
-				who = append(who, describeForDebug(w))
-			}
-			gpuLayerFallback(fmt.Sprintf("%T paints under most of its layers' area %v: %d rects, first %v (layers found: %v) by %v", box, area, len(dirty), firstRect(dirty), seenLayer, who))
+	for i, r := range dirty {
+		dirty[i] = pad(r)
+	}
+	// Painted after the layers too: those parts stay above the overlay.
+	for _, o := range over {
+		o = pad(o)
+		var left []Rect
+		for _, r := range dirty {
+			left = append(left, rectMinus(r, o)...)
 		}
-		return nil, false
+		dirty = left
 	}
 	return dirty, true
 }
@@ -273,6 +295,32 @@ func disjoint(rs []image.Rectangle) []image.Rectangle {
 		}
 	}
 	return rs
+}
+
+// imageRectsMinus is every rectangle of rs less hole, as disjoint
+// rectangles.
+func imageRectsMinus(rs []image.Rectangle, hole image.Rectangle) []image.Rectangle {
+	var out []image.Rectangle
+	for _, r := range rs {
+		in := r.Intersect(hole)
+		if in.Empty() {
+			out = append(out, r)
+			continue
+		}
+		if in.Min.Y > r.Min.Y {
+			out = append(out, image.Rect(r.Min.X, r.Min.Y, r.Max.X, in.Min.Y))
+		}
+		if in.Max.Y < r.Max.Y {
+			out = append(out, image.Rect(r.Min.X, in.Max.Y, r.Max.X, r.Max.Y))
+		}
+		if in.Min.X > r.Min.X {
+			out = append(out, image.Rect(r.Min.X, in.Min.Y, in.Min.X, in.Max.Y))
+		}
+		if in.Max.X < r.Max.X {
+			out = append(out, image.Rect(in.Max.X, in.Min.Y, r.Max.X, in.Max.Y))
+		}
+	}
+	return out
 }
 
 // rectMinus is r less hole, as disjoint rectangles; slivers under half a
@@ -365,7 +413,17 @@ type gpuMask struct {
 
 var gpuMaskVersions uint64
 
-// render paints the box's mask into a new bitmap.
+// maskBitmapScale caps the resolution of a compositor mask's bitmap at one
+// pixel per CSS pixel: the compositor stretches it over gm.rect (device
+// pixels) with bilinear filtering. Deliberately unlike cc, which rasters a
+// mask layer at the device scale: a video page's mask is a new picture
+// every video frame — Bilibili's is a silhouette traced at 320×180 — and
+// at 2× it was a quarter of the renderer's time for no detail the source
+// has; the cost is a softer edge, half a CSS pixel.
+const maskBitmapScale = 1.0
+
+// render paints the box's mask into a new bitmap: gm.rect's size, or
+// coarser on a high-density display (maskBitmapScale).
 func (gm *gpuMask) render() {
 	b := gm.box
 	if b.Mask == nil || gm.rect.Empty() {
@@ -373,9 +431,19 @@ func (gm *gpuMask) render() {
 		return
 	}
 	w, h := gm.rect.Dx(), gm.rect.Dy()
+	toBitmap := gm.toBitmap
+	if dev := gm.toBitmap.A; dev > maskBitmapScale*1.25 {
+		k := maskBitmapScale / dev
+		bw, bh := int(math.Ceil(float64(float32(w)*k))), int(math.Ceil(float64(float32(h)*k)))
+		if bw < 1 || bh < 1 {
+			bw, bh = w, h
+		}
+		toBitmap = ScaleMatrix(float32(bw)/float32(w), float32(bh)/float32(h)).Concat(toBitmap)
+		w, h = bw, bh
+	}
 	tmp := GetPooledRGBA(image.Rect(0, 0, w, h), true)
 	c := NewImageCanvas(tmp)
-	c.Concat(gm.toBitmap)
+	c.Concat(toBitmap)
 	b.Mask(c, b.Bounds())
 	a := image.NewAlpha(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
@@ -478,9 +546,6 @@ func (b *Box) MaskChanged() bool {
 		win.RequestGPURedraw()
 		// Where the frame paints the layers itself, or something else of
 		// the box, it paints through the mask.
-		for _, r := range gm.set.underWin {
-			win.InvalidateCompositeRect(r)
-		}
 		for _, r := range gm.partsWin {
 			win.InvalidateCompositeRect(r)
 		}
@@ -489,16 +554,14 @@ func (b *Box) MaskChanged() bool {
 }
 
 // frameCut is how the frame paints b when the compositor shows it: b is a
-// layer inside a fixed / sticky box, or the mask box of such layers with
-// nothing else to paint. skip: not at all. parts (b's parent space): only
-// there — where the box painted something under the layers, the overlay
-// is cut and the frame paints them in paint order. Neither: as usual.
+// layer inside a fixed / sticky box (not at all), or the mask box of such
+// layers. skip: not at all. parts (b's parent space): only there — where
+// the mask box paints something besides its layers. Neither: as usual.
 func (b *Box) frameCut(canvas Canvas) (skip bool, parts []Rect) {
 	var set *gpuLayerSet
 	var cut []image.Rectangle
 	if gl := b.gpuLayer; gl != nil && gl.inBox != nil && gl.set.s.gpuSet == gl.set {
 		set = gl.set
-		cut = set.under
 	} else if mc := b.maskComp; mc != nil && mc.gm != nil && mc.gm.set.s.gpuSet == mc.gm.set && (mc.gm.frameless || mc.gm.parts != nil) {
 		set = mc.gm.set
 		cut = mc.gm.cut
@@ -535,22 +598,15 @@ func (b *Box) frameCut(canvas Canvas) (skip bool, parts []Rect) {
 	return len(parts) == 0, parts
 }
 
-// finishCuts settles, once the set's under rectangles are known, where
-// the frame draws each mask box: its own parts and the layers' under
-// rectangles inside it, disjoint.
+// finishCuts settles where the frame draws each mask box: its own parts,
+// disjoint.
 func (set *gpuLayerSet) finishCuts() {
 	for _, gm := range set.masks {
 		gm.cut = nil
 		if !gm.frameless && gm.parts == nil {
 			continue // drawn whole
 		}
-		cut := slices.Clone(gm.parts)
-		for _, u := range set.under {
-			if p := u.Intersect(gm.rect); !p.Empty() {
-				cut = append(cut, p)
-			}
-		}
-		gm.cut = disjoint(cut)
+		gm.cut = disjoint(slices.Clone(gm.parts))
 		gm.partsWin = gm.partsWin[:0]
 		for _, p := range gm.parts {
 			gm.partsWin = append(gm.partsWin, set.toWindow(p))

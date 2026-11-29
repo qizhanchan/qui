@@ -137,6 +137,13 @@ func (o onceDocument) Rasterize(width, height int, tint qui.Color) image.Image {
 	return img
 }
 
+func (o onceDocument) RasterizeRegion(dst *image.RGBA, w, h int, origin image.Point, tint qui.Color) {
+	rasterizeDocumentAt(o.d, dst, w, h, origin)
+	if a := byteFrom(tint.A); a != 0 {
+		applyTint(dst, color.RGBA{R: byteFrom(tint.R), G: byteFrom(tint.G), B: byteFrom(tint.B), A: a})
+	}
+}
+
 func (o onceDocument) RasterizeInto(dst *image.RGBA, tint qui.Color) {
 	rasterizeDocumentInto(o.d, dst)
 	if a := byteFrom(tint.A); a != 0 {

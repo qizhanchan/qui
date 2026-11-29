@@ -276,15 +276,15 @@ func (e *El) ComputedStyleForState(hover, focus *El) *ComputedStyle {
 			parent = resolve(p)
 		}
 		sig := stateSig(el, hover, focus)
-		if eng.stateKeptGen != eng.styleGen || len(eng.stateKept) > 4096 {
-			eng.stateKept, eng.stateKeptGen = map[*El]keptStateStyle{}, eng.styleGen
+		if eng.stateKeptSheet != eng.sheet || len(eng.stateKept) > 4096 {
+			eng.stateKept, eng.stateKeptSheet = map[*El]keptStateStyle{}, eng.sheet
 		}
 		var cs *ComputedStyle
-		if k, ok := eng.stateKept[el]; ok && k.sig == sig && k.parent == parent {
+		if k, ok := eng.stateKept[el]; ok && k.sig == sig && k.parent == parent && k.pass == el.styledPass {
 			cs = k.cs
 		} else {
 			cs = resolveState(el, hover, focus, resolve)
-			eng.stateKept[el] = keptStateStyle{sig: sig, parent: parent, cs: cs}
+			eng.stateKept[el] = keptStateStyle{sig: sig, parent: parent, pass: el.styledPass, cs: cs}
 		}
 		eng.stateMemo[el] = cs
 		return cs
@@ -292,12 +292,18 @@ func (e *El) ComputedStyleForState(hover, focus *El) *ComputedStyle {
 	return resolve(e)
 }
 
-// keptStateStyle is an element's ComputedStyleForState answer within one
-// style generation: valid for the same interaction state (sig) under the
-// same resolved parent style.
+// keptStateStyle is an element's ComputedStyleForState answer: valid for
+// the same interaction state (sig) under the same resolved parent style
+// while the element is not restyled (pass: its styledPass then) and the
+// sheet stands. Not per style generation: a page that restyles something
+// every frame (a video player's comments and mask) made every answer
+// stale every frame, and its timers read the computed style of the same
+// cards again and again — the cascade for each and every ancestor, half a
+// gigabyte of declarations parsed a minute on Bilibili.
 type keptStateStyle struct {
 	sig    uint64
 	parent *ComputedStyle
+	pass   int
 	cs     *ComputedStyle
 }
 

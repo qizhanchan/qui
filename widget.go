@@ -428,12 +428,12 @@ func (b *BaseWidget) SetStyle(style Style) {
 	if !layoutEqual {
 		b.InvalidateLayout()
 		if b.window != nil {
-			b.window.InvalidateRect(oldPaint)
+			b.window.InvalidateRectFrom(self, oldPaint)
 		}
 		return
 	}
 	if b.window != nil {
-		b.window.InvalidateRect(oldPaint.Union(DamageBoundsInWindow(self)))
+		b.window.InvalidateRectFrom(self, oldPaint.Union(DamageBoundsInWindow(self)))
 	}
 }
 
@@ -1136,7 +1136,7 @@ func (b *BaseWidget) InvalidateLayout() {
 			if b.self != nil {
 				self = b.self
 			}
-			b.window.InvalidateRect(DamageBoundsInWindow(self))
+			b.window.InvalidateRectFrom(self, DamageBoundsInWindow(self))
 		}
 	}
 	b.markLayoutDirty()

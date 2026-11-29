@@ -238,6 +238,15 @@ func absolutizeList(src string, vs []csssyntax.ComponentValue, from, to int, gro
 func mayHaveUnit(val string, groups unitGroups) bool {
 	for i := 0; i+1 < len(val); i++ {
 		c := val[i]
+		if c == '"' || c == '\'' || c == 'u' || c == 'U' {
+			// A string or a url() holds no dimension: a mask image given as
+			// a data: URL — tens of kilobytes of base64, set anew every
+			// video frame — is full of digits followed by letters.
+			if j := skipStringOrURL(val, i); j > i {
+				i = j - 1
+				continue
+			}
+		}
 		if !(c >= '0' && c <= '9' || c == '.') {
 			continue
 		}
@@ -265,6 +274,47 @@ func mayHaveUnit(val string, groups unitGroups) bool {
 		}
 	}
 	return false
+}
+
+// skipStringOrURL returns the index just past the string or url() token
+// starting at val[i], or i when none starts there (css-syntax-3 §4.3.5,
+// §4.3.6; an unterminated one runs to the end).
+func skipStringOrURL(val string, i int) int {
+	c := val[i]
+	if c == '"' || c == '\'' {
+		for j := i + 1; j < len(val); j++ {
+			switch val[j] {
+			case '\\':
+				j++
+			case c:
+				return j + 1
+			}
+		}
+		return len(val)
+	}
+	if len(val)-i < 4 || !strings.EqualFold(val[i:i+4], "url(") || i > 0 && isNameByte(val[i-1]) {
+		return i
+	}
+	j := i + 4
+	for j < len(val) && (val[j] == ' ' || val[j] == '\t' || val[j] == '\n') {
+		j++
+	}
+	if j < len(val) && (val[j] == '"' || val[j] == '\'') {
+		j = skipStringOrURL(val, j)
+	}
+	for ; j < len(val); j++ {
+		switch val[j] {
+		case '\\':
+			j++
+		case ')':
+			return j + 1
+		}
+	}
+	return len(val)
+}
+
+func isNameByte(c byte) bool {
+	return c == '-' || c == '_' || c >= '0' && c <= '9' || c|0x20 >= 'a' && c|0x20 <= 'z' || c >= 0x80
 }
 
 // absolutizeMap rewrites the selected units in every property of m except

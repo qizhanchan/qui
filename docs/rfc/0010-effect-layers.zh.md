@@ -136,30 +136,20 @@ Bilibili 的弹幕：约 30 个 `will-change: transform` 的盒子做线性位�
     捕获次数、蒙版位图次数、子位图重录次数**及原因和损伤来源**）和每个放弃点的原因；
     `QUI_BOX_LAYERS=0` 关掉帧内层；`QUI_DEBUG_TILES=1` 的 bypass 里会写出是哪个部件让缓存关掉。
 
-## 未完成 / TODO（2026-11-29 收尾时的状态）
+- 2026-11-30：**真实页面验收**（BV1GJ411x7h7）：弹幕完整 + 剪影遮罩正确，渲染进程 61–76%（之前
+  110–135%）。改动：
+  - 弹幕被切的根因是合成器曲线没解析关键帧里的 `var()`（`compiledFrames.valueAt`，对照
+    `KeyframeEffectModelBase::SnapshotCompositableProperties`）；另外 under 矩形不再挖覆盖层，
+    改为按层裁剪区域计算并减掉层之后画的 `over`，去掉“整组回退”兜底。
+  - **偏离原设计**：蒙版位图按 CSS 像素（`maskBitmapScale = 1.0`），不按设备像素；SVG 只光栅化
+    裁剪区域（`gfx.RegionVectorSource`）。蒙版是软边剪影，放大采样看不出差别。
+  - 层曲线采样缓存（`gpuLayer.sampledMotion`）；`Box.compGen`。
+  - 静态层（TODO 原第 4 条）：`will-change: transform` 且没有层动画的元素 → `Box.SetStaticLayer`
+    + 恒定曲线（htmlcss `El.syncStaticLayer`，动画开始时让位、结束后恢复）；`boxLayers` 候选含
+    静态层，但只在有蒙版的盒里用。
 
-1. **回归：弹幕文字显示不完整**（用户在 BV1GJ411x7h7 上看到：一条弹幕左半截被切掉，同屏弹幕
-   明显变少）。收尾时未定位、未验证。先用 `QUI_BOX_LAYERS=0` 判断是不是帧内层引起的，再查：
-   - `under` 切分：覆盖层在 under 矩形处挖空后，帧是否真的在那里画了层（`frameCut` 的 parts 是
-     用当前画布矩阵从设备矩形反算的——在蒙版盒的 `SaveLayer` 里矩阵是否还是帧的设备空间没有
-     确认过）；under 矩形来自“高级弹幕”（`<pre>`，z-index:10 的独立容器），它们自己在动，
-     矩形每帧都变；
-   - 宿主超前滚动时 `overlayMove.holes` 会把覆盖层在 cover 盒处裁掉（RFC 0007 的旧逻辑），
-     粘住的 sticky 盒里的层会被整块裁掉；
-   - 子位图只对层内部损伤重录这一条：复用的弹幕元素换文字时，损伤来源如果不是层自己或其
-     子孙（比如来自祖先的重排），旧位图会留着。
-2. **真实页面 CPU 没有验收**。同一二进制的 A/B（`QUI_BOX_LAYERS=0/1` 交替）没跑完。零散读数
-   （渲染进程，15 s 窗口）：帧内层开启 160–250%，关闭 170–256%，都高于本轮开始前记录的
-   130–140%（那个基线可能落在“缓存被闩锁关掉”或弹幕没加载的另一种状态，不可比）。
-   最后一份 pprof（15 s）里绘制已降下来（`drawCached` 8.1 s → 3.5 s，`PopLayer` 5.8 s → 2.2 s），
-   剩下的大头不在合成：
-   - 样式重算 6.8 s：页面脚本在 `forEach` 里读 `getComputedStyle`，每次读都触发一次刷新。
-     `QUI_DEBUG_STYLE=1` 60 s 内 22983 次刷新、21 s：推荐卡片（`.framepreview-box` 12189 次、
-     `a.up-avatar`、`.info`）有东西不停地被标脏（`a.video-awesome-img[k3 unknown]`），
-     以及 `.bpx-player-render-dm-wrap` 555 次 × 11 ms；
-   - GC 7 s；蒙版 SVG 光栅化 2.6 s（现在在 `gpuMask.render` 和帧内切分两处）；
-   - 层集合每次页面绘制都整组重新捕获（约 20 次/秒，每次约 5 ms）：应在“候选层、几何、
-     盒内内容损伤都没变”时复用上一组。
-3. 页面绘制一次就整组重新捕获；`paintedUnder` 每次都重录整个 cover 盒（已按裁剪剔除）。
-4. 居中 / 固定弹幕（不动的 `will-change: transform`）还在帧里画，没有作为静态层。
-5. 阶段 5（render surface、蒙版只光栅化 alpha / 降采样）未开始。
+## 未完成 / TODO（2026-11-30）
+
+1. 蒙版盒仍有 `not drawn whole by the frame: 1`：有非层内容在帧里画，换蒙版时这些矩形重新合成。
+2. 层集合在页面每次绘制时整组重新捕获；`paintedUnder` 每次重录整个 cover 盒（已按裁剪剔除）。
+3. 阶段 5（render surface、蒙版只光栅化 alpha / 降采样）未开始。
