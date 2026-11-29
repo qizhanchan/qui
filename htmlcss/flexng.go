@@ -1148,7 +1148,9 @@ func (f cssFlex) Apply(children []qui.Widget, bounds qui.Rect) {
 	}
 	lines, _, containerCross := f.layout(children, mainSize, crossSize, true, true, rtl)
 	wrapRev := f.wrapMode() == "wrap-reverse"
-	f.el.baseItems, f.el.baseItemLast = f.baselineItems(lines, wrapRev, rtl)
+	if items, last := f.baselineItems(lines, wrapRev, rtl); items != f.el.lay().baseItems || last != f.el.lay().baseItemLast {
+		f.el.layMut().baseItems, f.el.layMut().baseItemLast = items, last
+	}
 	for _, ln := range lines {
 		for _, it := range ln.items {
 			main := it.mainPos

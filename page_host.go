@@ -304,6 +304,11 @@ type PageHostConfig struct {
 	// commit scroll layers): the page side of a remote page, whose host
 	// composites a layer's tiles only while it is ahead of the page.
 	NoScrollHoles bool
+	// OverlayScenes: the host is in another process. Overlay draws are
+	// committed only when they can be described as data
+	// (PageRetainedDraw.Scene, page_overlay_scene.go), and nothing is
+	// composited under the frame. SetHostCompositing turns them on.
+	OverlayScenes bool
 }
 
 // PageHost is one page: a qui.Window on the embedded backend, driven by a
@@ -350,6 +355,8 @@ type PageHost struct {
 	// held: the last painted frame was kept out of the commits
 	// (Window.HoldCommit); the next one is committed whole. Page thread.
 	held bool
+	// overlayScenes: PageHostConfig.OverlayScenes.
+	overlayScenes bool
 	// Retained overlay draws (page_host_retained.go): the page thread's
 	// sink state, and what the last commits hand the host.
 	retained      retainedState
@@ -374,6 +381,7 @@ func (t *PageThread) NewPageHost(cfg PageHostConfig) *PageHost {
 	h.pw = newEmbeddedWindow(h, cfg.Width, cfg.Height, cfg.Scale)
 	h.pw.noLayers = cfg.NoScrollLayers
 	h.pw.noHoles = cfg.NoScrollHoles
+	h.overlayScenes = cfg.OverlayScenes
 	t.post(func() { h.createOnThread(cfg) })
 	return h
 }
@@ -716,10 +724,56 @@ func (h *PageHost) commitLayersIfChanged() {
 func scrollLayersSig(ls []ScrollLayerFrame) string {
 	var b []byte
 	for _, l := range ls {
-		b = fmt.Appendf(b, "%p|%v|%v|%v|%v|%d|%v|%d|%d|%v;", l.Key, l.Viewport, l.Offset, l.Max, l.Composited,
-			len(l.Tiles), l.Origin, l.Applied, len(l.Covers), l.Hole)
+		// The tiles by what they hold: a raster that lands in a tile the
+		// commit before listed without pixels (or replaces one) is a change
+		// the host must see, whatever the count.
+		// And by where their pixels are: a tile the page let go of (held by
+		// the host, ScrollTilesDelivered) must leave the committed layers
+		// too, or they keep its buffer alive.
+		var vers uint64
+		held := 0
+		for _, t := range l.Tiles {
+			vers += t.Ver
+			if t.Pix == nil {
+				held++
+			}
+		}
+		b = fmt.Appendf(b, "%p|%v|%v|%v|%v|%d|%d|%d|%v|%d|%d|%v;", l.Key, l.Viewport, l.Offset, l.Max, l.Composited,
+			len(l.Tiles), vers, held, l.Origin, l.Applied, len(l.Covers), l.Hole)
 	}
 	return string(b)
+}
+
+// ScrollTileHolder is a scroll layer source that lets go of the pixels of
+// tiles its host holds (widgets.ScrollView).
+type ScrollTileHolder interface {
+	ScrollTilesDelivered(vers map[image.Point]uint64)
+	ScrollTilesLost()
+}
+
+// ScrollTilesDelivered tells the page that its host now holds, in memory
+// of its own, these versions of layer key's tiles (by tile index): the
+// page may drop its copies and list the tiles by version alone
+// (ScrollTile.Pix nil). For a host that copies the tiles out — another
+// process; one that draws from the page's buffers must not call it. Any
+// goroutine.
+func (h *PageHost) ScrollTilesDelivered(key any, vers map[image.Point]uint64) {
+	th, ok := key.(ScrollTileHolder)
+	if !ok || h.win == nil || len(vers) == 0 {
+		return
+	}
+	h.win.PostJob(func() { th.ScrollTilesDelivered(vers) })
+}
+
+// ScrollTilesLost tells the page that the host does not have the tiles of
+// layer key it was told about: they are rasterized and listed with their
+// pixels again. Any goroutine.
+func (h *PageHost) ScrollTilesLost(key any) {
+	th, ok := key.(ScrollTileHolder)
+	if !ok || h.win == nil {
+		return
+	}
+	h.win.PostJob(th.ScrollTilesLost)
 }
 
 // SetScrollLayerOffset tells the page that the host scrolled the layer key

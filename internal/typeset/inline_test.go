@@ -469,7 +469,7 @@ func TestInlineRoundedNormalMetricsPreserveZeroLineHeight(t *testing.T) {
 		{"run override zero", 1.5, -2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tok := inlineTok{font: f, lh: tc.lh}
+			tok := inlineTok{st: &tokStyle{font: f}, lh: tc.lh}
 			a, d := tok.aboveBelow(tc.scale, 0, 0, false, true)
 			if h := a + d; h < -0.001 || h > 0.001 {
 				t.Fatalf("explicit zero text contributes %vpx", h)

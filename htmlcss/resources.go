@@ -32,13 +32,13 @@ type ImageResource struct {
 
 // SetImageEventHandler observes completion of this image's resource request.
 // The host must queue DOM events instead of running script during styling.
-func (e *El) SetImageEventHandler(fn func(bool)) { e.imageEvent = fn }
+func (e *El) SetImageEventHandler(fn func(bool)) { e.mediaMut().imageEvent = fn }
 
 // ImageState exposes the state of the current image request to the DOM host.
 func (e *El) ImageState() (complete bool, size qui.Size) {
 	src := e.attrs["src"]
-	complete = src == "" || e.imageComplete && e.imageResultSrc == src
-	if e.imageResultSrc == src {
+	complete = src == "" || e.media().imageComplete && e.media().imageResultSrc == src
+	if e.media().imageResultSrc == src {
 		size, _ = e.naturalImageSize()
 	}
 	return
@@ -93,8 +93,12 @@ func (e *El) resourceReady() {
 	if e == nil || e.lastCS == nil {
 		return
 	}
-	e.imgSrc = "\x00reload"
-	e.bgImgSrc = "\x00reload"
+	if e.media().imgSrc != "\x00reload" {
+		e.mediaMut().imgSrc = "\x00reload"
+	}
+	if e.media().bgImgSrc != "\x00reload" {
+		e.mediaMut().bgImgSrc = "\x00reload"
+	}
 	e.applyComputed(e.lastCS)
 	e.syncChildren()
 	e.InvalidateLayout()
@@ -119,7 +123,12 @@ func (eng *StyleEngine) LoadLazyImages(viewport qui.Rect) {
 	root := eng.root.Bounds()
 	origin := qui.LocalPointToWindow(eng.root, qui.Point{X: root.X, Y: root.Y})
 	const distance = float32(1250) // desktop preload distance ahead of the viewport
-	for e := range eng.lazyImages {
+	for w := range eng.lazyImages {
+		e := w.Value()
+		if e == nil {
+			delete(eng.lazyImages, w) // collected before it came near
+			continue
+		}
 		hidden := false
 		for p := e; p != nil; p = p.elParent {
 			if p.displayNone || p.hidden {
@@ -136,8 +145,10 @@ func (eng *StyleEngine) LoadLazyImages(viewport qui.Rect) {
 		if y+b.H < viewport.Y-distance || y > viewport.Y+viewport.H+distance || x+b.W < viewport.X-distance || x > viewport.X+viewport.W+distance {
 			continue
 		}
-		delete(eng.lazyImages, e)
-		e.imgLazyStarted = true
+		delete(eng.lazyImages, w)
+		if e.media().imgLazyStarted != true {
+			e.mediaMut().imgLazyStarted = true
+		}
 		e.resourceReady()
 	}
 }

@@ -66,7 +66,7 @@ func (eng *StyleEngine) sibShareKeyOf(n *Node, parent *ComputedStyle) (sibShareK
 	// Elements inside a shadow tree, or slotted into one, share as any:
 	// siblings are in one tree scope and, with the same attributes, go to
 	// the same slot.
-	if n.live != nil && (n.live.anim != nil || n.live.shadowHost != nil || n.live.shadowRoot != nil) {
+	if n.live != nil && (n.live.anim != nil || n.live.sdom().shadowHost != nil || n.live.sdom().shadowRoot != nil) {
 		return sibShareKey{}, false
 	}
 	var h uint64

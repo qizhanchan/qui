@@ -46,7 +46,7 @@ func (e *El) buildTable(cs *ComputedStyle) {
 	// the data rows (css-tables-3 §3.4: captions in document order on
 	// their side).
 	dataOffset := len(topCaps)
-	e.captionRowOffset = dataOffset
+	e.layMut().captionRowOffset = dataOffset
 
 	// Occupancy placement: walk rows top-to-bottom, cells left-to-right,
 	// skipping columns still covered by a rowspan from an earlier row.
@@ -165,14 +165,14 @@ func (e *El) buildTable(cs *ComputedStyle) {
 	// border-collapse:collapse merges adjacent cell borders into single lines:
 	// spacing is forced to 0 and cells share their adjacent edges — see
 	// applyTableCollapse.
-	e.borderCollapse = strings.EqualFold(strings.TrimSpace(cs.raw["border-collapse"]), "collapse")
-	e.tableCols = nCols
-	e.tableDataRows = nDataRows
+	e.layMut().borderCollapse = strings.EqualFold(strings.TrimSpace(cs.raw["border-collapse"]), "collapse")
+	e.layMut().tableCols = nCols
+	e.layMut().tableDataRows = nDataRows
 	gapH, gapV := tableSpacing(cs)
-	if e.borderCollapse {
+	if e.lay().borderCollapse {
 		gapH, gapV = 0, 0
 	}
-	tl.collapse = e.borderCollapse
+	tl.collapse = e.lay().borderCollapse
 	tl.grid = qui.GridLayout{Columns: make([]qui.GridTrack, nCols), Rows: rowTracks, ColGap: gapH, RowGap: gapV}
 	e.LayoutEngine = tl
 
@@ -251,7 +251,7 @@ func (e *El) buildTable(cs *ComputedStyle) {
 		st.MinHeight = max(st.MinHeight, st.Height)
 		st.Height, st.HeightSet = 0, false
 	})
-	if e.web() && e.borderCollapse {
+	if e.web() && e.lay().borderCollapse {
 		st := e.Style()
 		st.BorderSize /= 2
 		st.BorderWidths = qui.Insets{Top: st.BorderWidths.Top / 2, Right: st.BorderWidths.Right / 2, Bottom: st.BorderWidths.Bottom / 2, Left: st.BorderWidths.Left / 2}
@@ -349,7 +349,9 @@ func (e *El) tableOfPart() *El {
 // in a cell) are shifted onto the row's baseline by the table. The UA
 // sheet makes cells inherit vertical-align: middle from their row.
 func (e *El) applyCellVAlign(cs *ComputedStyle) {
-	e.cellBaseline = false
+	if e.lay().cellBaseline != false {
+		e.layMut().cellBaseline = false
+	}
 	fl, ok := e.LayoutEngine.(qui.FlowLayout)
 	if !ok {
 		return
@@ -363,7 +365,9 @@ func (e *El) applyCellVAlign(cs *ComputedStyle) {
 		case "bottom":
 			fl.ContentAlign = 1
 		default:
-			e.cellBaseline = true
+			if e.lay().cellBaseline != true {
+				e.layMut().cellBaseline = true
+			}
 		}
 	} else if e.web() {
 		// align-content on a block container (css-align-3 §5.1): its
@@ -479,7 +483,7 @@ func elBaseline(v *El, depth int, q baseReq) (float32, bool) {
 		}
 		return v.Bounds().Y + v.Bounds().H, true
 	}
-	if v.backing != nil { // a block-level scroll container still has its content baselines
+	if v.ctl().backing != nil { // a block-level scroll container still has its content baselines
 		return 0, false
 	}
 	if t, ok := v.LayoutEngine.(*tableLayout); ok {
@@ -517,12 +521,12 @@ func containerItemBaseline(v *El, depth int, q baseReq) (b float32, ok, done boo
 	if q.last {
 		i = 1
 	}
-	item := v.baseItems[i]
+	item := v.lay().baseItems[i]
 	if item == nil || item.Parent() != qui.Widget(v) {
 		return 0, false, false
 	}
 	iq := q
-	iq.last = v.baseItemLast[i]
+	iq.last = v.lay().baseItemLast[i]
 	b, ok = boxBaseline(item, depth+1, iq)
 	if !ok {
 		r := item.Bounds()
@@ -544,7 +548,7 @@ func (t *tableLayout) alignCellBaselines() {
 	rowBase := map[int]float32{}
 	bases := make([]cellBase, len(t.cells))
 	for i, c := range t.cells {
-		if c.rspan != 1 || !c.cell.cellBaseline {
+		if c.rspan != 1 || !c.cell.lay().cellBaseline {
 			continue
 		}
 		fl, ok := c.cell.LayoutEngine.(qui.FlowLayout)
@@ -1050,7 +1054,7 @@ func (e *El) applyTableCollapse(cs *ComputedStyle) {
 		return
 	}
 	t := e.enclosingTable()
-	if t == nil || !t.borderCollapse {
+	if t == nil || !t.lay().borderCollapse {
 		return
 	}
 	w, col, ok := cellBorderSource(cs)
@@ -1065,9 +1069,9 @@ func (e *El) applyTableCollapse(cs *ComputedStyle) {
 	if rspan < 1 {
 		rspan = 1
 	}
-	lastCol := gi.Col+cspan >= t.tableCols
-	dataRow := gi.Row - t.captionRowOffset
-	lastRow := dataRow+rspan >= t.tableDataRows
+	lastCol := gi.Col+cspan >= t.lay().tableCols
+	dataRow := gi.Row - t.lay().captionRowOffset
+	lastRow := dataRow+rspan >= t.lay().tableDataRows
 
 	right, bottom := float32(0), float32(0)
 	if lastCol {

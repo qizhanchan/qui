@@ -86,7 +86,7 @@ func TestSelectTextSelectsWholeInputValue(t *testing.T) {
 	if err := win.Type("#q", "new", qui.TypeOptions{}); err != nil {
 		t.Fatalf("Type: %v", err)
 	}
-	if got := in.backing.(*widgets.Input).Text; got != "new" {
+	if got := in.ctl().backing.(*widgets.Input).Text; got != "new" {
 		t.Fatalf("value after select + type = %q, want %q", got, "new")
 	}
 	if eng.NewEl("div").SelectText() {

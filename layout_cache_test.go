@@ -167,7 +167,7 @@ func TestInvalidateLayoutOnMountedChildInvalidatesPaint(t *testing.T) {
 }
 
 // A bounds change during the frame's layout pass flags the frame for a
-// repaint of its old and new extents (a full repaint past maxMovedRects);
+// repaint of its old and new extents (one rectangle around those past maxMovedRects);
 // the same change outside the pass invalidates the old and new extents directly (caller-positioned overlays, tests).
 func TestBoundsChangePromotion(t *testing.T) {
 	w := NewTestWindow(Size{W: 100, H: 100})
@@ -215,21 +215,31 @@ func TestBoundsChangePromotion(t *testing.T) {
 		t.Fatalf("a round trip within the pass must not damage, got %+v", w.dirtyRegion)
 	}
 
-	// Past the cap the frame is promoted to a full repaint.
-	kids := make([]Widget, maxMovedRects+1)
+	// Past the cap the rest repaint as one rectangle around them — not the
+	// whole window, which would also tell every content cache that all of
+	// its content changed.
+	kids := make([]Widget, maxMovedRects+40)
 	for i := range kids {
 		kids[i] = newPhaseSpy("k", Rect{}, nil)
 	}
 	w.SetRoot(NewContainer(nil, kids...))
+	w.dirtyRegion, w.contentDirtyAll = Rect{}, false
+	w.contentDirty, w.contentOwners = nil, nil
 	w.inLayoutPass = true
 	for i, k := range kids {
 		k.Layout(Rect{X: float32(i % 50), Y: 20, W: 10, H: 10})
 	}
 	w.inLayoutPass = false
 	if !w.boundsChanged {
-		t.Fatal("many moved boxes must promote the frame to a full repaint")
+		t.Fatal("more moved boxes than the list holds must be noted")
 	}
 	w.flushMovedRects()
+	if w.contentDirtyAll {
+		t.Fatal("many moved boxes invalidated the whole window: every cached tile would be rasterized again")
+	}
+	if d := w.dirtyRegion; !d.Contains(Point{X: 5, Y: 25}) || !d.Contains(Point{X: 55, Y: 25}) || d.Contains(Point{X: 90, Y: 90}) || d.Contains(Point{X: 5, Y: 5}) {
+		t.Fatalf("many moved boxes should dirty the rectangle around them, got %+v", d)
+	}
 
 	// Same-rect layout is a no-op either way.
 	w.boundsChanged = false

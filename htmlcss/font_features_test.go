@@ -35,7 +35,7 @@ func TestFontFeaturesWiring(t *testing.T) {
 	if got := feat("r"); len(got) != 0 {
 		t.Errorf("#r features = %v, want none after normal", got)
 	}
-	in := res.ByID["in"].(*El).backing.(*widgets.Input)
+	in := res.ByID["in"].(*El).ctl().backing.(*widgets.Input)
 	if got := in.Style().Font.Features; !reflect.DeepEqual(got, none) {
 		t.Errorf("input features = %v, want %v", got, none)
 	}

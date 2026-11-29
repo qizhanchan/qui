@@ -4103,7 +4103,7 @@ func shadowDepth(r *El) int {
 	depth := 0
 	for r != nil {
 		depth++
-		r = shadowScope(r.shadowHost.node)
+		r = shadowScope(r.sdom().shadowHost.node)
 	}
 	return depth
 }

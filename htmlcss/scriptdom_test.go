@@ -136,12 +136,12 @@ func TestScriptDOMInlineSVG(t *testing.T) {
 	if pa.ParentEl() != s || pa.Tag() != "path" {
 		t.Fatalf("svg subtree not in the DOM")
 	}
-	if s.inlineSVG == nil || s.inlineSVG.ViewBox.W != 24 {
-		t.Fatalf("svg drawing not parsed: %+v", s.inlineSVG)
+	if s.media().inlineSVG == nil || s.media().inlineSVG.ViewBox.W != 24 {
+		t.Fatalf("svg drawing not parsed: %+v", s.media().inlineSVG)
 	}
 	pa.SetAttr("fill", "blue")
 	s.RefreshInlineSVG()
-	if s.inlineSVG == nil {
+	if s.media().inlineSVG == nil {
 		t.Fatal("refresh lost the drawing")
 	}
 }

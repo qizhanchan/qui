@@ -98,6 +98,7 @@ func (v *PageView) pullFrame() {
 	if !ok {
 		return
 	}
+	fpsNoteCommit()
 	resized := !v.hasFrame || u.Size != v.frame.Size
 	old := v.frame
 	v.frame, v.hasFrame = u, true

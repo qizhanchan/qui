@@ -219,7 +219,7 @@ func markers(t *testing.T, html string) map[string]string {
 	out := map[string]string{}
 	for id, w := range res.ByID {
 		if e, ok := w.(*El); ok {
-			out[id] = e.marker
+			out[id] = e.gen().marker
 		}
 	}
 	return out
@@ -267,22 +267,22 @@ h3::before { content: counter(sec) "." counter(sub, lower-alpha) " " }
 <ol class=toc><li id=t1>x<ol class=toc><li id=t11>y</li><li id=t12>z</li></ol></li><li id=t2>w</li></ol>
 </body></html>`)
 	el := func(id string) *El { return res.ByID[id].(*El) }
-	if got := el("m2").marker; got != "[2] " {
+	if got := el("m2").gen().marker; got != "[2] " {
 		t.Errorf("::marker content = %q, want %q", got, "[2] ")
 	}
-	if lbl := el("m2").markerLabel; lbl == nil || lbl.Style().Foreground != (qui.Color{R: 1, A: 1}) {
+	if lbl := el("m2").gen().markerLabel; lbl == nil || lbl.Style().Foreground != (qui.Color{R: 1, A: 1}) {
 		t.Error("::marker color should paint the marker red")
 	}
 	for id, want := range map[string]string{
 		"h1": "1. ", "h11": "1.a ", "h12": "1.b ", "h2": "2. ", "h21": "2.a ",
 		"t1": "1 ", "t11": "1.1 ", "t12": "1.2 ", "t2": "2 ",
 	} {
-		if got := el(id).pbText; got != want {
+		if got := el(id).gen().pbText; got != want {
 			t.Errorf("#%s ::before = %q, want %q", id, got, want)
 		}
 	}
-	if el("t1").marker != "" {
-		t.Errorf("display:block li got marker %q", el("t1").marker)
+	if el("t1").gen().marker != "" {
+		t.Errorf("display:block li got marker %q", el("t1").gen().marker)
 	}
 }
 

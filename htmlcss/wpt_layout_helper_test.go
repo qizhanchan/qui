@@ -494,8 +494,8 @@ func (g *wptGeom) scroll(e *El) (w, h float32) {
 	r, b := wptRect(e), wptBorders(e)
 	left, top := r.X+b.Left, r.Y+b.Top
 	w, h = cw, ch
-	if e.scrollInner != nil && e.overflowScroll {
-		ib := e.scrollInner.Bounds()
+	if e.scr().scrollInner != nil && e.overflowScroll {
+		ib := e.scr().scrollInner.Bounds()
 		w, h = max(w, ib.W), max(h, ib.H)
 		return w, h
 	}

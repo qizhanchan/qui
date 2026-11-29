@@ -7,16 +7,16 @@ import (
 
 // Shadow roots remain separate DOM trees. Only renderKids projects them into
 // the widget tree; Kids, ParentEl and the selector mirror never change scope.
-func (e *El) ShadowRoot() *El    { return e.shadowRoot }
-func (e *El) ShadowHost() *El    { return e.shadowHost }
-func (e *El) ShadowMode() string { return e.shadowMode }
+func (e *El) ShadowRoot() *El    { return e.sdom().shadowRoot }
+func (e *El) ShadowHost() *El    { return e.sdom().shadowHost }
+func (e *El) ShadowMode() string { return e.sdom().shadowMode }
 func (e *El) AttachShadow(mode string) *El {
-	if e.shadowRoot != nil {
+	if e.sdom().shadowRoot != nil {
 		return nil
 	}
 	r := e.engine.NewEl("#shadow-root")
-	r.shadowHost, r.shadowMode = e, mode
-	e.shadowRoot = r
+	r.sdomMut().shadowHost, r.sdomMut().shadowMode = e, mode
+	e.sdomMut().shadowRoot = r
 	e.engine.unregister(r)
 	e.engine.shadowRoots = append(e.engine.shadowRoots, r)
 	e.engine.shadowSheetDirty = true
@@ -26,27 +26,31 @@ func (e *El) AttachShadow(mode string) *El {
 	if e.text != "" {
 		t := newTextEl(e.TextContent(), e.engine)
 		e.text = ""
-		e.domTextSet = false
+		if e.lay().domTextSet != false {
+			e.layMut().domTextSet = false
+		}
 		e.SetElementChildren(append([]qui.Widget{t}, e.elementKids...))
 	}
 	e.markDirty()
 	return r
 }
 func (e *El) SetShadowCSS(css string) {
-	e.shadowCSSOverride = true
-	if e.shadowCSS == css {
+	if e.sdom().shadowCSSOverride != true {
+		e.sdomMut().shadowCSSOverride = true
+	}
+	if e.sdom().shadowCSS == css {
 		return
 	}
-	e.shadowCSS = css
+	e.sdomMut().shadowCSS = css
 	e.engine.shadowSheetDirty = true
-	e.engine.noteShadowHostDirty(e.shadowHost)
+	e.engine.noteShadowHostDirty(e.sdom().shadowHost)
 	e.markDirty()
 }
 func (eng *StyleEngine) SetSlotChangeHandler(f func(*El)) { eng.slotChange = f }
-func (e *El) AssignedSlot() *El                           { e.engine.distributeSlots(); return e.assignedSlot }
+func (e *El) AssignedSlot() *El                           { e.engine.distributeSlots(); return e.sdom().assignedSlot }
 func (e *El) AssignedNodes(flatten bool) []*El {
 	e.engine.distributeSlots()
-	out := append([]*El(nil), e.assigned...)
+	out := append([]*El(nil), e.sdom().assigned...)
 	if flatten {
 		if len(out) == 0 {
 			for _, w := range e.elementKids {
@@ -68,12 +72,12 @@ func (e *El) AssignedNodes(flatten bool) []*El {
 	return out
 }
 func (e *El) renderKids() []qui.Widget {
-	if e.shadowRoot != nil {
-		return e.shadowRoot.elementKids
+	if e.sdom().shadowRoot != nil {
+		return e.sdom().shadowRoot.elementKids
 	}
-	if e.tag == "slot" && len(e.assigned) > 0 {
-		out := make([]qui.Widget, len(e.assigned))
-		for i, n := range e.assigned {
+	if e.tag == "slot" && len(e.sdom().assigned) > 0 {
+		out := make([]qui.Widget, len(e.sdom().assigned))
+		for i, n := range e.sdom().assigned {
 			out[i] = n
 		}
 		return out
@@ -82,7 +86,7 @@ func (e *El) renderKids() []qui.Widget {
 }
 func shadowScope(n *Node) *El {
 	for ; n != nil; n = n.Parent {
-		if n.live != nil && n.live.shadowHost != nil {
+		if n.live != nil && n.live.sdom().shadowHost != nil {
 			return n.live
 		}
 	}
@@ -94,18 +98,22 @@ func (eng *StyleEngine) distributeSlots() {
 	}
 	eng.distributionDirty = false
 	for _, r := range eng.shadowRoots {
-		h := r.shadowHost
-		oldSlots := r.shadowSlots
+		h := r.sdom().shadowHost
+		oldSlots := r.sdom().shadowSlots
 		for _, s := range oldSlots {
-			for _, n := range s.assigned {
-				if n.assignedSlot == s {
-					n.assignedSlot = nil
+			for _, n := range s.sdom().assigned {
+				if n.sdom().assignedSlot == s {
+					if n.sdom().assignedSlot != nil {
+						n.sdomMut().assignedSlot = nil
+					}
 				}
 			}
 		}
 		for _, w := range h.elementKids {
 			if e, ok := w.(*El); ok {
-				e.assignedSlot = nil
+				if e.sdom().assignedSlot != nil {
+					e.sdomMut().assignedSlot = nil
+				}
 			}
 		}
 		slots := map[string]*El{}
@@ -126,7 +134,7 @@ func (eng *StyleEngine) distributeSlots() {
 			}
 		}
 		walk(r)
-		r.shadowSlots = all
+		r.sdomMut().shadowSlots = all
 		for _, s := range oldSlots {
 			found := false
 			for _, n := range all {
@@ -135,8 +143,10 @@ func (eng *StyleEngine) distributeSlots() {
 					break
 				}
 			}
-			if !found && len(s.assigned) > 0 {
-				s.assigned = nil
+			if !found && len(s.sdom().assigned) > 0 {
+				if s.sdom().assigned != nil {
+					s.sdomMut().assigned = nil
+				}
 				eng.noteDistributionChanged(h)
 				if eng.slotChange != nil {
 					eng.slotChange(s)
@@ -148,22 +158,22 @@ func (eng *StyleEngine) distributeSlots() {
 			if e, ok := w.(*El); ok && !e.IsComment() {
 				if s := slots[e.attrs["slot"]]; s != nil {
 					next[s] = append(next[s], e)
-					e.assignedSlot = s
+					e.sdomMut().assignedSlot = s
 				}
 			}
 		}
 		for _, s := range all {
 			ns := next[s]
-			changed := len(ns) != len(s.assigned)
+			changed := len(ns) != len(s.sdom().assigned)
 			if !changed {
 				for i, n := range ns {
-					if n != s.assigned[i] {
+					if n != s.sdom().assigned[i] {
 						changed = true
 						break
 					}
 				}
 			}
-			s.assigned = ns
+			s.sdomMut().assigned = ns
 			if changed {
 				eng.noteDistributionChanged(h)
 			}
@@ -196,15 +206,15 @@ func (eng *StyleEngine) prepareShadowTrees() (changed bool) {
 	hosts := eng.shadowDirtyHosts
 	eng.shadowDirtyHosts = nil
 	for _, r := range eng.shadowRoots {
-		if !r.shadowCSSOverride {
+		if !r.sdom().shadowCSSOverride {
 			css := collectShadowStyles(r)
-			if css != r.shadowCSS {
-				r.shadowCSS = css
+			if css != r.sdom().shadowCSS {
+				r.sdomMut().shadowCSS = css
 				eng.shadowSheetDirty = true
 				if hosts == nil {
 					hosts = map[*El]bool{}
 				}
-				hosts[r.shadowHost] = true
+				hosts[r.sdom().shadowHost] = true
 			}
 		}
 	}
@@ -244,14 +254,14 @@ func (eng *StyleEngine) prepareShadowTrees() (changed bool) {
 	kept := make(map[string]*Stylesheet, len(eng.shadowRoots))
 	parts := append(make([]*Stylesheet, 0, len(docParts)+len(eng.shadowRoots)), docParts...)
 	for _, r := range eng.shadowRoots {
-		p := eng.shadowParses[r.shadowCSS]
+		p := eng.shadowParses[r.sdom().shadowCSS]
 		if p == nil {
-			p = kept[r.shadowCSS]
+			p = kept[r.sdom().shadowCSS]
 		}
 		if p == nil {
-			p = parseCSSIn(r.shadowCSS, vp)
+			p = parseCSSIn(r.sdom().shadowCSS, vp)
 		}
-		kept[r.shadowCSS] = p
+		kept[r.sdom().shadowCSS] = p
 		parts = append(parts, p)
 	}
 	eng.shadowParses = kept

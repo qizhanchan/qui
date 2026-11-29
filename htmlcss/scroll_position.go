@@ -73,7 +73,7 @@ func (e *El) SetScrollPosition(x, y float32, smooth bool) {
 		return
 	}
 	a := &smoothScroll{e: e, fx: cx, fy: cy, tx: x, ty: y, dur: smoothScrollDuration(x-cx, y-cy)}
-	e.smoothScroll = a
+	e.scrMut().smoothScroll = a
 	win.RegisterAnimator(a)
 }
 
@@ -85,11 +85,11 @@ func (e *El) SetOnScroll(fn func()) {
 }
 
 func (e *El) wireScrollHook() {
-	e.scrollView.OnScroll = func() {
+	e.scr().scrollView.OnScroll = func() {
 		if e.onScroll != nil {
 			e.onScroll()
 		}
-		if !e.applyingScroll {
+		if !e.scr().applyingScroll {
 			e.scheduleSnap()
 		}
 	}
@@ -110,15 +110,17 @@ func (e *El) scheduleSnap() {
 	if t := strings.TrimSpace(cs.raw["scroll-snap-type"]); t == "" || t == "none" {
 		return
 	}
-	e.lastUserScroll = time.Now()
-	if e.snapPending {
+	e.scrMut().lastUserScroll = time.Now()
+	if e.scr().snapPending {
 		return
 	}
 	win := e.Window()
 	if win == nil {
 		return
 	}
-	e.snapPending = true
+	if e.scr().snapPending != true {
+		e.scrMut().snapPending = true
+	}
 	win.RegisterAnimator(&snapSettler{e: e})
 }
 
@@ -130,14 +132,18 @@ type snapSettler struct {
 func (a *snapSettler) Tick(now time.Time) (qui.Rect, bool) {
 	e := a.e
 	if a.stopped {
-		e.snapPending = false
+		if e.scr().snapPending != false {
+			e.scrMut().snapPending = false
+		}
 		return qui.Rect{}, true
 	}
-	if now.Sub(e.lastUserScroll) < snapSettle {
+	if now.Sub(e.scr().lastUserScroll) < snapSettle {
 		return qui.Rect{}, false
 	}
-	e.snapPending = false
-	if e.smoothScroll == nil && e.scrollViewIfScrolls() != nil {
+	if e.scr().snapPending != false {
+		e.scrMut().snapPending = false
+	}
+	if e.scr().smoothScroll == nil && e.scrollViewIfScrolls() != nil {
 		x, y := e.ScrollPosition()
 		e.SetScrollPosition(x, y, true)
 	}
@@ -147,16 +153,22 @@ func (a *snapSettler) Tick(now time.Time) (qui.Rect, bool) {
 func (a *snapSettler) Stop() { a.stopped = true }
 
 func (e *El) scrollViewIfScrolls() *widgets.ScrollView {
-	if e == nil || !e.overflowScroll || e.scrollView == nil {
+	if e == nil || !e.overflowScroll || e.scr().scrollView == nil {
 		return nil
 	}
-	return e.scrollView
+	return e.scr().scrollView
 }
 
 func (e *El) applyScrollPosition(x, y float32) {
-	e.applyingScroll = true
-	defer func() { e.applyingScroll = false }()
-	sv := e.scrollView
+	if e.scr().applyingScroll != true {
+		e.scrMut().applyingScroll = true
+	}
+	defer func() {
+		if e.scr().applyingScroll != false {
+			e.scrMut().applyingScroll = false
+		}
+	}()
+	sv := e.scr().scrollView
 	if sv.Orientation == widgets.ScrollHorizontal {
 		sv.ScrollTo(x)
 		return
@@ -206,8 +218,10 @@ func (a *smoothScroll) Tick(now time.Time) (qui.Rect, bool) {
 	// ease-in-out
 	k := t * t * (3 - 2*t)
 	a.e.applyScrollPosition(a.fx+(a.tx-a.fx)*k, a.fy+(a.ty-a.fy)*k)
-	if done && a.e.smoothScroll == a {
-		a.e.smoothScroll = nil
+	if done && a.e.scr().smoothScroll == a {
+		if a.e.scr().smoothScroll != nil {
+			a.e.scrMut().smoothScroll = nil
+		}
 	}
 	return qui.PaintBoundsInWindow(a.e), done
 }
@@ -215,9 +229,11 @@ func (a *smoothScroll) Tick(now time.Time) (qui.Rect, bool) {
 func (a *smoothScroll) Stop() { a.stopped = true }
 
 func (e *El) stopSmoothScroll() {
-	if a := e.smoothScroll; a != nil {
+	if a := e.scr().smoothScroll; a != nil {
 		a.stopped = true
-		e.smoothScroll = nil
+		if e.scr().smoothScroll != nil {
+			e.scrMut().smoothScroll = nil
+		}
 		if win := e.Window(); win != nil {
 			win.UnregisterAnimator(a)
 		}
@@ -245,7 +261,7 @@ func (e *El) snapScrollPosition(x, y float32) (float32, float32) {
 	if !snapX && !snapY {
 		return x, y
 	}
-	sv := e.scrollView
+	sv := e.scr().scrollView
 	port := sv.Bounds()
 	mx, my := e.ScrollMax()
 	var candX, candY []float32
@@ -280,8 +296,8 @@ func (e *El) snapScrollPosition(x, y float32) (float32, float32) {
 			}
 		}
 	}
-	if e.scrollInner != nil {
-		visit(e.scrollInner)
+	if e.scr().scrollInner != nil {
+		visit(e.scr().scrollInner)
 	}
 	pick := func(v float32, cands []float32, port float32) float32 {
 		best, bestD := v, float32(math.MaxFloat32)

@@ -1466,10 +1466,10 @@ func keyframeValue(prop string, frames []keyframe, p float64, sp animSpec, fs fl
 // function of time (widgets.Box.SetCompositorCurve): the keyframes,
 // timing and the base transform as they are now. It answers only while
 // the animation is in its active phase; outside it the UI thread decides.
-func (e *El) compositorCurve(a *runAnimation) func(time.Time) (*widgets.BoxTransform, bool) {
+func (e *El) compositorCurve(a *runAnimation) (func(time.Time) (*widgets.BoxTransform, bool), widgets.CurveTiming) {
 	cs := e.lastCS
 	if cs == nil || a.spec.dur <= 0 || a.spec.paused {
-		return nil
+		return nil, widgets.CurveTiming{}
 	}
 	sp, frames, start := a.spec, a.frames, a.start
 	fs := cs.FontSize
@@ -1480,8 +1480,15 @@ func (e *El) compositorCurve(a *runAnimation) func(time.Time) (*widgets.BoxTrans
 		ox, oy, oxPx, oyPx, hasOrigin = t.ox, t.oy, t.oxPx, t.oyPx, t.hasOrigin
 	}
 	total := math.Inf(1)
+	// The curve repeats every iteration — every two, when the direction
+	// alternates.
+	tm := widgets.CurveTiming{Start: start.Add(sp.delay), Period: sp.dur}
+	if sp.direction == "alternate" || sp.direction == "alternate-reverse" {
+		tm.Period = 2 * sp.dur
+	}
 	if !math.IsInf(sp.iterations, 1) {
 		total = float64(sp.dur) * sp.iterations
+		tm.Total = time.Duration(total)
 	}
 	return func(now time.Time) (*widgets.BoxTransform, bool) {
 		el := now.Sub(start) - sp.delay
@@ -1500,7 +1507,7 @@ func (e *El) compositorCurve(a *runAnimation) func(time.Time) (*widgets.BoxTrans
 		ops := v.ops
 		return &widgets.BoxTransform{SX: 1, SY: 1, OX: ox, OY: oy, OXPx: oxPx, OYPx: oyPx, HasOrigin: hasOrigin,
 			Resolve: func(w, h float32) qui.Matrix { return resolveTransformOps(ops, w, h) }}, true
-	}
+	}, tm
 }
 
 // sameTiming compares two specs but for the easing function (its source
@@ -1548,7 +1555,7 @@ func (e *El) syncCompositorCurve(layer bool) {
 	if pick == nil {
 		if st != nil && st.curveOf != nil {
 			st.curveOf = nil
-			e.Box.SetCompositorCurve(nil)
+			e.Box.SetCompositorCurve(nil, widgets.CurveTiming{})
 		}
 		return
 	}

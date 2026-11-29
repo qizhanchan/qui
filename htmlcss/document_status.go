@@ -97,10 +97,13 @@ func (eng *StyleEngine) inWindow(w *qui.Window) bool {
 	if eng.root != nil && w.ContainsWidget(eng.root) {
 		return true
 	}
-	for r := range eng.roots {
-		if w.ContainsWidget(r) {
-			return true
-		}
+	found := false
+	eng.eachRoot(func(r *El) bool {
+		found = w.ContainsWidget(r)
+		return !found
+	})
+	if found {
+		return true
 	}
 	return false
 }

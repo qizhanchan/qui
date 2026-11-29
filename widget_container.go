@@ -1,6 +1,7 @@
 package qui
 
 import (
+	"slices"
 	"sort"
 	"time"
 )
@@ -220,9 +221,18 @@ func (c *Container) SetChildren(children ...Widget) {
 		c.repairChild(child)
 	}
 
-	if cap(c.children) < len(next) {
+	switch {
+	case len(next) == 0:
+		c.children = nil
+	case cap(c.children) < len(next):
 		c.children = make([]Widget, len(next))
-	} else {
+	default:
+		// A dropped child must not stay reachable through the array's
+		// tail: a script DOM's removed subtree lived as long as the parent
+		// it had left.
+		if n := len(c.children); n > len(next) {
+			clear(c.children[len(next):n])
+		}
 		c.children = c.children[:len(next)]
 	}
 	copy(c.children, next)
@@ -385,7 +395,7 @@ func (c *Container) ReleaseChildForTransfer(child Widget) bool {
 	if index < 0 {
 		return false
 	}
-	c.children = append(c.children[:index], c.children[index+1:]...)
+	c.children = slices.Delete(c.children, index, index+1) // zeroes the vacated slot
 	if child.Parent() == c.parentWidget() {
 		child.SetParent(nil)
 	}

@@ -72,6 +72,18 @@ func (b *InlineBox) Reserve(parts, spans int) {
 	}
 }
 
+// Compact gives back the room a filled box did not use, when that is a
+// good part of it (a part is 300 bytes: a code block's run reserved for
+// two parts an element and used one kept megabytes of nothing).
+func (b *InlineBox) Compact() {
+	if n := len(b.parts); cap(b.parts)-n > 16 && cap(b.parts) > n+n/4 {
+		b.parts = append(make([]inlinePart, 0, n), b.parts...)
+	}
+	if n := len(b.spans); cap(b.spans)-n > 16 && cap(b.spans) > n+n/4 {
+		b.spans = append(make([]inlineSpanRec, 0, n), b.spans...)
+	}
+}
+
 // OpenSpan starts an inline element; content added until the matching
 // CloseSpan belongs to it. It returns the span's id (> 0).
 func (b *InlineBox) OpenSpan(st InlineSpanStyle) int32 {

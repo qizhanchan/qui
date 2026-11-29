@@ -152,7 +152,7 @@ body { margin: 0 }
 	win.SetRoot(sv)
 	sv.Measure(qui.Size{W: 400, H: 300})
 	sv.Layout(qui.Rect{W: 400, H: 300})
-	inner := res.ByID["dd"].(*El).scrollView
+	inner := res.ByID["dd"].(*El).scr().scrollView
 	if inner == nil {
 		t.Fatal("#dd is not a scroller")
 	}

@@ -1824,7 +1824,7 @@ func (s Selector) matchesAnchored(n *Node, st selectorState, anchor *Node) bool 
 		own := shadowScope(n)
 		switch {
 		case len(subject.slotArgs) > 0:
-			if n.live == nil || n.live.assignedSlot == nil || shadowScope(n.live.assignedSlot.node) != s.scope {
+			if n.live == nil || n.live.sdom().assignedSlot == nil || shadowScope(n.live.sdom().assignedSlot.node) != s.scope {
 				return false
 			}
 			match := false
@@ -1837,9 +1837,9 @@ func (s Selector) matchesAnchored(n *Node, st selectorState, anchor *Node) bool 
 			if !match {
 				return false
 			}
-			n = n.live.assignedSlot.node
+			n = n.live.sdom().assignedSlot.node
 		case subject.partName != "":
-			if own == nil || shadowScope(own.shadowHost.node) != s.scope {
+			if own == nil || shadowScope(own.sdom().shadowHost.node) != s.scope {
 				return false
 			}
 			found := false
@@ -1851,7 +1851,7 @@ func (s Selector) matchesAnchored(n *Node, st selectorState, anchor *Node) bool 
 			if !found {
 				return false
 			}
-			n = own.shadowHost.node
+			n = own.sdom().shadowHost.node
 		case own != s.scope:
 			host := false
 			for _, ps := range subject.pseudos {
@@ -1859,7 +1859,7 @@ func (s Selector) matchesAnchored(n *Node, st selectorState, anchor *Node) bool 
 					host = true
 				}
 			}
-			if !host || s.scope == nil || n.live != s.scope.shadowHost {
+			if !host || s.scope == nil || n.live != s.scope.sdom().shadowHost {
 				return false
 			}
 		}
@@ -1917,7 +1917,7 @@ func (s Selector) matchesAnchored(n *Node, st selectorState, anchor *Node) bool 
 		case combChild:
 			p := cur.Parent
 			if p != nil && p.Tag == "#shadow-root" && p.live == s.scope && s.scope != nil && prev.isHost() {
-				p = s.scope.shadowHost.node
+				p = s.scope.sdom().shadowHost.node
 			}
 			return p != nil && prev.matches(p, compState(st, p, true)) && matchLeft(i-1, p)
 		case combAdjacent:
@@ -1934,7 +1934,7 @@ func (s Selector) matchesAnchored(n *Node, st selectorState, anchor *Node) bool 
 			for p := cur.Parent; p != nil; p = p.Parent {
 				if p.Tag == "#shadow-root" {
 					if s.scope != nil && p.live == s.scope && prev.isHost() {
-						host := s.scope.shadowHost.node
+						host := s.scope.sdom().shadowHost.node
 						return prev.matches(host, compState(st, host, true)) && matchLeft(i-1, host)
 					}
 					return false
@@ -2086,7 +2086,7 @@ func (a attrSelector) matches(n *Node) bool {
 func (ps pseudoSelector) matches(n *Node, st selectorState) bool {
 	switch ps.kind {
 	case pseudoHost, pseudoHostContext:
-		if st.scope == nil || n.live != st.scope.shadowHost {
+		if st.scope == nil || n.live != st.scope.sdom().shadowHost {
 			return false
 		}
 		if len(ps.args) == 0 {
@@ -2237,7 +2237,7 @@ func (ps pseudoSelector) matches(n *Node, st selectorState) bool {
 	case pseudoDir:
 		return (ps.raw == "ltr" || ps.raw == "rtl") && directionality(n) == ps.raw
 	case pseudoDefined:
-		return n.live == nil || !n.live.ceUndefined
+		return n.live == nil || !n.live.ctl().ceUndefined
 	case pseudoAlways:
 		return true
 	default: // pseudoUnsupported

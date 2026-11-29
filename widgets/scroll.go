@@ -3,6 +3,7 @@ package widgets
 import (
 	"image"
 	"slices"
+	"time"
 
 	. "github.com/qizhanchan/qui"
 )
@@ -110,8 +111,20 @@ type ScrollView struct {
 	holePhys        image.Rectangle         // where, in device pixels
 	holeBoxAt       map[Widget]Rect         // where each viewport box was on screen after the last scroll (holeScrolled)
 	evicted         bool                    // the window's tiles are evicted: nothing of the content is kept (scroll_hole.go)
-	stickyBase      map[Widget]Rect         // sticky boxes' in-flow rects
-	stickyPlaced    map[Widget]Rect         // where placeViewportBoxes last put them
+	// layersMemo: the animated layers as of the frame last painted
+	// (paintedLayers).
+	layersMemo    []cacheLayer
+	layersMemoSeq uint64
+	layersMemoOK  bool
+	// hostScrolling: inside ScrollLayerTo; hostScrollAt: when the host
+	// last scrolled the view itself (scroll_layer.go). While it is doing
+	// so it already shows offsets the page has yet to paint, and a frame
+	// does not wait for tile rasters (scroll_cache.go prepareTiles).
+	hostScrolling bool
+	hostScrollAt  time.Time
+	settlePending bool            // a paintAfter is under way (scroll_cache.go)
+	stickyBase    map[Widget]Rect // sticky boxes' in-flow rects
+	stickyPlaced  map[Widget]Rect // where placeViewportBoxes last put them
 	// Orientation selects the scroll axis. Zero value = ScrollVertical.
 	Orientation ScrollOrientation
 	// ScrollStep is the pixel delta per wheel notch. 0 means the default.

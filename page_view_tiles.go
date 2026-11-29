@@ -319,6 +319,7 @@ func (v *PageView) rebuildScene() {
 	// runs: the page keeps them until then.
 	v.host.pinLayers(sc.pinSeq)
 	v.scene.Store(sc)
+	v.fpsNoteScene()
 	t.stale = false
 	// After the scene: a draw still running the old one has finished by
 	// the time a texture is forgotten (the renderer serializes the two),

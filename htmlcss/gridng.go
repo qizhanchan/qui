@@ -1286,10 +1286,10 @@ func (g cssGrid) subgridTracks(column bool) (sizes []float32, gap float32, ok bo
 		return nil, 0, false
 	}
 	p := g.el.ParentEl()
-	if p == nil || p.gridGeom == nil || p.gridGeom.gr == nil {
+	if p == nil || p.lay().gridGeom == nil || p.lay().gridGeom.gr == nil {
 		return nil, 0, false
 	}
-	geom := p.gridGeom
+	geom := p.lay().gridGeom
 	var it *gItem
 	for _, x := range geom.gr.items {
 		if x.w == qui.Widget(g.el) {
@@ -2161,7 +2161,7 @@ func (g cssGrid) Apply(children []qui.Widget, bounds qui.Rect) {
 	}
 	colPos := trackPositions(gr.colSize, gr.colCollapse, cgap, bounds.X+cx)
 	rowPos := trackPositions(gr.rowSize, gr.rowCollapse, rgap, bounds.Y+ry)
-	g.el.gridGeom = &gridGeom{gr: gr, colPos: colPos, rowPos: rowPos, colGap: cgap, rowGap: rgap, content: bounds, rtl: rtl}
+	g.el.layMut().gridGeom = &gridGeom{gr: gr, colPos: colPos, rowPos: rowPos, colGap: cgap, rowGap: rgap, content: bounds, rtl: rtl}
 	type placed struct {
 		it   *gItem
 		r    qui.Rect
@@ -2279,8 +2279,8 @@ func (g cssGrid) Apply(children []qui.Widget, bounds qui.Rect) {
 	for _, p := range all {
 		p.it.w.Layout(p.r)
 	}
-	g.el.baseItems = g.baselineItems(gr)
-	g.el.baseItemLast = [2]bool{false, true}
+	g.el.layMut().baseItems = g.baselineItems(gr)
+	g.el.layMut().baseItemLast = [2]bool{false, true}
 }
 
 // baselineItems picks the items the grid container's first and last
@@ -2635,7 +2635,7 @@ func physicalToLogical(v string, rtl bool) string {
 // child (css-grid-2 §9.1): its lines resolve against the grid; an auto
 // line, or one outside the implicit grid, is the padding edge.
 func (g cssGrid) AbsoluteContainingBlock(child qui.Widget, padding qui.Rect) (qui.Rect, bool) {
-	geo := g.el.gridGeom
+	geo := g.el.lay().gridGeom
 	e, ok := child.(*El)
 	if geo == nil || !ok || e.lastCS == nil {
 		return qui.Rect{}, false
@@ -2867,10 +2867,10 @@ func (g cssGrid) subgridSpan(column bool) (int, [][]string) {
 		return g.subSpan[ax], g.subNames[ax]
 	}
 	p := g.el.ParentEl()
-	if p == nil || p.gridGeom == nil || p.gridGeom.gr == nil {
+	if p == nil || p.lay().gridGeom == nil || p.lay().gridGeom.gr == nil {
 		return 0, nil
 	}
-	pg := p.gridGeom.gr
+	pg := p.lay().gridGeom.gr
 	for _, x := range pg.items {
 		if x.w == qui.Widget(g.el) {
 			if column {

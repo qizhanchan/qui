@@ -15,7 +15,7 @@ func TestPlaceholderPseudoStyle(t *testing.T) {
 	in := func(id string) *widgets.Input {
 		e := res.ByID[id].(*El)
 		e.ensureBacking()
-		return e.backing.(*widgets.Input)
+		return e.ctl().backing.(*widgets.Input)
 	}
 	a := in("a")
 	if a.PlaceholderColor == nil || a.PlaceholderColor.A != 0 {
@@ -32,7 +32,7 @@ func TestPlaceholderPseudoStyle(t *testing.T) {
 	}
 	te := res.ByID["t"].(*El)
 	te.ensureBacking()
-	if c := te.backing.(*widgets.TextArea).PlaceholderColor; c == nil || c.A != 0 {
+	if c := te.ctl().backing.(*widgets.TextArea).PlaceholderColor; c == nil || c.A != 0 {
 		t.Fatalf("textarea placeholder = %+v", c)
 	}
 }

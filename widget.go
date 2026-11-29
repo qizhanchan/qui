@@ -346,33 +346,20 @@ type BaseWidget struct {
 	// nodeID is the lazily-allocated process-wide identity (see inspect_nodeid.go);
 	// accessed atomically. synthIDs holds the IDs of non-widget nodes this
 	// widget publishes (self-drawn accessible children).
-	nodeID   uint64
-	synthIDs map[string]NodeID
+	nodeID uint64
 
-	id        string
 	rect      Rect
 	style     Style
 	enabled   bool
 	parent    Widget
 	window    *Window
 	self      Widget
-	minSize   Size
-	maxSize   Size // zero = unconstrained on that axis
-	preferred Size // zero = no override on that axis; non-zero replaces Measure on that axis
-	tooltip   string
-	// tooltipKey, when set, resolves the tooltip from the catalog each
-	// time it is shown (tooltip is the fallback).
-	tooltipKey string
-	// axName overrides the widget's accessible name (SetAccessibleName).
-	axName    string
 	cursor    CursorShape // declared pointer shape (CSS `cursor`); see native_cursor.go
 	hasCursor bool        // whether cursor was declared at all
 	// pointerThrough declines pointer targeting so events reach whatever is
 	// behind (CSS pointer-events: none). See event_pointer.go.
 	pointerThrough bool
 	flex           FlexItem
-	grid           GridItem
-	absolute       AbsolutePosition
 	outOfFlow      bool  // taken out of normal flow (CSS position:absolute/fixed)
 	staticPos      Point // where an out-of-flow box would sit in flow (its static position)
 	staticSet      bool
@@ -382,6 +369,7 @@ type BaseWidget struct {
 	layoutDirty    bool                // only the root's flag is consulted; set via InvalidateLayout
 	measureMemo    measureCache        // MeasureChild's memo; see layout_measure_cache.go
 	hooks          *widgetHooks        // OnFocus / OnBlur / OnKeyDown; see widget_hooks.go
+	rarep          *widgetRare         // rarely-set fields, allocated on first write; see widget_rare.go
 }
 
 func NewBaseWidget() BaseWidget {
@@ -537,10 +525,10 @@ func (b *BaseWidget) SetParent(p Widget) {
 // hover tracker reads it directly, no AttachTooltip call needed.
 func (b *BaseWidget) TooltipText() string {
 	b.assertUIThread("BaseWidget.TooltipText")
-	if b.tooltipKey != "" {
-		return TranslateOr("", b.tooltipKey, b.tooltip, nil)
+	if b.rare().tooltipKey != "" {
+		return TranslateOr("", b.rare().tooltipKey, b.rare().tooltip, nil)
 	}
-	return b.tooltip
+	return b.rare().tooltip
 }
 
 // SetTooltipKey makes the tooltip come from the message catalog, resolved
@@ -548,8 +536,10 @@ func (b *BaseWidget) TooltipText() string {
 // text without a catalog. Pass key "" to go back to SetTooltip's text.
 func (b *BaseWidget) SetTooltipKey(key, fallback string) {
 	b.assertUIThread("BaseWidget.SetTooltipKey")
-	b.tooltipKey = key
-	b.tooltip = fallback
+	if r := b.rare(); r.tooltipKey != key || r.tooltip != fallback {
+		r = b.rareMut()
+		r.tooltipKey, r.tooltip = key, fallback
+	}
 }
 
 // SetAccessibleName overrides the name the AX tree (and agent selectors)
@@ -557,13 +547,15 @@ func (b *BaseWidget) SetTooltipKey(key, fallback string) {
 // visible label is a separate widget. "" restores the widget's own name.
 func (b *BaseWidget) SetAccessibleName(name string) {
 	b.assertUIThread("BaseWidget.SetAccessibleName")
-	b.axName = name
+	if b.rare().axName != name {
+		b.rareMut().axName = name
+	}
 }
 
-func (b *BaseWidget) accessibleNameOverride() string { return b.axName }
+func (b *BaseWidget) accessibleNameOverride() string { return b.rare().axName }
 
 // TooltipKey returns the tooltip's message key, or "".
-func (b *BaseWidget) TooltipKey() string { return b.tooltipKey }
+func (b *BaseWidget) TooltipKey() string { return b.rare().tooltipKey }
 
 // SetTooltip sets (or clears, with "") the hover-tooltip text. The tooltip
 // appears near the cursor when this widget is the topmost hovered node and
@@ -571,7 +563,9 @@ func (b *BaseWidget) TooltipKey() string { return b.tooltipKey }
 // right / bottom edges (see Window.showTooltip).
 func (b *BaseWidget) SetTooltip(text string) {
 	b.assertUIThread("BaseWidget.SetTooltip")
-	b.tooltip = text
+	if b.rare().tooltip != text {
+		b.rareMut().tooltip = text
+	}
 }
 
 // Window returns the window this widget tree is currently attached to.
@@ -711,22 +705,22 @@ func (b *BaseWidget) SetFlex(grow float32) {
 // Deprecated: use GridItemValue, SetGridItem, UpdateGridItem, or SetGridCell.
 func (b *BaseWidget) GridItem() *GridItem {
 	b.assertUIThread("BaseWidget.GridItem")
-	return &b.grid
+	return &b.rareMut().grid
 }
 
 // GridItemValue returns a snapshot of the widget's explicit grid placement.
 func (b *BaseWidget) GridItemValue() GridItem {
 	b.assertUIThread("BaseWidget.GridItemValue")
-	return b.grid
+	return b.rare().grid
 }
 
 // SetGridItem replaces grid placement and invalidates layout when changed.
 func (b *BaseWidget) SetGridItem(item GridItem) {
 	b.assertUIThread("BaseWidget.SetGridItem")
-	if b.grid == item {
+	if b.rare().grid == item {
 		return
 	}
-	b.grid = item
+	b.rareMut().grid = item
 	b.InvalidateLayout()
 }
 
@@ -736,7 +730,7 @@ func (b *BaseWidget) UpdateGridItem(update func(*GridItem)) {
 		return
 	}
 	b.assertUIThread("BaseWidget.UpdateGridItem")
-	next := b.grid
+	next := b.rare().grid
 	update(&next)
 	b.SetGridItem(next)
 }
@@ -752,23 +746,23 @@ func (b *BaseWidget) SetGridCell(col, row int) {
 // UpdateAbsolutePosition.
 func (b *BaseWidget) AbsolutePosition() *AbsolutePosition {
 	b.assertUIThread("BaseWidget.AbsolutePosition")
-	return &b.absolute
+	return &b.rareMut().absolute
 }
 
 // AbsolutePositionValue returns a snapshot of the widget's anchor geometry.
 func (b *BaseWidget) AbsolutePositionValue() AbsolutePosition {
 	b.assertUIThread("BaseWidget.AbsolutePositionValue")
-	return b.absolute
+	return b.rare().absolute
 }
 
 // SetAbsolutePosition replaces anchor geometry and invalidates layout when
 // changed.
 func (b *BaseWidget) SetAbsolutePosition(position AbsolutePosition) {
 	b.assertUIThread("BaseWidget.SetAbsolutePosition")
-	if b.absolute == position {
+	if b.rare().absolute == position {
 		return
 	}
-	b.absolute = position
+	b.rareMut().absolute = position
 	b.InvalidateLayout()
 }
 
@@ -778,7 +772,7 @@ func (b *BaseWidget) UpdateAbsolutePosition(update func(*AbsolutePosition)) {
 		return
 	}
 	b.assertUIThread("BaseWidget.UpdateAbsolutePosition")
-	next := b.absolute
+	next := b.rare().absolute
 	update(&next)
 	b.SetAbsolutePosition(next)
 }
@@ -982,14 +976,16 @@ func (b *BaseWidget) SetMinSize(width, height float32) {
 	if height < 0 {
 		height = 0
 	}
-	b.minSize = Size{W: width, H: height}
+	if v := (Size{W: width, H: height}); b.rare().minSize != v {
+		b.rareMut().minSize = v
+	}
 	b.InvalidateLayout()
 }
 
 // MinSize returns the widget's minimum layout size constraint.
 func (b *BaseWidget) MinSize() Size {
 	b.assertUIThread("BaseWidget.MinSize")
-	return b.minSize
+	return b.rare().minSize
 }
 
 // SetMaxSize caps the widget's layout size on either axis. A zero value
@@ -1005,7 +1001,9 @@ func (b *BaseWidget) SetMaxSize(width, height float32) {
 	if height < 0 {
 		height = 0
 	}
-	b.maxSize = Size{W: width, H: height}
+	if v := (Size{W: width, H: height}); b.rare().maxSize != v {
+		b.rareMut().maxSize = v
+	}
 	b.InvalidateLayout()
 }
 
@@ -1013,7 +1011,7 @@ func (b *BaseWidget) SetMaxSize(width, height float32) {
 // means unconstrained.
 func (b *BaseWidget) MaxSize() Size {
 	b.assertUIThread("BaseWidget.MaxSize")
-	return b.maxSize
+	return b.rare().maxSize
 }
 
 // SetPreferredSize overrides the widget's natural Measure() result on
@@ -1032,7 +1030,9 @@ func (b *BaseWidget) SetPreferredSize(width, height float32) {
 	if height < 0 {
 		height = 0
 	}
-	b.preferred = Size{W: width, H: height}
+	if v := (Size{W: width, H: height}); b.rare().preferred != v {
+		b.rareMut().preferred = v
+	}
 	b.InvalidateLayout()
 }
 
@@ -1040,7 +1040,7 @@ func (b *BaseWidget) SetPreferredSize(width, height float32) {
 // an axis means "no override; use Measure()".
 func (b *BaseWidget) PreferredSize() Size {
 	b.assertUIThread("BaseWidget.PreferredSize")
-	return b.preferred
+	return b.rare().preferred
 }
 
 // SetFixedWidth pins the widget's width by setting both min and max
@@ -1053,8 +1053,8 @@ func (b *BaseWidget) SetFixedWidth(w float32) {
 	if w < 0 {
 		w = 0
 	}
-	b.minSize.W = w
-	b.maxSize.W = w
+	b.rareMut().minSize.W = w
+	b.rareMut().maxSize.W = w
 	b.InvalidateLayout()
 }
 
@@ -1065,8 +1065,8 @@ func (b *BaseWidget) SetFixedHeight(h float32) {
 	if h < 0 {
 		h = 0
 	}
-	b.minSize.H = h
-	b.maxSize.H = h
+	b.rareMut().minSize.H = h
+	b.rareMut().maxSize.H = h
 	b.InvalidateLayout()
 }
 
@@ -1080,8 +1080,8 @@ func (b *BaseWidget) SetFixedSize(w, h float32) {
 	if h < 0 {
 		h = 0
 	}
-	b.minSize = Size{W: w, H: h}
-	b.maxSize = Size{W: w, H: h}
+	b.rareMut().minSize = Size{W: w, H: h}
+	b.rareMut().maxSize = Size{W: w, H: h}
 	b.InvalidateLayout()
 }
 
@@ -1095,14 +1095,16 @@ func (b *BaseWidget) SetFixedSize(w, h float32) {
 // order. Empty IDs are skipped by selector matching entirely.
 func (b *BaseWidget) ID() string {
 	b.assertUIThread("BaseWidget.ID")
-	return b.id
+	return b.rare().id
 }
 
 // SetID assigns a stable identifier. Pass "" to clear. Does not
 // invalidate layout or repaint; IDs are introspection metadata only.
 func (b *BaseWidget) SetID(id string) {
 	b.assertUIThread("BaseWidget.SetID")
-	b.id = id
+	if b.rare().id != id {
+		b.rareMut().id = id
+	}
 }
 
 // InvalidateLayout marks the widget tree as needing a Measure+Layout

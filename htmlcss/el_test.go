@@ -758,7 +758,7 @@ body{margin:0;font:14px/20px sans-serif}
 	if b := e.Bounds(); b.H != 30 {
 		t.Fatalf("input box %v, want stretched to 30", b)
 	}
-	if kb := e.backing.Bounds(); kb.H != 30 {
+	if kb := e.ctl().backing.Bounds(); kb.H != 30 {
 		t.Fatalf("field %v does not fill its 30px box", kb)
 	}
 }

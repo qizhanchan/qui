@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/qizhanchan/qui/internal/gfx"
 )
 
 // raster_pool.go — worker-thread rasterization of Pictures (Chromium's
@@ -107,13 +109,27 @@ func (t *RasterTask) Wait() *image.RGBA {
 
 func (t *RasterTask) run(callback bool) {
 	start := time.Now()
-	img := image.NewRGBA(image.Rect(0, 0, t.rect.Dx(), t.rect.Dy()))
+	// From the pixel pool (cc's ResourcePool): a tile's buffer goes back
+	// there when the tile is replaced, and a scroll rasterizes hundreds of
+	// tiles a second — allocated fresh, each was 256 KB to clear, to hand
+	// back to the OS and for the collector to find (a third of the CPU of
+	// a fling over a page of images).
+	// (Tile-sized rasters only: the pool's buffers are powers of two, and
+	// an odd-sized one — an animated layer's bitmap — would hold up to
+	// twice what it needs for as long as it lives.)
+	var img *image.RGBA
+	if n := 4 * t.rect.Dx() * t.rect.Dy(); n > 0 && n&(n-1) == 0 {
+		img = gfx.GetRGBA(image.Rect(0, 0, t.rect.Dx(), t.rect.Dy()), true)
+	} else {
+		img = image.NewRGBA(image.Rect(0, 0, t.rect.Dx(), t.rect.Dy()))
+	}
 	t.pic.RasterizeInto(img, t.rect.Min)
 	t.img, t.dur = img, time.Since(start)
 	rasterStats.rasters.Add(1)
 	rasterStats.nanos.Add(int64(t.dur))
 	if !t.state.CompareAndSwap(taskRunning, taskDone) {
 		t.img = nil // canceled while running
+		gfx.PutRGBA(img)
 		close(t.done)
 		return
 	}
@@ -209,6 +225,23 @@ func (p *workerPool) push(t *RasterTask) {
 	t.seq = p.seq
 	heap.Push(&p.queue, t)
 	p.cond.Signal()
+	p.mu.Unlock()
+}
+
+// SetPriority moves a task that is still queued to prio (lower runs
+// first): the tile it is for came nearer the viewport since it was queued
+// (cc re-sorts its raster queue on every UpdateTilePriorities). A task a
+// worker already has, or a finished one, is left alone.
+func (t *RasterTask) SetPriority(prio int) {
+	if t == nil {
+		return
+	}
+	p := rasterPool
+	p.mu.Lock()
+	if t.index >= 0 && t.prio != prio {
+		t.prio = prio
+		heap.Fix(&p.queue, t.index)
+	}
 	p.mu.Unlock()
 }
 

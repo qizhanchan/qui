@@ -400,17 +400,17 @@ func inlineLineVMetrics(toks []inlineTok, idxs []int, scale, spacing, mid, baseA
 		t := &toks[ti]
 		if !t.box {
 			if memo != nil && t.lh == memo.lh && t.shift == memo.shift && isASCII(t.text) &&
-				sameFontIdentity(&t.font, &memo.font) {
+				(t.st == memo.st || sameFontIdentity(&t.sty().font, &memo.sty().font)) {
 				include(memoAb, memoBb)
 				text = true
 				inkA, inkD = max(inkA, memoInkA), max(inkD, memoInkD)
 				continue
 			}
 		}
-		if t.box && t.span > 0 && t.font.Size > 0 && !strutText {
+		if t.box && t.span > 0 && t.sty().font.Size > 0 && !strutText {
 			// An enclosing non-replaced inline box contributes its line-height
 			// even when its only child is an image or SVG.
-			strut := inlineTok{font: t.font, lh: t.lh, shift: t.shift}
+			strut := inlineTok{st: t.st, lh: t.lh, shift: t.shift}
 			ab, bb := strut.aboveBelow(scale, spacing, mid, leadBelow, roundNormal)
 			include(ab, bb)
 		}
@@ -428,7 +428,7 @@ func inlineLineVMetrics(toks []inlineTok, idxs []int, scale, spacing, mid, baseA
 		include(ab, bb)
 		if !t.box {
 			text = true
-			fa, fd := inlineAscent(t.font), inlineDescent(t.font)
+			fa, fd := inlineAscent(t.sty().font), inlineDescent(t.sty().font)
 			inkA, inkD = max(inkA, fa), max(inkD, fd)
 			if isASCII(t.text) {
 				memo, memoAb, memoBb, memoInkA, memoInkD = t, ab, bb, fa, fd
@@ -713,17 +713,15 @@ type inlineTok struct {
 	size     gfx.Size
 	baseline float32 // box's own text baseline from top (0 = none)
 
-	text       string
-	font       gfx.Font
-	color      gfx.Color
-	deco       TextDecoration
-	decoPaint  DecorationPaint
-	href       string
-	linkSrc    any
-	background gfx.Color
-	shift      float32
-	span       int32
-	lh         float32 // run line-height scale (0 = the layout's)
+	text string
+	// st is how the token's glyphs draw: one tokStyle per source item,
+	// shared by the item's tokens (nil = the zero style; read it through
+	// sty()). Inline, the two styles were 500 of a token's 632 bytes — and
+	// a code block is thousands of tokens.
+	st    *tokStyle
+	shift float32
+	span  int32
+	lh    float32 // run line-height scale (0 = the layout's)
 	// width includes padL / padR: inline element edges (InlineItem.Inset)
 	// glued before / after the token's glyphs.
 	width      float32
@@ -752,16 +750,10 @@ type inlineTok struct {
 	// the styling of the ITEM the space character came from, so placement
 	// can attribute it to the matching neighbor (the space before a link
 	// is not underlined; the space after one isn't either).
-	spaceBefore    bool
-	spaceWidth     float32
-	spaceFont      gfx.Font
-	spaceColor     gfx.Color
-	spaceDeco      TextDecoration
-	spaceDecoPaint DecorationPaint
-	spaceHref      string
-	spaceLinkSrc   any
-	spaceBg        gfx.Color
-	spaceSpan      int32
+	spaceBefore bool
+	spaceWidth  float32
+	spaceSt     *tokStyle // read through ssty()
+	spaceSpan   int32
 	// Source range of the collapsed whitespace run the joining space
 	// stands for, within the run's LAST contributing item (best-effort:
 	// a run spanning items keeps only the final item's slice, matching
@@ -783,14 +775,75 @@ func inlineHasContent(toks []inlineTok, indexes []int) bool {
 // spaceStyledLike reports whether the token's joining space draws exactly
 // like the token itself (so it can be prefixed to the word's fragment).
 func (t *inlineTok) spaceStyledLike() bool {
-	return gfx.FontStyleEqual(t.spaceFont, t.font) &&
-		t.spaceColor == t.color &&
-		t.spaceDeco == t.deco &&
-		t.spaceDecoPaint == t.decoPaint &&
-		t.spaceHref == t.href &&
-		t.spaceLinkSrc == t.linkSrc &&
-		t.spaceBg == t.background &&
+	if t.spaceSt == t.st {
+		return t.spaceSpan == t.span
+	}
+	a, b := t.ssty(), t.sty()
+	return gfx.FontStyleEqual(a.font, b.font) &&
+		a.color == b.color &&
+		a.deco == b.deco &&
+		a.decoPaint == b.decoPaint &&
+		a.href == b.href &&
+		a.linkSrc == b.linkSrc &&
+		a.background == b.background &&
 		t.spaceSpan == t.span
+}
+
+// tokStyle is how a token's glyphs, or the space joining it to the token
+// before, draw: the style of the item they came from.
+type tokStyle struct {
+	font       gfx.Font
+	color      gfx.Color
+	deco       TextDecoration
+	decoPaint  DecorationPaint
+	href       string
+	linkSrc    any
+	background gfx.Color
+}
+
+var noTokStyle tokStyle // read-only
+
+// sty is the token's own style; never nil.
+func (t *inlineTok) sty() *tokStyle {
+	if t.st != nil {
+		return t.st
+	}
+	return &noTokStyle
+}
+
+// ssty is the style of the token's joining space; never nil.
+func (t *inlineTok) ssty() *tokStyle {
+	if t.spaceSt != nil {
+		return t.spaceSt
+	}
+	return &noTokStyle
+}
+
+// setFont gives the token a font of its own (its style is shared).
+func (t *inlineTok) setFont(f gfx.Font) {
+	st := *t.sty()
+	st.font = f
+	t.st = &st
+}
+
+// itemStyles hands out one tokStyle per item of a tokenization.
+type itemStyles struct {
+	items []InlineItem
+	of    []*tokStyle
+}
+
+func (s *itemStyles) at(i int) *tokStyle {
+	if s.of == nil {
+		s.of = make([]*tokStyle, len(s.items))
+	}
+	if st := s.of[i]; st != nil {
+		return st
+	}
+	it := &s.items[i]
+	st := &tokStyle{font: it.Font, color: it.Color, deco: it.Decoration, decoPaint: it.DecorationPaint,
+		href: it.Href, linkSrc: it.LinkSource, background: it.Background}
+	s.of[i] = st
+	return st
 }
 
 // InlineTokenCache holds one tokenization of a run (see
@@ -915,11 +968,11 @@ func buildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 	for i := range toks {
 		// text-top / text-bottom measure against the parent's font: the
 		// enclosing inline's, else the block's.
-		if t := &toks[i]; t.box && (t.valign == InlineTextTop || t.valign == InlineTextBottom) && t.font.Size <= 0 {
+		if t := &toks[i]; t.box && (t.valign == InlineTextTop || t.valign == InlineTextBottom) && t.sty().font.Size <= 0 {
 			if !cloned { // the cached tokens are shared: read-only
 				toks, cloned = slices.Clone(toks), true
 			}
-			toks[i].font = opts.BaseFont
+			toks[i].setFont(opts.BaseFont)
 		}
 	}
 	// A style boundary is not a Unicode line-break opportunity. Preserve
@@ -1462,7 +1515,7 @@ func buildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 // ascent above and descent below the baseline of the font it carries
 // (whole pixels where the layout rounds normal metrics, as Blink does).
 func (t *inlineTok) contentArea(round bool) (ascent, descent float32) {
-	ascent, descent = inlineAscent(t.font), inlineDescent(t.font)
+	ascent, descent = inlineAscent(t.sty().font), inlineDescent(t.sty().font)
 	if round {
 		ascent = float32(math.Round(float64(ascent)))
 		descent = float32(math.Round(float64(descent)))
@@ -1505,21 +1558,21 @@ func (t *inlineTok) aboveBelow(scale, spacing, mid float32, leadBelow, roundNorm
 			return t.size.H, 0 // bottom on baseline
 		}
 	}
-	fa := inlineAscent(t.font)
-	fd := inlineDescent(t.font)
+	fa := inlineAscent(t.sty().font)
+	fd := inlineDescent(t.sty().font)
 	if t.lh != 0 {
 		scale, spacing = max(t.lh, 0), 0 // -1: line-height normal
 		if t.lh == -2 {
 			scale = -2
 		} // explicit zero
 	}
-	la, lb := inlineLeading(t.font, scale, spacing, leadBelow)
+	la, lb := inlineLeading(t.sty().font, scale, spacing, leadBelow)
 	above, below = fa+la, fd+lb
 	if roundNormal && spacing <= 0 {
-		above, below = CSSInlineMetrics(t.font, scale)
+		above, below = CSSInlineMetrics(t.sty().font, scale)
 		if scale == 0 {
 			// line-height: normal takes every used font into account.
-			if fa, fb, ok := FallbackNormalExtents(t.font, t.text); ok {
+			if fa, fb, ok := FallbackNormalExtents(t.sty().font, t.text); ok {
 				above, below = max(above, fa), max(below, fb)
 			}
 		}
@@ -1616,24 +1669,21 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 			if prev.spaceBefore {
 				t.spaceBefore = true
 				t.spaceWidth = prev.spaceWidth
-				t.spaceFont = prev.spaceFont
-				t.spaceColor = prev.spaceColor
-				t.spaceDeco = prev.spaceDeco
-				t.spaceDecoPaint = prev.spaceDecoPaint
-				t.spaceHref = prev.spaceHref
-				t.spaceLinkSrc = prev.spaceLinkSrc
-				t.spaceBg = prev.spaceBg
+				t.spaceSt = prev.spaceSt
 				t.spaceSpan = prev.spaceSpan
 				t.spaceSrcItem = prev.spaceSrcItem
 				t.spaceSrcStart = prev.spaceSrcStart
 				t.spaceSrcEnd = prev.spaceSrcEnd
 			}
 		}
+		ts, ss := t.sty(), t.ssty()
 		if justify != 0 && !t.box {
 			// Copy-adjust the fonts BEFORE any style comparison below, so
 			// same-style merging still sees equal fonts on a justified line.
-			t.font.WordSpacing += justify
-			t.spaceFont.WordSpacing += justify
+			js, jss := *ts, *ss
+			js.font.WordSpacing += justify
+			jss.font.WordSpacing += justify
+			ts, ss = &js, &jss
 		}
 		gap := float32(0)
 		if seenContent && t.spaceBefore {
@@ -1644,16 +1694,16 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 			start := x + gap
 			end, stop := tabAdvance(start+ind, lineRunWidth(toks, idxs, pos+1, justify), t.width, opts)
 			end -= ind
-			fa, fd := inlineAscent(t.font), inlineDescent(t.font)
+			fa, fd := inlineAscent(ts.font), inlineDescent(ts.font)
 			frags = append(frags, InlineFrag{
 				Text:          "\t",
 				Tab:           true,
 				Leader:        stop.Leader,
-				Font:          t.font,
-				Color:         t.color,
-				Background:    t.background,
-				Href:          t.href,
-				LinkSource:    t.linkSrc,
+				Font:          ts.font,
+				Color:         ts.color,
+				Background:    ts.background,
+				Href:          ts.href,
+				LinkSource:    ts.linkSrc,
 				BaselineShift: t.shift,
 				Rect:          gfx.Rect{X: start, Y: baseline - fa - t.shift, W: end - start, H: fa + fd},
 				SrcItem:       t.srcItem,
@@ -1705,8 +1755,8 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 			continue
 		}
 		seenContent = true
-		fa := inlineAscent(t.font)
-		fd := inlineDescent(t.font)
+		fa := inlineAscent(ts.font)
+		fd := inlineDescent(ts.font)
 		ink := fa + fd
 		ty := baseline - fa - t.shift
 		// A joining space renders with the style of the item it came from
@@ -1723,13 +1773,13 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 		bidiSpace := gap > 0 && (hasRTLRune(t.text) || len(frags) > 0 && hasRTLRune(frags[len(frags)-1].Text))
 		if gap > 0 && !bidiSpace {
 			if n := len(frags); n > 0 && !frags[n-1].Box && !frags[n-1].Tab &&
-				gfx.FontStyleEqual(frags[n-1].Font, t.spaceFont) &&
-				frags[n-1].Color == t.spaceColor &&
-				frags[n-1].Decoration == t.spaceDeco &&
-				frags[n-1].DecorationPaint == t.spaceDecoPaint &&
-				frags[n-1].Href == t.spaceHref &&
-				frags[n-1].LinkSource == t.spaceLinkSrc &&
-				frags[n-1].Background == t.spaceBg &&
+				gfx.FontStyleEqual(frags[n-1].Font, ss.font) &&
+				frags[n-1].Color == ss.color &&
+				frags[n-1].Decoration == ss.deco &&
+				frags[n-1].DecorationPaint == ss.decoPaint &&
+				frags[n-1].Href == ss.href &&
+				frags[n-1].LinkSource == ss.linkSrc &&
+				frags[n-1].Background == ss.background &&
 				frags[n-1].Span == t.spaceSpan && !padAfter &&
 				frags[n-1].BaselineShift == 0 {
 				prev := &frags[n-1]
@@ -1749,13 +1799,13 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 		// preserve mode the merge additionally requires source contiguity
 		// so fragment text stays an exact source slice.
 		if n := len(frags); n > 0 && !frags[n-1].Box && !frags[n-1].Tab &&
-			gfx.FontStyleEqual(frags[n-1].Font, t.font) &&
-			frags[n-1].Color == t.color &&
-			frags[n-1].Decoration == t.deco &&
-			frags[n-1].DecorationPaint == t.decoPaint &&
-			frags[n-1].Href == t.href &&
-			frags[n-1].LinkSource == t.linkSrc &&
-			frags[n-1].Background == t.background &&
+			gfx.FontStyleEqual(frags[n-1].Font, ts.font) &&
+			frags[n-1].Color == ts.color &&
+			frags[n-1].Decoration == ts.deco &&
+			frags[n-1].DecorationPaint == ts.decoPaint &&
+			frags[n-1].Href == ts.href &&
+			frags[n-1].LinkSource == ts.linkSrc &&
+			frags[n-1].Background == ts.background &&
 			frags[n-1].Span == t.span && !padAfter && t.padL == 0 && gap == 0 &&
 			frags[n-1].BaselineShift == t.shift &&
 			!(frags[n-1].Text == " " && hasRTLRune(t.text)) {
@@ -1784,15 +1834,15 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 			// be drawn in the word's font, underline and background.
 			frags = append(frags, InlineFrag{
 				Text:            " ",
-				Font:            t.spaceFont,
-				Color:           t.spaceColor,
-				Decoration:      t.spaceDeco,
-				DecorationPaint: t.spaceDecoPaint,
-				Href:            t.spaceHref,
-				LinkSource:      t.spaceLinkSrc,
-				Background:      t.spaceBg,
+				Font:            ss.font,
+				Color:           ss.color,
+				Decoration:      ss.deco,
+				DecorationPaint: ss.decoPaint,
+				Href:            ss.href,
+				LinkSource:      ss.linkSrc,
+				Background:      ss.background,
 				Span:            t.spaceSpan,
-				Rect:            gfx.Rect{X: x, Y: baseline - inlineAscent(t.spaceFont), W: gap, H: inlineAscent(t.spaceFont) + inlineDescent(t.spaceFont)},
+				Rect:            gfx.Rect{X: x, Y: baseline - inlineAscent(ss.font), W: gap, H: inlineAscent(ss.font) + inlineDescent(ss.font)},
 				SrcItem:         t.spaceSrcItem,
 				SrcStart:        t.spaceSrcStart,
 				SrcEnd:          t.spaceSrcEnd,
@@ -1818,13 +1868,13 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 		}
 		frags = append(frags, InlineFrag{
 			Text:            text,
-			Font:            t.font,
-			Color:           t.color,
-			Decoration:      t.deco,
-			DecorationPaint: t.decoPaint,
-			Href:            t.href,
-			LinkSource:      t.linkSrc,
-			Background:      t.background,
+			Font:            ts.font,
+			Color:           ts.color,
+			Decoration:      ts.deco,
+			DecorationPaint: ts.decoPaint,
+			Href:            ts.href,
+			LinkSource:      ts.linkSrc,
+			Background:      ts.background,
 			BaselineShift:   t.shift,
 			Span:            t.span,
 			Rect:            gfx.Rect{X: x, Y: ty, W: w, H: ink},
@@ -1946,6 +1996,7 @@ func tokenizeInline(items []InlineItem, preserve bool) []inlineTok {
 		return tokenizePreserve(items)
 	}
 	var toks []inlineTok
+	styles := itemStyles{items: items}
 	pendingSpace := false
 	var spaceSrc InlineItem // item the pending space character came from
 	var spaceSrcItem, spaceSrcStart, spaceSrcEnd int
@@ -1957,13 +2008,7 @@ func tokenizeInline(items []InlineItem, preserve bool) []inlineTok {
 		// Inline whitespace uses glyph advance, without standalone italic ink
 		// overhang; adding that overhang to every space opens visible gaps.
 		tok.spaceWidth = MeasureRunes([]rune{' '}, spaceSrc.Font, nil)
-		tok.spaceFont = spaceSrc.Font
-		tok.spaceColor = spaceSrc.Color
-		tok.spaceDeco = spaceSrc.Decoration
-		tok.spaceDecoPaint = spaceSrc.DecorationPaint
-		tok.spaceHref = spaceSrc.Href
-		tok.spaceLinkSrc = spaceSrc.LinkSource
-		tok.spaceBg = spaceSrc.Background
+		tok.spaceSt = styles.at(spaceSrcItem)
 		tok.spaceSpan = spaceSrc.Span
 		tok.spaceSrcItem = spaceSrcItem
 		tok.spaceSrcStart = spaceSrcStart
@@ -1982,7 +2027,7 @@ func tokenizeInline(items []InlineItem, preserve bool) []inlineTok {
 		if it.Box {
 			tok := inlineTok{box: true, boxIndex: it.BoxIndex, valign: it.VAlign, size: it.Size, baseline: it.Baseline,
 				placeholder: it.Placeholder,
-				span:        it.Span, font: it.Font, lh: it.LineHeightScale, srcItem: ii, srcStart: 0, srcEnd: 1}
+				span:        it.Span, st: styles.at(ii), lh: it.LineHeightScale, srcItem: ii, srcStart: 0, srcEnd: 1}
 			if it.StrutOnly {
 				tok.shift = it.BaselineShift
 			}
@@ -2028,23 +2073,17 @@ func tokenizeInline(items []InlineItem, preserve bool) []inlineTok {
 				}
 				segment := word[breakStart:boundary.Offset]
 				tok := inlineTok{
-					text:       string(segment),
-					hyphenate:  it.Hyphenate,
-					language:   it.Language,
-					font:       it.Font,
-					color:      it.Color,
-					deco:       it.Decoration,
-					decoPaint:  it.DecorationPaint,
-					href:       it.Href,
-					linkSrc:    it.LinkSource,
-					background: it.Background,
-					shift:      it.BaselineShift,
-					span:       it.Span,
-					lh:         it.LineHeightScale,
-					width:      MeasureRunes(segment, it.Font, nil),
-					srcItem:    ii,
-					srcStart:   start + breakStart,
-					srcEnd:     start + boundary.Offset,
+					text:      string(segment),
+					hyphenate: it.Hyphenate,
+					language:  it.Language,
+					st:        styles.at(ii),
+					shift:     it.BaselineShift,
+					span:      it.Span,
+					lh:        it.LineHeightScale,
+					width:     MeasureRunes(segment, it.Font, nil),
+					srcItem:   ii,
+					srcStart:  start + breakStart,
+					srcEnd:    start + boundary.Offset,
 				}
 				stampSpace(&tok)
 				ins.lead(&tok)
@@ -2103,6 +2142,7 @@ func tokenizePreserve(items []InlineItem) []inlineTok {
 		}
 	}
 	toks := make([]inlineTok, 0, n)
+	styles := itemStyles{items: items}
 	ins := insetGlue{}
 	for ii, it := range items {
 		if it.Inset > 0 && !it.Box && it.Text == "" {
@@ -2133,18 +2173,12 @@ func tokenizePreserve(items []InlineItem) []inlineTok {
 			if runes[i] == '\t' {
 				toks = append(toks, inlineTok{
 					tab: true, space: true, text: "\t",
-					font:       it.Font,
-					color:      it.Color,
-					deco:       it.Decoration,
-					decoPaint:  it.DecorationPaint,
-					href:       it.Href,
-					linkSrc:    it.LinkSource,
-					background: it.Background,
-					shift:      it.BaselineShift,
-					span:       it.Span,
-					lh:         it.LineHeightScale,
-					width:      MeasureRunes(runes[i:i+1], it.Font, nil),
-					srcItem:    ii, srcStart: i, srcEnd: i + 1,
+					st:      styles.at(ii),
+					shift:   it.BaselineShift,
+					span:    it.Span,
+					lh:      it.LineHeightScale,
+					width:   MeasureRunes(runes[i:i+1], it.Font, nil),
+					srcItem: ii, srcStart: i, srcEnd: i + 1,
 				})
 				ins.last = -1
 				i++
@@ -2162,22 +2196,16 @@ func tokenizePreserve(items []InlineItem) []inlineTok {
 			for _, b := range preserveBreaks(runes[start:i], space) {
 				seg := runes[from : start+b]
 				tok := inlineTok{
-					text:       string(seg),
-					font:       it.Font,
-					color:      it.Color,
-					deco:       it.Decoration,
-					decoPaint:  it.DecorationPaint,
-					href:       it.Href,
-					linkSrc:    it.LinkSource,
-					background: it.Background,
-					shift:      it.BaselineShift,
-					width:      MeasureRunes(seg, it.Font, nil),
-					space:      space,
-					span:       it.Span,
-					lh:         it.LineHeightScale,
-					srcItem:    ii,
-					srcStart:   from,
-					srcEnd:     start + b,
+					text:     string(seg),
+					st:       styles.at(ii),
+					shift:    it.BaselineShift,
+					width:    MeasureRunes(seg, it.Font, nil),
+					space:    space,
+					span:     it.Span,
+					lh:       it.LineHeightScale,
+					srcItem:  ii,
+					srcStart: from,
+					srcEnd:   start + b,
 				}
 				ins.lead(&tok)
 				toks = append(toks, tok)
@@ -2323,7 +2351,7 @@ func splitInlineTok(t inlineTok, avail float32, force bool) (head, tail inlineTo
 	cut := 0
 	for bi := 1; bi < len(boundaries); bi++ {
 		i, end := boundaries[bi-1], boundaries[bi]
-		cw := MeasureRunes(runes[i:end], t.font, nil)
+		cw := MeasureRunes(runes[i:end], t.sty().font, nil)
 		if w+cw+t.padL > avail {
 			break
 		}
@@ -2341,11 +2369,11 @@ func splitInlineTok(t inlineTok, avail float32, force bool) (head, tail inlineTo
 	}
 	head, tail = t, t
 	head.text = string(runes[:cut])
-	head.width = MeasureRunes(runes[:cut], t.font, nil) + t.padL
+	head.width = MeasureRunes(runes[:cut], t.sty().font, nil) + t.padL
 	head.padR = 0
 	head.srcEnd = t.srcStart + cut
 	tail.text = string(runes[cut:])
-	tail.width = MeasureRunes(runes[cut:], t.font, nil) + t.padR
+	tail.width = MeasureRunes(runes[cut:], t.sty().font, nil) + t.padR
 	tail.padL = 0
 	tail.srcStart = t.srcStart + cut
 	tail.spaceBefore = false

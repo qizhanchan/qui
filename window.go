@@ -90,7 +90,7 @@ type Window struct {
 	eventFilters []eventFilterEntry
 	// resizeHooks run after a logical size change (OnResize).
 	resizeHooks []resizeHookEntry
-	nextHookID   int64
+	nextHookID  int64
 	// focusVisible mirrors CSS :focus-visible's input-modality heuristic:
 	// true while the user drives with the keyboard (Tab / Shift+Tab, any
 	// key, or no interaction yet), false after a pointer press. Programmatic
@@ -251,15 +251,17 @@ type Window struct {
 	compositeOnlyInv   int
 	noInvalidation     int // WithoutInvalidation depth
 	pixelScrolls       []pixelScroll
-	// inLayoutPass + boundsChanged implement repaint scoping for layout
-	// changes: Step sets inLayoutPass around the frame's Measure+Layout;
-	// any widget whose bounds change during the pass sets boundsChanged
-	// (via BaseWidget.Layout → noteBoundsChange), which promotes the
-	// frame to a full-window repaint. A relayout that moves NOTHING (a
-	// text tick measuring to the same size) leaves only the explicitly
-	// invalidated rects dirty.
+	// inLayoutPass implements repaint scoping for layout changes: Step
+	// sets it around the frame's Measure+Layout; a widget whose bounds
+	// change during the pass is noted (BaseWidget.Layout →
+	// noteBoundsChange) and its extents before and after are repainted
+	// once the pass is over (flushMovedRects). boundsChanged: more moved
+	// than the list holds; movedUnion is the rectangle around the rest. A
+	// relayout that moves NOTHING (a text tick measuring to the same size)
+	// leaves only the explicitly invalidated rects dirty.
 	inLayoutPass  bool
 	boundsChanged bool
+	movedUnion    Rect
 	// movedWidgets / movedRects: the widgets a layout pass moved and
 	// their extents before it; movedFirst indexes them (noteBoundsChange).
 	movedWidgets []Widget
@@ -278,6 +280,15 @@ type Window struct {
 	// painted, which buys the window another frame (see window_idle.go).
 	tickAt       time.Time
 	framePainted bool
+
+	// Rest releases (window_rest.go): the last painted frame's time, the
+	// timer that posts rest(), the one-shot hooks, and whether the
+	// renderer's frame buffer was let go (the next frame repaints it all).
+	lastPaintAt   time.Time
+	restTimer     *time.Timer
+	restArmed     bool
+	restHooks     []func()
+	frameReleased bool
 	// tickWanted asks the next Step to walk the widget tree's Tickables
 	// even if nothing else would (an input event arrived); lastTreeTick is
 	// when that walk last ran (window_tick.go: treeTickDue).

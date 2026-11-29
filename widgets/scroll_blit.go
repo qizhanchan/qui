@@ -3,6 +3,7 @@ package widgets
 import (
 	"image"
 	"math"
+	"time"
 
 	. "github.com/qizhanchan/qui"
 )
@@ -21,6 +22,11 @@ import (
 // scrolled re-places the viewport boxes after the offset moved by (dx, dy)
 // content units and invalidates what the move changed on screen.
 func (s *ScrollView) scrolled(dx, dy float32) {
+	if s.hostScrolling {
+		s.hostScrollAt = time.Now()
+	} else {
+		s.hostScrollAt = time.Time{} // scrolled by the page: its frame is whole
+	}
 	var before []Rect
 	blit := s.PixelScroll && s.Window() != nil
 	if blit {

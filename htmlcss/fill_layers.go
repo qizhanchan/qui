@@ -248,10 +248,10 @@ type bgImage struct {
 // loadBackgroundImage loads (once per URL) a layer's image, rasterizing
 // SVG; the first URL also fills the legacy bgImg fields.
 func (e *El) loadBackgroundImage(u string) *bgImage {
-	if e.bgImgs == nil {
-		e.bgImgs = map[string]*bgImage{}
+	if e.media().bgImgs == nil {
+		e.mediaMut().bgImgs = map[string]*bgImage{}
 	}
-	if b, ok := e.bgImgs[u]; ok {
+	if b, ok := e.media().bgImgs[u]; ok {
 		return b
 	}
 	src := e.loadMaskSource(u)
@@ -266,7 +266,7 @@ func (e *El) loadBackgroundImage(u string) *bgImage {
 	if b.img == nil {
 		return nil // not loaded (yet): resourceReady retries
 	}
-	e.bgImgs[u] = b
+	e.media().bgImgs[u] = b
 	return b
 }
 
@@ -478,14 +478,18 @@ func resolveAxis(start, length, size float32, pos lenPct, rep fillRepeat) (at, s
 // box's background shader, and the background color's painting area.
 func (e *El) applyBackgroundImage(cs *ComputedStyle) {
 	e.applyBorderImage(cs)
-	if e.bgImgSrc == "\x00reload" {
-		e.bgImgs = nil
+	if e.media().bgImgSrc == "\x00reload" {
+		if e.media().bgImgs != nil {
+			e.mediaMut().bgImgs = nil
+		}
 	}
 	fl := cs.bgLayers
 	e.Box.BackgroundColorBox = nil
 	if fl == nil {
 		e.Box.BackgroundShader = nil
-		e.bgImg, e.bgImgSrc = nil, ""
+		if m := e.mediap; m != nil {
+			m.bgImg, m.bgImgSrc = nil, ""
+		}
 		return
 	}
 	border, padding, margin := boxEdges(cs)
@@ -498,7 +502,9 @@ func (e *El) applyBackgroundImage(cs *ComputedStyle) {
 		img *bgImage
 	}
 	var layers []resolved
-	e.bgImg, e.bgImgSrc = nil, ""
+	if m := e.mediap; m != nil {
+		m.bgImg, m.bgImgSrc = nil, ""
+	}
 	for _, l := range fl.layers {
 		if l.clip == "text" {
 			continue // painted through the glyphs (el.go)
@@ -509,8 +515,8 @@ func (e *El) applyBackgroundImage(cs *ComputedStyle) {
 			if r.img == nil {
 				continue
 			}
-			if e.bgImg == nil {
-				e.bgImg, e.bgImgSrc, e.bgImgNatural, e.bgImgRatio = r.img.img, l.url, r.img.natural, r.img.ratio
+			if e.media().bgImg == nil {
+				e.mediaMut().bgImg, e.mediaMut().bgImgSrc, e.mediaMut().bgImgNatural, e.mediaMut().bgImgRatio = r.img.img, l.url, r.img.natural, r.img.ratio
 			}
 		} else if l.grad == nil {
 			continue
@@ -601,7 +607,7 @@ func (e *El) attachmentArea(attach string, area qui.Rect) qui.Rect {
 			return qui.Rect{W: sz.W, H: sz.H}
 		}
 	case "local":
-		if sv := e.scrollView; sv != nil {
+		if sv := e.scr().scrollView; sv != nil {
 			e.setPaintsWithScroll(sv)
 			off := sv.ContentScroll()
 			return qui.Rect{X: area.X - off.X, Y: area.Y - off.Y,
@@ -615,7 +621,7 @@ func (e *El) attachmentArea(attach string, area qui.Rect) qui.Rect {
 // scroller excluded).
 func enclosingScrollView(e *El) *widgets.ScrollView {
 	for p := e.Parent(); p != nil; p = p.Parent() {
-		if sv, ok := p.(*widgets.ScrollView); ok && sv != e.scrollView {
+		if sv, ok := p.(*widgets.ScrollView); ok && sv != e.scr().scrollView {
 			return sv
 		}
 	}
@@ -625,13 +631,13 @@ func enclosingScrollView(e *El) *widgets.ScrollView {
 // setPaintsWithScroll registers e with the scroller whose offset its
 // background depends on (nil unregisters).
 func (e *El) setPaintsWithScroll(sv *widgets.ScrollView) {
-	if e.bgScroller == sv {
+	if e.scr().bgScroller == sv {
 		return
 	}
-	if e.bgScroller != nil {
-		e.bgScroller.SetPaintsWithScroll(e, false)
+	if e.scr().bgScroller != nil {
+		e.scr().bgScroller.SetPaintsWithScroll(e, false)
 	}
-	e.bgScroller = sv
+	e.scrMut().bgScroller = sv
 	if sv != nil {
 		sv.SetPaintsWithScroll(e, true)
 	}

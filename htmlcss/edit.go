@@ -247,7 +247,7 @@ func (e *El) editableState() int {
 // editable — the DOM's isContentEditable.
 func (e *El) IsContentEditable() bool { return e != nil && e.isControlFree() && e.editableState() != 0 }
 
-func (e *El) isControlFree() bool { return e.backing == nil }
+func (e *El) isControlFree() bool { return e.ctl().backing == nil }
 
 // EditingHost returns the editing host of e: the outermost editable
 // ancestor-or-self (in design mode, <body>). Nil when e is not editable.
@@ -280,7 +280,7 @@ func (e *El) EditingHost() *El {
 
 // isEditingHost reports whether e is an editing host.
 func (e *El) isEditingHost() bool {
-	if e == nil || e.isTextSeg() || e.tag == "#comment" || e.backing != nil {
+	if e == nil || e.isTextSeg() || e.tag == "#comment" || e.ctl().backing != nil {
 		return false
 	}
 	if s := ceState(e); s == 1 || s == 2 {
@@ -453,7 +453,7 @@ func blockOf(n, host *El) *El {
 func (st *editState) materialize(host *El) {
 	var walk func(e *El)
 	walk = func(e *El) {
-		if e.isTextSeg() || e.tag == "#comment" || e.backing != nil {
+		if e.isTextSeg() || e.tag == "#comment" || e.ctl().backing != nil {
 			return
 		}
 		if e.text != "" {
@@ -762,7 +762,7 @@ func (st *editState) valid(p Pos) bool {
 		}
 		root = root.elParent
 	}
-	if st.eng.roots[root] || root == st.eng.root {
+	if st.eng.isRoot(root) || root == st.eng.root {
 		return p.Off <= nodeLen(p.Node)
 	}
 	return false

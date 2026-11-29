@@ -316,7 +316,7 @@ func (h *domEventHarness) focusedEl() *El {
 	f := h.win.Focused()
 	for w := f; w != nil; w = w.Parent() {
 		if el, ok := w.(*El); ok {
-			if _, has := h.idOf[el]; has && (f == qui.Widget(el) || (el.backing != nil && f == el.backing)) {
+			if _, has := h.idOf[el]; has && (f == qui.Widget(el) || (el.ctl().backing != nil && f == el.ctl().backing)) {
 				return el
 			}
 			return nil
@@ -452,7 +452,7 @@ func (h *domEventHarness) value(id string) string {
 		return "<missing>"
 	}
 	el.ensureBacking()
-	switch b := el.backing.(type) {
+	switch b := el.ctl().backing.(type) {
 	case *widgets.CheckBox:
 		return fmt.Sprint(b.Checked)
 	case *widgets.RadioButton:
@@ -462,7 +462,7 @@ func (h *domEventHarness) value(id string) string {
 	case interface{ GetText() string }:
 		return b.GetText()
 	}
-	return fmt.Sprintf("<%T>", el.backing)
+	return fmt.Sprintf("<%T>", el.ctl().backing)
 }
 
 // filterCells keeps (keep=true) or drops the entries matching cell:

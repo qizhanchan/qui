@@ -39,6 +39,8 @@ type CPURenderer struct {
 	// sink takes the frame's retained overlay draws (renderer_cpu_sink.go).
 	sink       RetainedSink
 	sinkActive bool // this frame began on the sink
+	// sinkDescribed: SetDescribedOverlays.
+	sinkDescribed bool
 }
 
 // recordFrames turns on record-then-play for every CPU frame — the
@@ -82,6 +84,9 @@ func (r *CPURenderer) Begin(windowSize gfx.Size) gfx.Canvas {
 	if r.sink != nil {
 		r.sinkActive = true
 		r.sink.RetainedBegin(r.damage)
+		if r.sinkDescribed {
+			return describedSinkCanvas{imageCanvas: ic, sink: r.sink}
+		}
 		return sinkImageCanvas{imageCanvas: ic, sink: r.sink}
 	}
 	return ic
@@ -101,6 +106,21 @@ func (r *CPURenderer) End() {
 		r.sinkActive = false
 		r.sink.RetainedEnd()
 	}
+}
+
+// ReleaseFrame drops the frame buffer between frames; the next Begin
+// allocates a fresh one and reports the whole frame as new. False when
+// there was none to drop.
+func (r *CPURenderer) ReleaseFrame() bool {
+	if r == nil || r.img == nil {
+		return false
+	}
+	r.img = nil
+	r.damage, r.damageRects, r.moved = image.Rectangle{}, nil, image.Rectangle{}
+	if r.backend != nil {
+		r.backend.SetBase(nil)
+	}
+	return true
 }
 
 // FrameImage implements CPUFrameSource.

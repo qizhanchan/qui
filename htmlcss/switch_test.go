@@ -20,9 +20,9 @@ func TestInputSwitchRendersSwitch(t *testing.T) {
 
 	el := res.ByID["sw"].(*El)
 	el.ensureBacking()
-	sw, ok := el.backing.(*widgets.Switch)
+	sw, ok := el.ctl().backing.(*widgets.Switch)
 	if !ok {
-		t.Fatalf("switch backing = %T, want *widgets.Switch", el.backing)
+		t.Fatalf("switch backing = %T, want *widgets.Switch", el.ctl().backing)
 	}
 	if !sw.On {
 		t.Error("checked switch should start On")
@@ -33,8 +33,8 @@ func TestInputSwitchRendersSwitch(t *testing.T) {
 	// Plain checkbox stays a CheckBox — the switch attribute is opt-in.
 	cb := res.ByID["cb"].(*El)
 	cb.ensureBacking()
-	if _, ok := cb.backing.(*widgets.CheckBox); !ok {
-		t.Errorf("plain checkbox backing = %T, want *widgets.CheckBox", cb.backing)
+	if _, ok := cb.ctl().backing.(*widgets.CheckBox); !ok {
+		t.Errorf("plain checkbox backing = %T, want *widgets.CheckBox", cb.ctl().backing)
 	}
 
 	// Programmatic SetChecked syncs the widget and the checkedness; the

@@ -13,6 +13,7 @@ import (
 
 	"github.com/qizhanchan/qui"
 	"github.com/qizhanchan/qui/widgets"
+	"weak"
 )
 
 // StyleEngine holds a parsed stylesheet and drives on-demand restyling of
@@ -68,9 +69,12 @@ type StyleEngine struct {
 	web                bool
 	containerRestyling bool
 	customEqual        map[customPropPair]bool
-	lazyImages         map[*El]bool          // script-enabled loading=lazy images awaiting a nearby viewport
-	animEvents         AnimationEventHandler // CSS animation / transition events (anim.go)
-	formReset          func(form *El) bool   // asked before a form reset; false cancels (el.go)
+	// lazyImages: script-enabled loading=lazy images awaiting a nearby
+	// viewport — weakly: one a script removed before it loaded must not
+	// stay, with the page around it, for waiting here.
+	lazyImages map[weak.Pointer[El]]struct{}
+	animEvents AnimationEventHandler // CSS animation / transition events (anim.go)
+	formReset  func(form *El) bool   // asked before a form reset; false cancels (el.go)
 	// linkHandler, when set, decides what a link click does (events.go).
 	linkHandler LinkHandler
 	// tooltipStyled: the stylesheet set the window's tooltip colors.
@@ -118,6 +122,19 @@ type StyleEngine struct {
 	opts         Options      // BaseDir (img resolution) + Window (select backing)
 	root         *El          // main-tree root (holds the window for invalidation)
 	roots        map[*El]bool // every top-level element: main root + portal/dialog roots
+	// scriptRoots are the roots of a script DOM, held weakly: there every
+	// element a script creates starts as one, and an element it never
+	// inserts — a scratch <div> to parse markup into — would live as long
+	// as the page for being listed.
+	scriptRoots map[weak.Pointer[El]]struct{}
+	// detached: the subtrees removed since the last flush (script DOM;
+	// detach_release.go).
+	detached []*El
+	// unfolded lists, during a buildFlow, the elements it stopped folding
+	// (El.unfold); see buildFlow.
+	unfolded       []*El
+	releasePending bool            // a release is posted
+	releasePost    func(fn func()) // tests: posts the release
 	// pendingLoads: resource requests still in flight (document_status.go).
 	pendingLoads map[*pendingRequest]struct{}
 	// ownerWin is the window the engine's tree lives in, readable from any
@@ -189,17 +206,17 @@ type StyleEngine struct {
 	// sibKeyedMemo: siblingKeyed per parent, this pass.
 	sibKeyedMemo map[*Node]bool
 
-	// stateDeps maps a TRIGGER element to the elements whose ancestor-state
-	// styling (`.row:hover .del`, `.a:active ~ .b`) its interactive state
-	// drives. The trigger's hover / press boundaries invalidate the
-	// dependents (El.notifyStateDeps) — necessary because a sibling
-	// dependent lies outside the trigger's own paint rect. Maintained from
-	// the dependent side by El.linkAncestorState / Unmount.
-	stateDeps map[*El]map[*El]bool
+	// The elements whose ancestor-state styling (`.row:hover .del`,
+	// `.a:active ~ .b`) a TRIGGER element's interactive state drives are
+	// kept on the trigger (El.stateDependents), not in a table here: a
+	// table keyed by elements pins every subtree a script removed with a
+	// trigger in it — a page of a single-page app, after each route change.
 	// focusDeps are the dependents with a focus-kind trigger. Focus can move
 	// without any event reaching the trigger (an inner <input> gains focus),
 	// so these are invalidated from a window focus-change listener instead.
-	focusDeps   map[*El]bool
+	// Held weakly, for the same reason: a dependent a script removed is
+	// not unmounted, and must not stay alive for being listed here.
+	focusDeps   map[weak.Pointer[El]]struct{}
 	focusHooked bool
 
 	// Invalidation sets (invalidation_sets.go). changes records why each
@@ -271,18 +288,20 @@ func (eng *StyleEngine) radioGroup(name string, member *El) *widgets.RadioGroup 
 		st = &radioGroupState{group: widgets.NewRadioGroup()}
 		st.group.OnChange = func(sel *widgets.RadioButton) {
 			for _, m := range st.members {
-				rb, _ := m.backing.(*widgets.RadioButton)
+				rb, _ := m.ctl().backing.(*widgets.RadioButton)
 				on := rb != nil && rb == sel
-				changed := m.checked != on
+				changed := m.ctl().checked != on
 				// Sync the checked flag + `checked` attribute and relink
 				// :checked (scoped restyle) for every member; the selected
 				// one gains it, the rest lose it.
 				if changed && on {
-					m.checkedDirty = true // the member the user or a script checked
+					if m.ctl().checkedDirty != true {
+						m.ctlMut().checkedDirty = true
+					} // the member the user or a script checked
 				}
 				m.setCheckedState(on)
-				if changed && on && eng.suppressToggle == 0 && m.onToggle != nil {
-					m.onToggle(on)
+				if changed && on && eng.suppressToggle == 0 && m.ev().onToggle != nil {
+					m.ev().onToggle(on)
 				}
 			}
 		}
@@ -398,13 +417,54 @@ func (eng *StyleEngine) SetCSS(css string) {
 // register marks e as a restyle root (called at construction). An element
 // stops being a root once a parent adopts it via SetElementChildren.
 func (eng *StyleEngine) register(e *El) {
+	if eng.opts.ScriptDOM {
+		if eng.scriptRoots == nil {
+			eng.scriptRoots = map[weak.Pointer[El]]struct{}{}
+		}
+		eng.scriptRoots[weak.Make(e)] = struct{}{}
+		return
+	}
 	if eng.roots == nil {
 		eng.roots = map[*El]bool{}
 	}
 	eng.roots[e] = true
 }
 
-func (eng *StyleEngine) unregister(e *El) { delete(eng.roots, e) }
+func (eng *StyleEngine) unregister(e *El) {
+	delete(eng.roots, e)
+	if eng.scriptRoots != nil {
+		delete(eng.scriptRoots, weak.Make(e))
+	}
+}
+
+// isRoot reports whether e is a registered root.
+func (eng *StyleEngine) isRoot(e *El) bool {
+	if eng.roots[e] {
+		return true
+	}
+	_, ok := eng.scriptRoots[weak.Make(e)]
+	return ok
+}
+
+// eachRoot calls fn for every registered root still alive; it stops when
+// fn returns false.
+func (eng *StyleEngine) eachRoot(fn func(*El) bool) {
+	for r := range eng.roots {
+		if !fn(r) {
+			return
+		}
+	}
+	for w := range eng.scriptRoots {
+		r := w.Value()
+		if r == nil {
+			delete(eng.scriptRoots, w) // collected
+			continue
+		}
+		if !fn(r) {
+			return
+		}
+	}
+}
 
 // inDocument reports whether e is styled at all: always, except in a
 // script DOM, where only the tree under the engine's root is (an element a
@@ -427,37 +487,35 @@ func (eng *StyleEngine) inDocument(e *El) bool {
 // not exist yet during the first pre-attach restyle; a later relink
 // retries).
 func (eng *StyleEngine) addStateDep(trigger, dep *El, focus bool) {
-	if eng.stateDeps == nil {
-		eng.stateDeps = map[*El]map[*El]bool{}
+	if trigger.lay().stateDependents == nil {
+		trigger.layMut().stateDependents = map[*El]bool{}
 	}
-	set := eng.stateDeps[trigger]
-	if set == nil {
-		set = map[*El]bool{}
-		eng.stateDeps[trigger] = set
-	}
-	set[dep] = true
+	trigger.lay().stateDependents[dep] = true
 	if focus {
 		if eng.focusDeps == nil {
-			eng.focusDeps = map[*El]bool{}
+			eng.focusDeps = map[weak.Pointer[El]]struct{}{}
 		}
-		eng.focusDeps[dep] = true
+		eng.focusDeps[weak.Make(dep)] = struct{}{}
 		eng.ensureFocusHook()
 	}
+}
+
+// focusDependent reports whether dep is listed as a focus dependent.
+func (eng *StyleEngine) focusDependent(dep *El) bool {
+	_, ok := eng.focusDeps[weak.Make(dep)]
+	return ok
 }
 
 // removeStateDep detaches dep from every trigger it registered with (the
 // dependent side keeps the authoritative trigger list in dep.stateTriggers).
 func (eng *StyleEngine) removeStateDep(dep *El) {
-	for _, t := range dep.stateTriggers {
-		if set := eng.stateDeps[t.el]; set != nil {
-			delete(set, dep)
-			if len(set) == 0 {
-				delete(eng.stateDeps, t.el)
-			}
+	for _, t := range dep.lay().stateTriggers {
+		if t.el != nil {
+			delete(t.el.lay().stateDependents, dep)
 		}
 	}
 	if eng.focusDeps != nil {
-		delete(eng.focusDeps, dep)
+		delete(eng.focusDeps, weak.Make(dep))
 	}
 }
 
@@ -478,9 +536,14 @@ func (eng *StyleEngine) ensureFocusHook() {
 	}
 	eng.focusHooked = true
 	eng.unhookFocus = win.AddFocusChangeListener(func() {
-		for dep := range eng.focusDeps {
+		for w := range eng.focusDeps {
+			dep := w.Value()
+			if dep == nil {
+				delete(eng.focusDeps, w) // collected
+				continue
+			}
 			dep.Invalidate()
-			if dep.stateLayout {
+			if dep.lay().stateLayout {
 				eng.markDirtyKind(dep, dirtySelf)
 			}
 		}
@@ -775,7 +838,7 @@ func (eng *StyleEngine) childrenChanged(e *El, changed []*El) {
 	if t := e.tableOfPart(); t != nil {
 		eng.addReflow(t)
 	}
-	if e.tag == "slot" && len(e.assigned) == 0 && shadowScope(e.node) != nil && eng.slotChange != nil {
+	if e.tag == "slot" && len(e.sdom().assigned) == 0 && shadowScope(e.node) != nil && eng.slotChange != nil {
 		eng.slotChange(e)
 	}
 	eng.reflowRunOwner(e)
@@ -1050,6 +1113,14 @@ func (eng *StyleEngine) FlushPendingStyles() {
 // style isn't known yet (first style pass still pending).
 func (eng *StyleEngine) flush() {
 	eng.styleGen++
+	defer func() { // last: after the reflows below
+		if !eng.releasePending && len(eng.detached) > 0 {
+			eng.releaseDetached()
+		}
+		if censusOn {
+			eng.census()
+		}
+	}()
 	defer eng.withHasMemo()()
 	if debugStyle {
 		defer eng.logFlush(len(eng.dirty), time.Now(), eng.styled, eng.applied, eng.pass)()
@@ -1155,8 +1226,8 @@ func (eng *StyleEngine) flush() {
 		}
 		// A shadow root is never styled itself: its children inherit
 		// from the host, whose walk renders them.
-		if s != nil && s.shadowHost != nil {
-			s = s.shadowHost
+		if s != nil && s.sdom().shadowHost != nil {
+			s = s.sdom().shadowHost
 		}
 		if s != nil {
 			scopes[s] = true
@@ -1436,7 +1507,7 @@ func (eng *StyleEngine) restyleAttrScope(e *El, parent *ComputedStyle) {
 		eng.restyleWalk(k, cs)
 	}
 	eng.walkPol, eng.walkRoot = savedPol, savedRoot
-	if e.inlineSVG != nil {
+	if e.media().inlineSVG != nil {
 		e.RefreshInlineSVG()
 	}
 }
@@ -1620,9 +1691,11 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 		cs = eng.computeMemo(e.node, parent)
 		// An active trigger of a layout-changing ancestor-state rule (an
 		// open hover menu) styles the element through that rule.
-		e.stateBase = nil
+		if e.lay().stateBase != nil {
+			e.layMut().stateBase = nil
+		}
 		if v := e.layoutStateVariant(cs, parent); v != nil {
-			e.stateBase, cs = cs, v
+			e.layMut().stateBase, cs = cs, v
 		}
 	}
 	eng.styled++
@@ -1647,7 +1720,7 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 	e.styledIn = e.elParent
 	e.structRel = !e.isTextSeg() && eng.structRelevant(e.node)
 	prev := e.lastCS
-	if !e.isTextSeg() && e.stateBase == nil {
+	if !e.isTextSeg() && e.lay().stateBase == nil {
 		eng.noteVarChange(e, oldParent, parent, prev, cs)
 	}
 	// A scoped walk reaches the whole subtree of what changed, but an
@@ -1656,7 +1729,7 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 	// invalidates): re-applying rebuilds its inline flow and drops every
 	// cached measurement below it, so resizing a panel through its style
 	// re-shaped all the text inside, every frame of the drag.
-	if eng.scoped && prev != nil && !eng.mustApply[e] && e.onStyle == nil && e.canvasUser == nil &&
+	if eng.scoped && prev != nil && !eng.mustApply[e] && e.ev().onStyle == nil && e.ctl().canvasUser == nil &&
 		(eng.stylesEqual(prev, cs) || reflect.DeepEqual(widgetStyleView(prev), widgetStyleView(cs))) &&
 		eng.pseudoBoxesUnchanged(e, cs) {
 		// An inherited custom-property table may change without changing any
@@ -1694,7 +1767,7 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 	e.refreshSVGStyles()
 	// Portal content declared under this element inherits from it.
 	eng.walkStyleKids(e, cs, kidPol)
-	if e.inlineSVG != nil {
+	if e.media().inlineSVG != nil {
 		e.RefreshInlineSVG()
 	}
 }
@@ -1739,9 +1812,9 @@ func (eng *StyleEngine) pseudoBoxesUnchanged(e *El, cs *ComputedStyle) bool {
 	}
 	for _, which := range [...]string{"before", "after"} {
 		pcs, content, has := pseudoStyleContent(e.node, eng.sheet, which, cs)
-		curText, curCS := e.pbText, e.pbCS
+		curText, curCS := e.gen().pbText, e.gen().pbCS
 		if which == "after" {
-			curText, curCS = e.paText, e.paCS
+			curText, curCS = e.gen().paText, e.gen().paCS
 		}
 		c := strings.TrimSpace(content)
 		if pcs == nil || !has || c == "none" || c == "normal" || pcs.Display == "none" {
@@ -1768,19 +1841,19 @@ func (eng *StyleEngine) pseudoBoxesUnchanged(e *El, cs *ComputedStyle) bool {
 // pseudo-element rules qualify too: pointer-events cannot change what
 // ::before / ::after generate or how they paint.
 func (eng *StyleEngine) pointerEventsOnly(e *El, prev, cs *ComputedStyle) bool {
-	if !eng.scoped || prev == nil || prev == cs || e.onStyle != nil ||
-		e.canvasUser != nil ||
+	if !eng.scoped || prev == nil || prev == cs || e.ev().onStyle != nil ||
+		e.ctl().canvasUser != nil ||
 		(prev.PointerNone == cs.PointerNone && prev.raw["pointer-events"] == cs.raw["pointer-events"]) ||
 		!onlyPointerEventsDiffer(prev, cs) {
 		return false
 	}
 	e.lastCS = cs
 	applyPointerEvents(e, cs)
-	if e.backing != nil {
-		applyPointerEvents(e.backing, cs)
+	if e.ctl().backing != nil {
+		applyPointerEvents(e.ctl().backing, cs)
 	}
-	if e.imgWidget != nil {
-		applyPointerEvents(e.imgWidget, cs)
+	if e.media().imgWidget != nil {
+		applyPointerEvents(e.media().imgWidget, cs)
 	}
 	for _, kid := range e.elementKids {
 		if ke, ok := kid.(*El); ok {
@@ -1801,7 +1874,7 @@ func (eng *StyleEngine) pointerEventsOnly(e *El, prev, cs *ComputedStyle) bool {
 // themselves or were never styled take the full walk.
 func (eng *StyleEngine) inheritPointerEvents(e *El, parent *ComputedStyle) {
 	prev := e.lastCS
-	if prev == nil || eng.mustApply[e] || e.isTextSeg() || len(e.styleKids) > 0 || e.onStyle != nil || e.canvasUser != nil {
+	if prev == nil || eng.mustApply[e] || e.isTextSeg() || len(e.styleKids) > 0 || e.ev().onStyle != nil || e.ctl().canvasUser != nil {
 		eng.restyleWalk(e, parent)
 		return
 	}
@@ -1818,11 +1891,11 @@ func (eng *StyleEngine) inheritPointerEvents(e *El, parent *ComputedStyle) {
 	cp.PointerNone = parent.PointerNone
 	e.lastCS = &cp
 	applyPointerEvents(e, &cp)
-	if e.backing != nil {
-		applyPointerEvents(e.backing, &cp)
+	if e.ctl().backing != nil {
+		applyPointerEvents(e.ctl().backing, &cp)
 	}
-	if e.imgWidget != nil {
-		applyPointerEvents(e.imgWidget, &cp)
+	if e.media().imgWidget != nil {
+		applyPointerEvents(e.media().imgWidget, &cp)
 	}
 	for _, kid := range e.elementKids {
 		if ke, ok := kid.(*El); ok {
@@ -1840,7 +1913,7 @@ func (eng *StyleEngine) inheritPointerEvents(e *El, parent *ComputedStyle) {
 // and end — without rebuilding the element's widgets. Both inherit, so
 // the walk goes on below.
 func (eng *StyleEngine) interactionOnly(e *El, prev, cs *ComputedStyle) bool {
-	if !eng.scoped || prev == nil || prev == cs || e.onStyle != nil || e.canvasUser != nil ||
+	if !eng.scoped || prev == nil || prev == cs || e.ev().onStyle != nil || e.ctl().canvasUser != nil ||
 		prev.Cursor == cs.Cursor && prev.HasCursor == cs.HasCursor && prev.NoSelect == cs.NoSelect {
 		return false
 	}
@@ -1851,7 +1924,7 @@ func (eng *StyleEngine) interactionOnly(e *El, prev, cs *ComputedStyle) bool {
 		return false
 	}
 	e.lastCS = cs
-	for _, w := range []qui.Widget{e, e.backing, e.imgWidget} {
+	for _, w := range []qui.Widget{e, e.ctl().backing, e.media().imgWidget} {
 		if w != nil && !reflect.ValueOf(w).IsNil() {
 			applyCursor(w, cs)
 		}
@@ -1965,6 +2038,9 @@ type RestyleStats struct {
 	// RuleSetInvalidations counts stylesheet changes handled by
 	// restyling only what the changed rules can match.
 	RuleSetInvalidations int
+	// Released counts the elements of removed subtrees returned to the
+	// unstyled state (detach_release.go).
+	Released int
 }
 
 // Sub returns s - o, field by field.
@@ -1979,6 +2055,7 @@ func (s RestyleStats) Sub(o RestyleStats) RestyleStats {
 		SiblingShares: s.SiblingShares - o.SiblingShares,
 		Applied:       s.Applied - o.Applied,
 		Relayouts:     s.Relayouts - o.Relayouts,
+		Released:      s.Released - o.Released,
 	}
 }
 
@@ -2007,24 +2084,26 @@ func (eng *StyleEngine) Restyle() {
 	eng.dirty = nil // a full pass satisfies any pending scoped work
 	eng.reflow = nil
 	eng.pass++
-	for r := range eng.roots {
+	eng.eachRoot(func(r *El) bool {
 		if r.styleParent == nil {
 			if !eng.inDocument(r) {
 				// A script's element not (yet) in the document: styled
 				// whole when inserted (orphan).
 				r.orphan = true
-				continue
+				return true
 			}
 			eng.restyleWalk(r, nil)
 		}
-	}
+		return true
+	})
 	// A style-linked root whose parent no walk reached (its declaring
 	// subtree detached) still gets styled, from the parent's last style.
-	for r := range eng.roots {
+	eng.eachRoot(func(r *El) bool {
 		if r.styleParent != nil && r.styledPass != eng.pass {
 			eng.restyleWalk(r, r.styleParent.lastCS)
 		}
-	}
+		return true
+	})
 	if eng.root != nil {
 		if win := eng.root.Window(); win != nil {
 			win.InvalidateLayout()

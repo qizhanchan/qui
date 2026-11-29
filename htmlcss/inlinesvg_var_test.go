@@ -49,7 +49,7 @@ func TestInlineSVGUseSymbol(t *testing.T) {
 	if strings.Contains(got, "#ff0000") {
 		t.Fatalf("copy took the sprite's style: %s", got)
 	}
-	img := s.inlineSVG
+	img := s.media().inlineSVG
 	if img == nil || len(img.Root.Children) == 0 {
 		t.Fatalf("drawing has no content: %+v", img)
 	}

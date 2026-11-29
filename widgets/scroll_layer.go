@@ -138,7 +138,14 @@ func (s *ScrollView) ScrollLayer() (ScrollLayerFrame, bool) {
 	f.Hole = s.holed && s.holePhys == c.commitPhys
 	f.Tiles = make(map[image.Point]ScrollTile, len(c.tiles))
 	for k, t := range c.tiles {
-		if t.img == nil || t.stale {
+		// Stale tiles too: their pixels are what the host shows until the
+		// raster lands. Out of a scroll the frame waited for the rasters of
+		// the ones in view, so a stale one is out of view here.
+		if t.img == nil {
+			if t.held {
+				// The host has these pixels and this side no longer does.
+				f.Tiles[k] = ScrollTile{Ver: t.ver}
+			}
 			continue
 		}
 		// Shared with the host from here on: an in-place repaint copies.
@@ -153,7 +160,7 @@ func (s *ScrollView) ScrollLayer() (ScrollLayerFrame, bool) {
 	// Fixed / sticky boxes: layers with pixels of their own where they can
 	// be drawn alone (scroll_cover.go).
 	s.coverLayers(&f, scale, c.commitPhys.Min.Sub(phys.Min))
-	for _, l := range s.cacheLayers() {
+	for _, l := range s.paintedLayers() {
 		if gl := l.box.gpuLayer; gl != nil && s.gpuSet != nil && gl.set == s.gpuSet {
 			// Composited on the GPU: nothing of it is in the frame. Its
 			// overlay draw (keyed by s) shows content of this scroller, so
@@ -180,6 +187,8 @@ func (s *ScrollView) ScrollLayer() (ScrollLayerFrame, bool) {
 // ScrollLayerTo implements ScrollLayerSource: the UI thread already shows
 // these offsets.
 func (s *ScrollView) ScrollLayerTo(x, y float32) {
+	s.hostScrolling = true
+	defer func() { s.hostScrolling = false }()
 	if s.Orientation == ScrollHorizontal {
 		s.ScrollTo(x)
 		return

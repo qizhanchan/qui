@@ -136,6 +136,7 @@ func (v *PageView) scrollLayer(e MouseEvent, x, y float64) bool {
 			return false // only the page can scroll it
 		}
 		l.ui = next
+		fpsNoteWheel()
 		v.layerSeq++
 		l.sent = v.layerSeq
 		v.host.SetScrollLayerOffset(l.f.Key, next.X, next.Y, l.sent)
@@ -263,6 +264,11 @@ func (v *PageView) drawMovedLayers(c Canvas) {
 		}
 		p := v.place(i)
 		vp := p.vp
+		if debugRemotePage {
+			if n := p.missingTiles(vp); n > 0 {
+				logRemote("moved layer %v delta=%v shift=%v vp=%v: %d tiles missing (of %d held), background shows", l.f.Key, d, shift, vp, n, len(l.f.Tiles))
+			}
+		}
 		depth := c.Save()
 		c.ClipRect(toLogical(vp))
 		p.drawContent(c, toLogical, vp)

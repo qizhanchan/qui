@@ -177,6 +177,7 @@ type Box struct {
 	layerDirty map[Widget]bool
 	gpuLayer   *gpuLayer                             // composited on the GPU (anim_layer_gpu.go)
 	compCurve  func(time.Time) (*BoxTransform, bool) // SetCompositorCurve
+	compTiming CurveTiming                           // how compCurve repeats
 	gpuCapture *gpuCapture                           // collecting child bitmaps right now
 
 	// PosOffset shifts the box (and its whole subtree) from its normal

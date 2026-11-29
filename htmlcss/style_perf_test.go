@@ -299,8 +299,8 @@ func TestStateSelsForCandidates(t *testing.T) {
 	if h, _, _ := eng.sheet.stateTriggersFor(p1.node, s1.node, true, true, true); !h {
 		t.Error(".row is not a hover trigger of .del")
 	}
-	if len(p1.stateTriggers) != 1 || p1.stateTriggers[0].el != s1 || !p1.stateTriggers[0].hover {
-		t.Errorf("p1 triggers = %+v, want .row on hover", p1.stateTriggers)
+	if len(p1.lay().stateTriggers) != 1 || p1.lay().stateTriggers[0].el != s1 || !p1.lay().stateTriggers[0].hover {
+		t.Errorf("p1 triggers = %+v, want .row on hover", p1.lay().stateTriggers)
 	}
 	p1.SetClass("c")
 	eng.FlushPendingStyles()

@@ -233,6 +233,30 @@ Go 运行时本身只有几 MB，真正的大头预计是**每个进程各加载
 - **故障注入**（地址栏 `qbrowser://crash|hang|oom|stackoverflow|segv`）：浏览器和另一站点的标签都存活；崩溃、爆栈、写只读内存显示“Aw, snap!”，内存超限显示“Out of memory”，卡死 15 s 后出现 Wait / Exit page 提示条，Exit page 杀掉进程；Reload 在新进程里恢复页面。
 - **沙箱**（`TestRendererProcessIsSandboxed`，真实子进程）：读、写用户文件，列目录，连 TCP，启动进程全部 `operation not permitted`；页面（含中文回退字体）照常渲染；视频（经浏览器下载）和 WebSocket（握手在浏览器、帧走传入的 socket）在沙箱里可用（`TestSandboxedRendererMediaAndWebSocket`）。
 
+### 9.4 第四轮：进程模式与线程模式走同一条合成路径（2026-11-28）
+
+第二轮的“滚动层跨进程”用的是 `NoScrollHoles`：帧里保留滚动内容，宿主只在超前时用层瓦片画。这条路径只有进程模式走，问题都出在它身上（整帧重画和拷贝、宿主 CPU 合成、fixed 盒子下的旧内容条带）。这一轮把它换掉：
+
+- **渲染进程的页面照常留洞**（RFC 0007 C3）。帧里只剩不随内容滚动的东西；洞层随帧过进程边界：瓦片走共享内存槽位（带 `Base` / `Dirty`，宿主可以局部上传），backdrop 滤镜以数据形式传（`htmlcss.DescribeFilter` / `BuildFilter`，浏览器侧按上限重建：最多 8 步、半径 ≤ 512 px；形状是折线多边形）。`CommitRemoteFrame` 接受洞层，`PageView` 用同一个 GPU 场景合成。视口内的层瓦片必须和帧同一条消息到（洞里的内容别处没有），预绘区的仍按预算分批。
+- **“合成器在哪”**：没有像 Chromium 那样在渲染进程里加合成线程，滚动仍由浏览器 UI 线程上的 `PageView` 做。理由：Go 没有线程优先级，渲染进程里的合成协程要和光栅 worker、页面线程抢 P；放在浏览器进程里，滚动与渲染进程的负载天然隔离（Chromium 用合成线程换来的正是这一点）。代价是浏览器要合成不可信进程给的层，所以每一项都校验。以后要搬，搬的是 `rebuildScene` 的输入，帧格式不用变。
+- **IPC**：发送排队、写协程写出，`Send` 不等对端（UI 线程和页面线程不会被对端或排在前面的大消息堵住）；`SendWait` 和带大块数据的回复等写完（反压）；`Close` 先把队列写完（最多 250 ms）。套接字两端缓冲 4 MB；读端一帧分配一次。
+- **修掉一个死锁**：发帧协程持锁等浏览器回复、读协程等同一把锁（见 q-browser `docs/debugging.md`）。
+
+`QB_REMOTE_SCROLL_HOLES=0` 保留旧路径用于对照。验收：`TestRemotePageCompositesLikeThreadedPage`（两种模式在静止、滚动后、宿主超前三种状态下画面一致）、`tools/probe/fling.sh`、`tools/probe/modecmp.sh`。实测见 q-browser `docs/debugging.md`「进程模式下滚动卡、白屏、页面卡住」。
+
+### 9.5 第五轮：合成器动画过进程边界（2026-11-28）
+
+§9.4 之后滚动走同一条路径了，但动画层没有：页面线程的页面把跑马灯这类“位移是时间的函数”的层交给宿主的合成线程（`PageRetainedDraw.Draw`，一个闭包），远端页面过不去，退回每帧重画并提交瓦片——react.dev 跑马灯处两个进程合计 62% 的核。
+
+做法：闭包之外再给一份数据描述 `OverlayScene`（`page_overlay_scene.go`）：每层的位图、显示区域、动画曲线在一个周期内的位移采样。`PageHostConfig.OverlayScenes` 让页面一侧只提交“能被描述”的叠加层（`describedSinkCanvas`；画在帧下面的 under draw——视频——不提供，仍画进帧里），`RemoteFrame.Draws` 把它们带到宿主，宿主用 `OverlayScene.Draw` 生成绘制函数，之后与页面线程的叠加层走同一段 `PageView` 代码（随宿主滚动移动、被固定盒子盖住等）。`PageLink.SetHostCompositing` 告诉页面宿主能不能合成。结果 62% → 13%，与 Chrome 的 13% 持平；动画期间零提交。
+
+与 Chromium 的关系：现行默认在渲染进程的合成线程采样动画、每帧提交 quad；TreesInViz（默认关闭）把层树和动画放到显示合成器所在的进程——我们的合成器本来就在那里（§9.4），所以曲线交过去采样。
+
+约束：
+- 宿主把每层的显示区域裁到页面帧内，校验位图与采样值（`remoteDraws`、`OverlayScene.valid`）。
+- 两个进程用墙上时钟对时（`SceneMotion.Start`）；页面的单调时钟不共享。
+- 描述模式下没有绘制函数在页面进程里运行，“位图快不够用了”由页面线程沿曲线前看得出（`gpuLayer.recaptureBefore`）。
+
 ### 9.3 已知缺口
 
 - 带 opener 的弹窗留在开启者进程（§9.1），只有带 COOP 的站点会换出去；`window.open` 的 name（具名窗口复用）和 features 里的尺寸未实现。

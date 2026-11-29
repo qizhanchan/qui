@@ -14,9 +14,9 @@ func selectWidget(t *testing.T, w qui.Widget) (*El, *widgets.Select) {
 		t.Fatalf("widget %T is not an *El", w)
 	}
 	el.ensureBacking()
-	sel, ok := el.backing.(*widgets.Select)
+	sel, ok := el.ctl().backing.(*widgets.Select)
 	if !ok {
-		t.Fatalf("element backing is %T, not *widgets.Select", el.backing)
+		t.Fatalf("element backing is %T, not *widgets.Select", el.ctl().backing)
 	}
 	return el, sel
 }
@@ -208,7 +208,7 @@ func TestSelectDefaultsToFirstEnabledOption(t *testing.T) {
 	for id, want := range map[string]int{"plain": 0, "skip": 1, "group": 1, "empty": -1} {
 		el := res.ByID[id].(*El)
 		el.ensureBacking()
-		sel, ok := el.backing.(*widgets.Select)
+		sel, ok := el.ctl().backing.(*widgets.Select)
 		if !ok {
 			continue // the empty select has no options to show
 		}
@@ -242,9 +242,9 @@ func TestSelectExplicitNoSelectionStaysBlank(t *testing.T) {
 	el.SetSelectedIndex(-1)
 	el.SetSelectOptions([]string{"A", "B"}) // a re-render hands the options again
 	el.ensureBacking()
-	sel, ok := el.backing.(*widgets.Select)
+	sel, ok := el.ctl().backing.(*widgets.Select)
 	if !ok {
-		t.Fatalf("backing is %T", el.backing)
+		t.Fatalf("backing is %T", el.ctl().backing)
 	}
 	if sel.SelectedIdx != -1 {
 		t.Errorf("SelectedIdx = %d, want -1 (explicitly nothing selected)", sel.SelectedIdx)

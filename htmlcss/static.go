@@ -78,12 +78,14 @@ func (eng *StyleEngine) buildStaticEl(n *Node, styles map[*Node]*ComputedStyle) 
 		return e
 	case "input":
 		if _, ok := n.Attr("checked"); ok {
-			e.checked = true
+			if e.ctl().checked != true {
+				e.ctlMut().checked = true
+			}
 		}
 		// Autocomplete list. Resolved from the ORIGINAL parsed DOM (not the
 		// El's node mirror): the <datalist> is display:none, so compile-time
 		// pruning keeps it out of the El tree entirely.
-		e.suggestions = datalistSuggestions(n)
+		e.ctlMut().suggestions = datalistSuggestions(n)
 		return e
 	case "img", "br", "hr":
 		return e
@@ -132,7 +134,7 @@ func (eng *StyleEngine) buildStaticEl(n *Node, styles map[*Node]*ComputedStyle) 
 		raw := text.String()
 		e.text = collapseFor(raw, styles[n])
 		if (eng.web || eng.opts.ScriptDOM) && raw != e.text {
-			e.domText, e.domTextSet = raw, true
+			e.layMut().domText, e.layMut().domTextSet = raw, true
 		}
 		return e
 	}
@@ -168,7 +170,7 @@ func (eng *StyleEngine) buildStaticEl(n *Node, styles map[*Node]*ComputedStyle) 
 			}
 			kids = append(kids, newTextEl(c.Text, eng))
 		case ElementNode:
-			if eng.allowDeclarative && c.Tag == "template" && (c.AttrOr("shadowrootmode", "") == "open" || c.AttrOr("shadowrootmode", "") == "closed") && e.shadowRoot == nil {
+			if eng.allowDeclarative && c.Tag == "template" && (c.AttrOr("shadowrootmode", "") == "open" || c.AttrOr("shadowrootmode", "") == "closed") && e.sdom().shadowRoot == nil {
 				r := e.AttachShadow(c.AttrOr("shadowrootmode", ""))
 				var sk []qui.Widget
 				script := eng.opts.ScriptDOM
@@ -186,7 +188,7 @@ func (eng *StyleEngine) buildStaticEl(n *Node, styles map[*Node]*ComputedStyle) 
 				}
 				eng.opts.ScriptDOM = script
 				r.SetElementChildren(sk)
-				r.shadowCSS = collectShadowStyles(r)
+				r.sdomMut().shadowCSS = collectShadowStyles(r)
 				continue
 			}
 			if k := eng.buildStaticEl(c, styles); k != nil {
@@ -219,8 +221,8 @@ func collectStaticIndexes(e *El, byID map[string]qui.Widget, byClass map[string]
 	for _, c := range strings.Fields(e.attrs["class"]) {
 		byClass[c] = append(byClass[c], e)
 	}
-	if e.shadowRoot != nil {
-		collectStaticIndexes(e.shadowRoot, byID, byClass)
+	if e.sdom().shadowRoot != nil {
+		collectStaticIndexes(e.sdom().shadowRoot, byID, byClass)
 	}
 	for _, k := range e.elementKids {
 		if ke, ok := k.(*El); ok {

@@ -94,25 +94,25 @@ func syntheticClick(e *El) *clickDispatch {
 // `onclick = e => { e.stopPropagation(); … }`, declared — use it on a
 // button inside a clickable row, or on a panel inside a click-to-dismiss
 // surface. Default actions (form submit, link, label) are unaffected.
-func (e *El) SetStopClickPropagation(on bool) { e.stopClicks = on }
+func (e *El) SetStopClickPropagation(on bool) { e.evMut().stopClicks = on }
 
 // SetHearsNestedClicks declares that the element's click / context-menu
 // handlers are meant to hear clicks bubbling up from its descendants — a
 // pane that focuses on a click anywhere inside it. It changes no dispatch;
 // AuditClickNesting just stops reporting nestings under it.
-func (e *El) SetHearsNestedClicks(on bool) { e.hearsNested = on }
+func (e *El) SetHearsNestedClicks(on bool) { e.evMut().hearsNested = on }
 
 // StopsClickPropagation reports whether the element is a click barrier.
-func (e *El) StopsClickPropagation() bool { return e.stopClicks }
+func (e *El) StopsClickPropagation() bool { return e.ev().stopClicks }
 
 // SetClickSite records where the element's click handlers were installed
 // (file:line), for AuditClickNesting's report. reactive/html sets it while
 // QUI_DEBUG_CLICKS is on; nothing reads it otherwise.
-func (e *El) SetClickSite(site string) { e.clickSite = site }
+func (e *El) SetClickSite(site string) { e.evMut().clickSite = site }
 
 // hasClickHandler reports whether a left click runs author code here.
 func (e *El) hasClickHandler() bool {
-	return e.onClick != nil || e.onClickMods != nil || e.onClickEvent != nil || e.onDoubleClick != nil
+	return e.ev().onClick != nil || e.ev().onClickMods != nil || e.ev().onClickEvent != nil || e.ev().onDoubleClick != nil
 }
 
 // at maps a release in e's space into a's (window space between).
@@ -139,9 +139,9 @@ func (e *El) at(a *El, me qui.MouseEvent) qui.MouseEvent {
 func (e *El) dispatchRelease(me qui.MouseEvent, selfOver bool) bool {
 	for a := e; a != nil; a = a.elParent {
 		if a != e {
-			a.earlyEvent = me
+			a.evMut().earlyEvent = me
 		}
-		if a.onPointerUp != nil && a.Enabled() && a.onPointerUp(a.pointerEvent(e.at(a, me), nil)) {
+		if a.ev().onPointerUp != nil && a.Enabled() && a.ev().onPointerUp(a.pointerEvent(e.at(a, me), nil)) {
 			return true
 		}
 	}
@@ -167,7 +167,7 @@ func (e *El) dispatchRelease(me qui.MouseEvent, selfOver bool) bool {
 		if double {
 			doubles = append(doubles, a)
 		}
-		if a.stopClicks {
+		if a.ev().stopClicks {
 			cs.stopped = true
 		}
 		if cs.activator == nil && a.hasActivation(am) {
@@ -178,10 +178,10 @@ func (e *El) dispatchRelease(me qui.MouseEvent, selfOver bool) bool {
 	// only a barrier stops it (a click handler's StopPropagation stopped
 	// the click).
 	for _, a := range doubles {
-		if a.onDoubleClick != nil {
-			a.onDoubleClick()
+		if a.ev().onDoubleClick != nil {
+			a.ev().onDoubleClick()
 		}
-		if a.stopClicks {
+		if a.ev().stopClicks {
 			break
 		}
 	}
@@ -266,12 +266,12 @@ func (e *El) dispatchContextMenu(me qui.MouseEvent) bool {
 	ran := false
 	for a := e; a != nil; a = a.elParent {
 		if a != e {
-			a.earlyEvent = me
+			a.evMut().earlyEvent = me
 		}
 		if cs.stopped || !a.Enabled() {
 			continue
 		}
-		if a.onContextMenu != nil {
+		if a.ev().onContextMenu != nil {
 			if !ran {
 				// contextmenu follows the press's focus move, as in the DOM.
 				if win := a.Window(); win != nil {
@@ -279,9 +279,9 @@ func (e *El) dispatchContextMenu(me qui.MouseEvent) bool {
 				}
 			}
 			ran = true
-			a.onContextMenu(p.X, p.Y)
+			a.ev().onContextMenu(p.X, p.Y)
 		}
-		if a.stopClicks {
+		if a.ev().stopClicks {
 			cs.stopped = true
 		}
 	}
@@ -293,20 +293,20 @@ func (e *El) dispatchContextMenu(me qui.MouseEvent) bool {
 // browser's synthetic click bubbles like a real one. Position-dependent
 // OnClickEvent handlers are not run, as on the element itself.
 func (e *El) bubbleSyntheticClick(mods qui.Modifiers, cs *clickDispatch) {
-	if e.stopClicks {
+	if e.ev().stopClicks {
 		cs.stopped = true
 	}
 	for a := e.elParent; a != nil && !cs.stopped; a = a.elParent {
 		if !a.Enabled() {
 			continue
 		}
-		if a.onClick != nil {
-			a.onClick()
+		if a.ev().onClick != nil {
+			a.ev().onClick()
 		}
-		if a.onClickMods != nil {
-			a.onClickMods(mods)
+		if a.ev().onClickMods != nil {
+			a.ev().onClickMods(mods)
 		}
-		if a.stopClicks {
+		if a.ev().stopClicks {
 			cs.stopped = true
 		}
 	}
@@ -339,22 +339,22 @@ func AuditClickNesting(root *El) []ClickNesting {
 	var walk func(x *El, click, menu *El)
 	walk = func(x *El, click, menu *El) {
 		// A barrier keeps its own clicks too: nothing of it reaches up.
-		if (x.hasClickHandler() || x.isControl()) && click != nil && !x.stopClicks {
+		if (x.hasClickHandler() || x.isControl()) && click != nil && !x.ev().stopClicks {
 			out = append(out, ClickNesting{"click", x.describeClick(), click.describeClick()})
 		}
-		if x.onContextMenu != nil && menu != nil && !x.stopClicks {
+		if x.ev().onContextMenu != nil && menu != nil && !x.ev().stopClicks {
 			out = append(out, ClickNesting{"contextmenu", x.describeClick(), menu.describeClick()})
 		}
-		if x.stopClicks {
+		if x.ev().stopClicks {
 			click, menu = nil, nil
 		} else {
 			if x.hasClickHandler() {
 				click = x
 			}
-			if x.onContextMenu != nil {
+			if x.ev().onContextMenu != nil {
 				menu = x
 			}
-			if x.hearsNested {
+			if x.ev().hearsNested {
 				// Descendants' clicks are meant to reach it; pairs below
 				// pair with a nearer handler, if any.
 				if click == x {
@@ -389,13 +389,13 @@ func (e *El) TopEl() *El {
 // describeClick names an element for the audit: its click site when
 // known, else its tag / id / classes and the nearest ancestor's site.
 func (e *El) describeClick() string {
-	if e.clickSite != "" {
-		return e.clickSite + " <" + e.tag + e.selectorHint() + ">"
+	if e.ev().clickSite != "" {
+		return e.ev().clickSite + " <" + e.tag + e.selectorHint() + ">"
 	}
 	s := "<" + e.tag + e.selectorHint() + ">"
 	for a := e.elParent; a != nil; a = a.elParent {
-		if a.clickSite != "" {
-			return s + " (under " + a.clickSite + ")"
+		if a.ev().clickSite != "" {
+			return s + " (under " + a.ev().clickSite + ")"
 		}
 	}
 	return s

@@ -44,6 +44,11 @@ func (w *Window) noteDamage(label string, r Rect) {
 	if r.IsEmpty() {
 		return
 	}
+	if w.compositeOnlyInv > 0 {
+		// Pixels a retained layer already holds, put together again
+		// (InvalidateCompositeRect): no content cache re-rasters for it.
+		label += "(composite)"
+	}
 	d := w.damageDbg
 	if d == nil {
 		d = &damageDebug{start: time.Now(), sources: map[string]*damageSource{}}
@@ -82,7 +87,7 @@ func (w *Window) noteDamage(label string, r Rect) {
 }
 
 // damageCaller names the function that called Window.InvalidateRect.
-func damageCaller() string { return "caller:" + damageCallerAt(3) }
+func damageCaller() string { return "caller:" + damageCallerAt(2) }
 
 // damageCallerAt names the function skip frames above its caller,
 // skipping the engine's own invalidation helpers.
@@ -96,7 +101,7 @@ func damageCallerAt(skip int) string {
 		if i := strings.LastIndex(name, "/"); i >= 0 {
 			name = name[i+1:]
 		}
-		if !strings.Contains(name, "Invalidate") || !more {
+		if !strings.Contains(name, "Invalidat") && !strings.HasSuffix(name, ".CompositeOnly") || !more {
 			return name
 		}
 	}

@@ -344,7 +344,7 @@ func isEmptyElement(n *Node) bool {
 	// A live element whose only content is text keeps it on its own node
 	// (El.text) rather than in a child text node: `<span>5k+</span>`
 	// is not empty (GitHub's counters hide with :empty).
-	if n.Text != "" || n.live != nil && (n.live.text != "" || n.live.domTextSet && n.live.domText != "") {
+	if n.Text != "" || n.live != nil && (n.live.text != "" || n.live.lay().domTextSet && n.live.lay().domText != "") {
 		return false
 	}
 	for _, c := range n.Children {

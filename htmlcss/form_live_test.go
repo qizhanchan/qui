@@ -41,7 +41,7 @@ func TestCheckedLiveRelink(t *testing.T) {
 	if el.lastCS != nil && el.lastCS.BorderWidth == 3 {
 		t.Fatal(":checked matched before the box was checked")
 	}
-	cb := el.backing.(*widgets.CheckBox)
+	cb := el.ctl().backing.(*widgets.CheckBox)
 
 	// Simulate a user toggle: the widget flips Checked then fires OnChange.
 	cb.Checked = true
@@ -81,7 +81,7 @@ func TestDisabledLiveRelink(t *testing.T) {
 	if borderWidthOf(el) != 2 {
 		t.Fatalf(":disabled did not relink after SetDisabled(true) (BorderWidth=%v)", borderWidthOf(el))
 	}
-	if in, ok := el.backing.(*widgets.Input); ok && in.Enabled() {
+	if in, ok := el.ctl().backing.(*widgets.Input); ok && in.Enabled() {
 		t.Error("backing input still enabled after SetDisabled(true)")
 	}
 	el.SetDisabled(false)
@@ -153,7 +153,7 @@ func TestFormSubmitOnEnter(t *testing.T) {
 			t.Errorf("q = %q, want hello", m["q"])
 		}
 	})
-	in := res.ByID["q"].(*El).backing.(*widgets.Input)
+	in := res.ByID["q"].(*El).ctl().backing.(*widgets.Input)
 	if in.OnSubmit == nil {
 		t.Fatal("input OnSubmit not wired")
 	}
@@ -206,7 +206,7 @@ func TestHiddenSearchCancelAndSpinButtons(t *testing.T) {
 		"n1": widgets.InputTrailingStepper, "n2": widgets.InputTrailingNone,
 	}
 	for id, w := range want {
-		in, ok := res.ByID[id].(*El).backing.(*widgets.Input)
+		in, ok := res.ByID[id].(*El).ctl().backing.(*widgets.Input)
 		if !ok {
 			t.Fatalf("%s has no Input backing", id)
 		}
@@ -217,7 +217,7 @@ func TestHiddenSearchCancelAndSpinButtons(t *testing.T) {
 	// The class goes away: the clear button comes back.
 	res.ByID["s2"].(*El).SetClass("")
 	res.Engine.FlushPendingStyles()
-	if in := res.ByID["s2"].(*El).backing.(*widgets.Input); in.TrailingButton != widgets.InputTrailingClear {
+	if in := res.ByID["s2"].(*El).ctl().backing.(*widgets.Input); in.TrailingButton != widgets.InputTrailingClear {
 		t.Errorf("s2 after class removal = %v, want clear", in.TrailingButton)
 	}
 }

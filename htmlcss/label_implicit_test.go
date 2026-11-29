@@ -39,7 +39,7 @@ func TestLabelImplicitControlRadio(t *testing.T) {
 	a, b := res.ByID["a"].(*El), res.ByID["b"].(*El)
 	a.ensureBacking()
 	b.ensureBacking()
-	ra, rb := a.backing.(*widgets.RadioButton), b.backing.(*widgets.RadioButton)
+	ra, rb := a.ctl().backing.(*widgets.RadioButton), b.ctl().backing.(*widgets.RadioButton)
 
 	clickEl(win, res.ByID["lb"].(*El), 80)
 	if !rb.Checked || ra.Checked {
@@ -60,7 +60,7 @@ func TestLabelImplicitControlCheckbox(t *testing.T) {
 	</body>`, `input { width: 14px; height: 14px; }`)
 	cb := res.ByID["cb"].(*El)
 	cb.ensureBacking()
-	box := cb.backing.(*widgets.CheckBox)
+	box := cb.ctl().backing.(*widgets.CheckBox)
 	toggles := 0
 	box.OnChange = func(bool) { toggles++ }
 
@@ -81,7 +81,7 @@ func TestLabelImplicitControlDisabled(t *testing.T) {
 	</body>`, `input { width: 14px; height: 14px; }`)
 	cb := res.ByID["cb"].(*El)
 	cb.ensureBacking()
-	box := cb.backing.(*widgets.CheckBox)
+	box := cb.ctl().backing.(*widgets.CheckBox)
 	clickEl(win, res.ByID["l"].(*El), 60)
 	if box.Checked {
 		t.Error("clicking the label of a disabled checkbox should not check it")

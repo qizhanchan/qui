@@ -29,14 +29,14 @@ func TestRegisteredPropertyInitialPaintAndInheritance(t *testing.T) {
 func TestInlineSVGDescendantStyles(t *testing.T) {
 	r := RenderDoc(`<body><svg id="icon" width="20" height="20" viewBox="0 0 20 20" fill="none"><path id="path" class="shape" d="M0 0h20v20H0z"/></svg></body>`, `:root{--paint:lab(60% -10 -30)}.shape{fill:var(--paint)}`, Options{ScriptDOM: true})
 	e := r.ByID["icon"].(*El)
-	img := e.inlineSVG.Rasterize(20, 20, qui.Color{})
+	img := e.media().inlineSVG.Rasterize(20, 20, qui.Color{})
 	_, _, _, a := img.At(10, 10).RGBA()
 	if a < 65000 {
 		t.Fatal("class-styled SVG descendant is transparent")
 	}
 	r.ByID["path"].(*El).SetAttr("style", "fill:red")
 	r.Engine.FlushPendingStyles()
-	img = e.inlineSVG.Rasterize(20, 20, qui.Color{})
+	img = e.media().inlineSVG.Rasterize(20, 20, qui.Color{})
 	red, green, _, a := img.At(10, 10).RGBA()
 	if a < 65000 || red < 65000 || green > 100 {
 		t.Fatal("SVG descendant style mutation did not repaint")

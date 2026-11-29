@@ -17,7 +17,7 @@ func TestFocusFlushesPendingControlBeforeFirstText(t *testing.T) {
 	root.SetElementChildren([]qui.Widget{in})
 	eng.SetRoot(root)
 	eng.dirty = map[*El]dirtyKind{in: dirtySelf}
-	if in.backing != nil {
+	if in.ctl().backing != nil {
 		t.Fatal("expected pending native control creation")
 	}
 	in.RequestFocus()

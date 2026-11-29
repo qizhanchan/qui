@@ -29,7 +29,7 @@ func TestControlColorAndAccentApplied(t *testing.T) {
 
 	txt := res.ByID["txt"].(*El)
 	txt.ensureBacking()
-	in := txt.backing.(*widgets.Input)
+	in := txt.ctl().backing.(*widgets.Input)
 	if fg := in.Style().Foreground; fg != white {
 		t.Errorf("input base foreground = %+v, want white", fg)
 	}
@@ -41,25 +41,25 @@ func TestControlColorAndAccentApplied(t *testing.T) {
 
 	ta := res.ByID["ta"].(*El)
 	ta.ensureBacking()
-	if fg := ta.backing.(*widgets.TextArea).Style().Foreground; fg != white {
+	if fg := ta.ctl().backing.(*widgets.TextArea).Style().Foreground; fg != white {
 		t.Errorf("textarea foreground = %+v, want white", fg)
 	}
 
 	cb := res.ByID["cb"].(*El)
 	cb.ensureBacking()
-	if c := cb.backing.(*widgets.CheckBox).CheckedFillColor; c != red {
+	if c := cb.ctl().backing.(*widgets.CheckBox).CheckedFillColor; c != red {
 		t.Errorf("checkbox CheckedFillColor = %+v, want red", c)
 	}
 
 	rd := res.ByID["rd"].(*El)
 	rd.ensureBacking()
-	if c := rd.backing.(*widgets.RadioButton).SelectedColor; c != red {
+	if c := rd.ctl().backing.(*widgets.RadioButton).SelectedColor; c != red {
 		t.Errorf("radio SelectedColor = %+v, want red", c)
 	}
 
 	rng := res.ByID["rng"].(*El)
 	rng.ensureBacking()
-	if c := rng.backing.(*widgets.Slider).ActiveTrackColor; c != red {
+	if c := rng.ctl().backing.(*widgets.Slider).ActiveTrackColor; c != red {
 		t.Errorf("slider ActiveTrackColor = %+v, want red", c)
 	}
 }
@@ -72,14 +72,14 @@ func TestControlColorsDefaultUnchanged(t *testing.T) {
 	cb := res.ByID["cb"].(*El)
 	cb.ensureBacking()
 	def := widgets.NewCheckBox("", nil)
-	if got := cb.backing.(*widgets.CheckBox).CheckedFillColor; got != def.CheckedFillColor {
+	if got := cb.ctl().backing.(*widgets.CheckBox).CheckedFillColor; got != def.CheckedFillColor {
 		t.Errorf("unstyled checkbox fill = %+v, want native default %+v", got, def.CheckedFillColor)
 	}
 
 	txt := res.ByID["txt"].(*El)
 	txt.ensureBacking()
 	defIn := widgets.NewInput("")
-	if got := txt.backing.(*widgets.Input).Style().Foreground; got != defIn.Style().Foreground {
+	if got := txt.ctl().backing.(*widgets.Input).Style().Foreground; got != defIn.Style().Foreground {
 		t.Errorf("unstyled input foreground = %+v, want native default %+v", got, defIn.Style().Foreground)
 	}
 }
@@ -96,7 +96,7 @@ func TestTextAreaOverflowHiddenHidesScrollbars(t *testing.T) {
 	}{{"a", false, false}, {"b", true, false}, {"c", true, true}} {
 		el := res.ByID[tc.id].(*El)
 		el.ensureBacking()
-		ta := el.backing.(*widgets.TextArea)
+		ta := el.ctl().backing.(*widgets.TextArea)
 		if ta.ShowScrollBarX != tc.x || ta.ShowScrollBarY != tc.y {
 			t.Errorf("#%s scrollbars x=%v y=%v, want x=%v y=%v", tc.id, ta.ShowScrollBarX, ta.ShowScrollBarY, tc.x, tc.y)
 		}
@@ -111,7 +111,7 @@ func TestControlSideBordersReplaceNativeFrame(t *testing.T) {
 	res := RenderDoc(`<body><input id="cell" type="text"></body>`, css, Options{})
 	el := res.ByID["cell"].(*El)
 	el.ensureBacking()
-	st := el.backing.(*widgets.Input).Style()
+	st := el.ctl().backing.(*widgets.Input).Style()
 	if st.BorderSize != 0 {
 		t.Errorf("BorderSize = %v, want 0 (native frame cleared)", st.BorderSize)
 	}

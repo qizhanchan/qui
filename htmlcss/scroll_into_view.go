@@ -36,10 +36,10 @@ func (e *El) ScrollIntoView(block ScrollBlock) {
 	}
 	for w := e.Parent(); w != nil; w = w.Parent() {
 		host, ok := w.(*El)
-		if !ok || !host.overflowScroll || host.scrollView == nil {
+		if !ok || !host.overflowScroll || host.scr().scrollView == nil {
 			continue
 		}
-		sv := host.scrollView
+		sv := host.scr().scrollView
 		target := qui.InteractionBoundsOf(e)
 		view := qui.InteractionBoundsOf(sv)
 		if target.H <= 0 || view.H <= 0 {

@@ -143,11 +143,11 @@ func (d *invDoc) snapshot() docSnap {
 		// lastCS is bookkeeping the paint path resolves either way; its
 		// layout effect shows in the geometry.
 		cs := e.lastCS
-		if e.stateBase != nil {
-			cs = e.stateBase
+		if e.lay().stateBase != nil {
+			cs = e.lay().stateBase
 		}
-		s.els[e] = elSnap{path: path, cs: cs, pbText: e.pbText, paText: e.paText,
-			pbCS: e.pbCS, paCS: e.paCS, bounds: e.Bounds(), placed: d.placed(e)}
+		s.els[e] = elSnap{path: path, cs: cs, pbText: e.gen().pbText, paText: e.gen().paText,
+			pbCS: e.gen().pbCS, paCS: e.gen().paCS, bounds: e.Bounds(), placed: d.placed(e)}
 	})
 	return s
 }

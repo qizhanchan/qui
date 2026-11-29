@@ -62,11 +62,11 @@ func (e *El) attrChanged(name string) {
 	if e.isCanvas() && (name == "width" || name == "height") {
 		e.markDirty() // the intrinsic size changed
 	}
-	if e.canvasUser == nil {
+	if e.ctl().canvasUser == nil {
 		return
 	}
 	if def, ok := lookupElement(e.tag); ok && def.AttrChanged != nil {
-		def.AttrChanged(e, e.canvasUser, name)
+		def.AttrChanged(e, e.ctl().canvasUser, name)
 	}
 }
 
@@ -206,17 +206,17 @@ func (cs *ComputedStyle) ColorVar(name string) (qui.Color, bool) {
 // without a side map.
 func (e *El) SetUserData(key string, v any) {
 	if v == nil {
-		delete(e.userData, key)
+		delete(e.ev().userData, key)
 		return
 	}
-	if e.userData == nil {
-		e.userData = map[string]any{}
+	if e.ev().userData == nil {
+		e.evMut().userData = map[string]any{}
 	}
-	e.userData[key] = v
+	e.ev().userData[key] = v
 }
 
 // UserData returns the value stored by SetUserData.
-func (e *El) UserData(key string) any { return e.userData[key] }
+func (e *El) UserData(key string) any { return e.ev().userData[key] }
 
 // ComputedStyle returns the element's last computed style (nil before its
 // first restyle).
@@ -316,7 +316,7 @@ func resolveState(el *El, hover, focus *El, resolve func(*El) *ComputedStyle) *C
 		for p := el; p != nil; p = p.inheritParent() {
 			addState(p)
 		}
-		for _, trigger := range el.stateTriggers {
+		for _, trigger := range el.lay().stateTriggers {
 			addState(trigger.el)
 		}
 		st.hover = nodeIn(st.hoverNodes, el.node)
@@ -330,7 +330,7 @@ func resolveState(el *El, hover, focus *El, resolve func(*El) *ComputedStyle) *C
 
 // SetOnStyle registers fn to run after every restyle of the element with
 // its computed style — map CSS onto native setters, read a --var.
-func (e *El) SetOnStyle(fn func(cs *ComputedStyle)) { e.onStyle = fn }
+func (e *El) SetOnStyle(fn func(cs *ComputedStyle)) { e.evMut().onStyle = fn }
 
 // SetOnLayout installs fn to run after every layout of the element, once its
 // own Bounds() and those of all its descendants — including out-of-flow
@@ -339,7 +339,7 @@ func (e *El) SetOnStyle(fn func(cs *ComputedStyle)) { e.onStyle = fn }
 // fit). fn runs inside the layout pass, so it must not mutate the tree
 // synchronously: defer any change with Window().AfterLayout, which lays out
 // again before the frame paints. nil removes it.
-func (e *El) SetOnLayout(fn func(*El)) { e.onLayout = fn }
+func (e *El) SetOnLayout(fn func(*El)) { e.evMut().onLayout = fn }
 
 func (e *El) runStyleHooks(cs *ComputedStyle) {
 	if cs == nil {
@@ -350,11 +350,11 @@ func (e *El) runStyleHooks(cs *ComputedStyle) {
 	if e.engine != nil && e.engine.root == e {
 		e.engine.applyTooltipStyle()
 	}
-	if def, ok := lookupElement(e.tag); ok && def.Apply != nil && e.canvasUser != nil {
-		def.Apply(e, e.canvasUser, cs)
+	if def, ok := lookupElement(e.tag); ok && def.Apply != nil && e.ctl().canvasUser != nil {
+		def.Apply(e, e.ctl().canvasUser, cs)
 	}
-	if e.onStyle != nil {
-		e.onStyle(cs)
+	if e.ev().onStyle != nil {
+		e.ev().onStyle(cs)
 	}
 }
 
@@ -363,15 +363,17 @@ func (e *El) runStyleHooks(cs *ComputedStyle) {
 // styling, sizes from CSS width/height (or w's own measure), and w paints
 // and handles events inside it. reactive/html's Leaf uses it.
 func (e *El) SetHostedWidget(w qui.Widget) {
-	e.hostsWidget = w != nil
-	e.canvasUser = w
-	e.canvasDraw = nil
+	e.ctlMut().hostsWidget = w != nil
+	e.ctlMut().canvasUser = w
+	if e.ctl().canvasDraw != nil {
+		e.ctlMut().canvasDraw = nil
+	}
 	e.markDirty()
 }
 
 // HostedWidget returns the widget set by SetHostedWidget / SetCanvas or a
 // custom element's backing widget.
-func (e *El) HostedWidget() qui.Widget { return e.canvasUser }
+func (e *El) HostedWidget() qui.Widget { return e.ctl().canvasUser }
 
 // CanvasContext is what a style-aware canvas paint callback receives.
 type CanvasContext struct {
@@ -426,7 +428,7 @@ func (hostFillLayout) Measure(children []qui.Widget, avail qui.Size) qui.Size {
 // (SetFlex on the widget, the native-tree idiom) keep doing so through its
 // host element, unless the stylesheet sets the element's flex.
 func (e *El) adoptHostedFlex(cs *ComputedStyle) {
-	w := e.canvasUser
+	w := e.ctl().canvasUser
 	if w == nil {
 		return
 	}

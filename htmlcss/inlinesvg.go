@@ -20,7 +20,7 @@ import (
 
 // isImg reports an element rendered through the image path: <img>, or an
 // inline <svg> drawn from its own subtree.
-func (e *El) isImg() bool { return e.tag == "img" || e.inlineSVG != nil || e.isImageInput() }
+func (e *El) isImg() bool { return e.tag == "img" || e.media().inlineSVG != nil || e.isImageInput() }
 
 // isImageInput reports an <input type=image>: an image button, rendered as
 // its image (HTML § 4.10.5.1.20), not an editable field.
@@ -36,37 +36,41 @@ func (e *El) buildInlineSVG(n *Node) {
 }
 
 func (e *El) setInlineSVGMarkup(markup string) {
-	if e.inlineSVGMarkup == markup {
+	if e.media().inlineSVGMarkup == markup {
 		return
 	}
-	e.inlineSVGMarkup = markup
+	e.mediaMut().inlineSVGMarkup = markup
 	doc := parseInlineSVG(markup)
-	e.inlineSVG = doc
-	e.inlineSVGFill, e.inlineSVGStroke = doc.Root.Style.Fill, doc.Root.Style.Stroke
-	e.imgSrc = "\x00reload"
+	e.mediaMut().inlineSVG = doc
+	e.mediaMut().inlineSVGFill, e.mediaMut().inlineSVGStroke = doc.Root.Style.Fill, doc.Root.Style.Stroke
+	if e.media().imgSrc != "\x00reload" {
+		e.mediaMut().imgSrc = "\x00reload"
+	}
 }
 
 // RefreshInlineSVG redraws an inline <svg> from its current subtree
 // (after a script changed it). No-op for other elements.
 func (e *El) RefreshInlineSVG() {
-	if e.inlineSVG == nil {
+	if e.media().inlineSVG == nil {
 		return
 	}
 	var b strings.Builder
 	writeSVGEl(&b, e, true)
-	if b.String() == e.inlineSVGMarkup {
+	if b.String() == e.media().inlineSVGMarkup {
 		return
 	}
-	old := e.inlineSVG
+	old := e.media().inlineSVG
 	e.setInlineSVGMarkup(b.String())
-	if si, ok := e.imgWidget.(*svgImage); ok && e.lastCS != nil && si.src == qui.VectorSource(old) && old.ViewBox == e.inlineSVG.ViewBox {
+	if si, ok := e.media().imgWidget.(*svgImage); ok && e.lastCS != nil && si.src == qui.VectorSource(old) && old.ViewBox == e.media().inlineSVG.ViewBox {
 		// The drawing changed, not its size (the svg element's own
 		// attributes restyle it through the usual path): swap the
 		// document in and repaint, as Chrome repaints an animated SVG
 		// without laying the page out.
 		e.inlineSVGPaints(e.lastCS)
-		si.src = e.inlineSVG
-		e.imgSrc = "\x00svg"
+		si.src = e.media().inlineSVG
+		if e.media().imgSrc != "\x00svg" {
+			e.mediaMut().imgSrc = "\x00svg"
+		}
 		si.Invalidate()
 		return
 	}
@@ -80,8 +84,8 @@ func (e *El) RefreshInlineSVG() {
 // inlineSVGPaints colors the inline drawing from its style: the text
 // color for currentColor, and the root's fill / stroke.
 func (e *El) inlineSVGPaints(cs *ComputedStyle) {
-	e.inlineSVG.SetColor(cs.Color)
-	fill, stroke := e.inlineSVGFill, e.inlineSVGStroke
+	e.media().inlineSVG.SetColor(cs.Color)
+	fill, stroke := e.media().inlineSVGFill, e.media().inlineSVGStroke
 	if value, ok := cs.raw["fill"]; ok {
 		if paint, err := svg.ParsePaint(value); err == nil {
 			fill = paint
@@ -92,14 +96,14 @@ func (e *El) inlineSVGPaints(cs *ComputedStyle) {
 			stroke = paint
 		}
 	}
-	e.inlineSVG.SetRootPaints(fill, stroke)
+	e.media().inlineSVG.SetRootPaints(fill, stroke)
 }
 
 // InlineSVGRoot returns the inline <svg> element e belongs to (e itself
 // or an ancestor), or nil.
 func (e *El) InlineSVGRoot() *El {
 	for p := e; p != nil; p = p.elParent {
-		if p.inlineSVG != nil {
+		if p.media().inlineSVG != nil {
 			return p
 		}
 	}
@@ -357,16 +361,16 @@ func SVGTagName(tag string) string { return svgTag(tag) }
 // The SVG renderer owns geometry, while CSS ownership and custom properties
 // come from the same scoped cascade as the surrounding HTML.
 func (e *El) refreshSVGStyles() {
-	if e.inlineSVG == nil || e.lastCS == nil {
+	if e.media().inlineSVG == nil || e.lastCS == nil {
 		return
 	}
 	var b strings.Builder
 	writeSVGEl(&b, e, true)
 	markup := b.String()
-	if markup == e.inlineStyledMarkup {
+	if markup == e.media().inlineStyledMarkup {
 		return
 	}
-	e.inlineStyledMarkup = markup
+	e.mediaMut().inlineStyledMarkup = markup
 	e.setInlineSVGMarkup(markup)
 	e.ensureImg(e.lastCS)
 	e.syncChildren()

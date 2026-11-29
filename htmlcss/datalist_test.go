@@ -36,12 +36,12 @@ func datalistField(t *testing.T) (*El, *widgets.Input, RenderResult) {
 func TestDatalistSuggestionsResolved(t *testing.T) {
 	el, _, _ := datalistField(t)
 	want := []string{"Paris", "Portland", "Berlin"}
-	if len(el.suggestions) != len(want) {
-		t.Fatalf("suggestions = %v, want %v", el.suggestions, want)
+	if len(el.ctl().suggestions) != len(want) {
+		t.Fatalf("suggestions = %v, want %v", el.ctl().suggestions, want)
 	}
 	for i := range want {
-		if el.suggestions[i] != want[i] {
-			t.Fatalf("suggestions = %v, want %v", el.suggestions, want)
+		if el.ctl().suggestions[i] != want[i] {
+			t.Fatalf("suggestions = %v, want %v", el.ctl().suggestions, want)
 		}
 	}
 }
@@ -87,8 +87,8 @@ func TestDatalistPopupOpensWhileTyping(t *testing.T) {
 	if !el.suggestOpen() {
 		t.Fatal("popup did not open while typing a matching prefix")
 	}
-	if len(el.suggestMatches) != 1 || el.suggestMatches[0] != "Portland" {
-		t.Errorf("matches = %v, want [Portland]", el.suggestMatches)
+	if len(el.ctl().suggestMatches) != 1 || el.ctl().suggestMatches[0] != "Portland" {
+		t.Errorf("matches = %v, want [Portland]", el.ctl().suggestMatches)
 	}
 	in.SetText("zzz")
 	in.NotifyTextChanged()
@@ -108,20 +108,20 @@ func TestDatalistKeyboardNavigation(t *testing.T) {
 	if !key(qui.KeyDown) || !el.suggestOpen() {
 		t.Fatal("ArrowDown should open the suggestion list")
 	}
-	if el.suggestIdx != -1 {
-		t.Fatalf("opening should highlight nothing, got %d", el.suggestIdx)
+	if el.ctl().suggestIdx != -1 {
+		t.Fatalf("opening should highlight nothing, got %d", el.ctl().suggestIdx)
 	}
 	key(qui.KeyDown)
-	if el.suggestIdx != 0 {
-		t.Fatalf("first ArrowDown highlight = %d, want 0", el.suggestIdx)
+	if el.ctl().suggestIdx != 0 {
+		t.Fatalf("first ArrowDown highlight = %d, want 0", el.ctl().suggestIdx)
 	}
 	key(qui.KeyUp) // wraps to the end
-	if el.suggestIdx != len(el.suggestMatches)-1 {
-		t.Fatalf("ArrowUp from the top should wrap, got %d", el.suggestIdx)
+	if el.ctl().suggestIdx != len(el.ctl().suggestMatches)-1 {
+		t.Fatalf("ArrowUp from the top should wrap, got %d", el.ctl().suggestIdx)
 	}
 	key(qui.KeyDown) // wraps back to 0
-	if el.suggestIdx != 0 {
-		t.Fatalf("ArrowDown from the end should wrap, got %d", el.suggestIdx)
+	if el.ctl().suggestIdx != 0 {
+		t.Fatalf("ArrowDown from the end should wrap, got %d", el.ctl().suggestIdx)
 	}
 
 	if !key(qui.KeyEnter) {
@@ -204,7 +204,7 @@ func TestDatalistPopupMatchesFieldWidth(t *testing.T) {
 	if !el.suggestOpen() {
 		t.Fatal("popup should be open")
 	}
-	list := el.suggestPopup.Content
+	list := el.ctl().suggestPopup.Content
 	if got := list.Bounds().W; got != field.W {
 		t.Errorf("list width = %v, want the field width %v", got, field.W)
 	}
@@ -223,7 +223,7 @@ func TestNoDatalistNoSuggestions(t *testing.T) {
 	in := backingInput(t, el)
 	in.SetText("anything")
 	in.NotifyTextChanged()
-	if len(el.suggestions) != 0 || el.suggestOpen() {
+	if len(el.ctl().suggestions) != 0 || el.suggestOpen() {
 		t.Error("a field without `list` must not autocomplete")
 	}
 }
@@ -241,11 +241,11 @@ func TestDatalistLongListScrolls(t *testing.T) {
 	el.SetSuggestions(items)
 	in.SetFocused(true)
 	el.handleSuggestKey(qui.NewKeyEvent(qui.EventKeyDown, qui.KeyDown, 0))
-	if !el.suggestOpen() || !el.suggestPopup.Scrolls() {
+	if !el.suggestOpen() || !el.ctl().suggestPopup.Scrolls() {
 		t.Fatal("a 60-row list should open scrolling")
 	}
 	win.DrainJobsForTest()
-	list := el.suggestPopup.Bounds() // the content inside scrolls at full height
+	list := el.ctl().suggestPopup.Bounds() // the content inside scrolls at full height
 	if list.Y < 0 || list.Y+list.H > 300 || list.X+list.W > 400 {
 		t.Errorf("list %+v leaves the 400x300 window", list)
 	}
@@ -255,13 +255,13 @@ func TestDatalistLongListScrolls(t *testing.T) {
 	// ↑ from nothing wraps to the last row: it must come into view.
 	el.handleSuggestKey(qui.NewKeyEvent(qui.EventKeyDown, qui.KeyUp, 0))
 	win.DrainJobsForTest()
-	if off := el.suggestPopup.ScrollOffset(); off < 60*20 { // most of 60 rows of ~26px
+	if off := el.ctl().suggestPopup.ScrollOffset(); off < 60*20 { // most of 60 rows of ~26px
 		t.Fatalf("last row highlighted, scroll = %v", off)
 	}
 	// ↑ again: the rebuilt list keeps its place instead of jumping to the top.
 	el.handleSuggestKey(qui.NewKeyEvent(qui.EventKeyDown, qui.KeyUp, 0))
 	win.DrainJobsForTest()
-	if el.suggestPopup.ScrollOffset() == 0 {
+	if el.ctl().suggestPopup.ScrollOffset() == 0 {
 		t.Error("the offset was lost on rebuild")
 	}
 }

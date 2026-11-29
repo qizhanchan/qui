@@ -73,8 +73,8 @@ func TestUnusedInheritedVariableKeepsMeasuredWidgets(t *testing.T) {
 func TestInheritedVariableCanCreateGeneratedContent(t *testing.T) {
 	_, body, _, _, p1, _, _, _ := scopedFixture(t, `p::after{content:var(--suffix, none)}`)
 	body.SetAttr("style", `--suffix:"visible"`)
-	if p1.paText != "visible" {
-		t.Fatalf("variable change skipped a previously absent pseudo-element: %q", p1.paText)
+	if p1.gen().paText != "visible" {
+		t.Fatalf("variable change skipped a previously absent pseudo-element: %q", p1.gen().paText)
 	}
 }
 

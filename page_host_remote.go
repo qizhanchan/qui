@@ -7,10 +7,9 @@ import (
 )
 
 // Remote pages (q-browser RFC 0009): a PageHost whose page runs in another
-// process. The page side is an ordinary PageHost on a PageThread there
-// (PageHostConfig.NoScrollLayers: its scrollers paint into the frame, no
-// layer crosses the process boundary); a transport takes its compositor
-// frames (TakeCompositorFrame), ships the changed tiles, and feeds input
+// process. The page side is an ordinary PageHost on a PageThread there; a
+// transport takes its compositor frames (TakeCompositorFrame), ships the
+// changed tiles of the frame and of its scroll layers, and feeds input
 // back through ApplyInput. The host side is NewRemotePageHost: a PageHost
 // without a thread or Window, whose frames arrive through CommitRemoteFrame
 // and whose input goes out through a PageLink. A PageView shows either the
@@ -154,10 +153,22 @@ type RemoteFrame struct {
 	Tiles        []RemoteTile
 	ChangedRects []image.Rectangle
 	Meta         PageMeta
-	// Layers are the page's scroll layers (no holes: the frame holds their
-	// content; tiles TileSize square at most, Keys comparable values the
-	// transport maps back).
+	// Layers are the page's scroll layers, as an in-process page commits
+	// them — hole layers included (RFC 0007 C3): the host composites a hole
+	// layer's tiles under the frame on every frame, so a remote page scrolls
+	// on the same path as a page thread's. Tiles are TileSize square at
+	// most; Keys are comparable values the transport maps back. Backdrops
+	// and cover layers' backdrops carry filters the transport rebuilt from
+	// data. OverlayKeys name draws of Draws.
 	Layers []ScrollLayerFrame
+	// Draws are the page's overlay draws as data (PageRetainedDraw.Scene;
+	// the host makes Draw from it) — with DrawsSet the whole list, in place
+	// of the one before; without it the draws stay as they are. Keys, and
+	// the keys of the scenes' bitmaps, are comparable values of the
+	// transport. Forget lists keys of either kind whose textures can go.
+	Draws    []PageRetainedDraw
+	DrawsSet bool
+	Forget   []any
 }
 
 // CommitRemoteFrame installs a frame of a remote page and tells its view.
@@ -222,7 +233,7 @@ func (h *PageHost) CommitRemoteFrame(f RemoteFrame) bool {
 	bounds := image.Rectangle{Max: f.Size}
 	h.layers = h.layers[:0:0]
 	for _, l := range f.Layers {
-		if l.Hole || l.TileSize <= 0 || l.TileSize > 1024 || !l.Viewport.In(bounds) {
+		if l.TileSize <= 0 || l.TileSize > 1024 || !l.Viewport.In(bounds) || l.Viewport.Empty() {
 			continue // not something a remote page may ask the host to draw
 		}
 		ok := true
@@ -233,7 +244,11 @@ func (h *PageHost) CommitRemoteFrame(f RemoteFrame) bool {
 			}
 		}
 		if ok {
-			l.Backdrops, l.CoverLayers, l.OverlayKeys = nil, nil, nil
+			if len(l.OverlayKeys) > 16 {
+				l.OverlayKeys = l.OverlayKeys[:16]
+			}
+			l.Backdrops = remoteBackdrops(l.Backdrops, l.Viewport)
+			l.CoverLayers = remoteCoverLayers(l.CoverLayers, bounds)
 			h.layers = append(h.layers, l)
 		}
 	}
@@ -242,11 +257,88 @@ func (h *PageHost) CommitRemoteFrame(f RemoteFrame) bool {
 			h.pending.add(r)
 		}
 	}
+	if f.DrawsSet {
+		h.draws = remoteDraws(f.Draws, bounds)
+		h.drawsSeq++
+	}
+	if len(f.Forget) > 0 && len(h.forgetPending) < 1<<16 {
+		h.forgetPending = append(h.forgetPending, f.Forget...)
+	}
 	h.meta = f.Meta
 	h.seq++
+	if debugRemotePage {
+		empty := 0
+		for _, t := range f.Tiles {
+			if t.Empty {
+				empty++
+			}
+		}
+		comp := 0
+		for _, l := range h.layers {
+			if l.Composited {
+				comp++
+			}
+		}
+		logRemote("frame %d size=%v tiles=%d (empty %d) rects=%d layers=%d (composited %d)", h.seq, f.Size, len(f.Tiles), empty, len(f.ChangedRects), len(h.layers), comp)
+	}
 	h.frameMu.Unlock()
 	h.notifyFrame()
 	return true
+}
+
+// remoteDraws keeps the overlay draws a remote page may ask the host to
+// run: described as data, bounded, and showing nowhere but inside the
+// page's frame — the host draws them over its own window.
+func remoteDraws(ds []PageRetainedDraw, bounds image.Rectangle) []PageRetainedDraw {
+	var out []PageRetainedDraw
+	for _, d := range ds {
+		sc := d.Scene
+		if d.Key == nil || len(out) >= 64 || !sc.valid() {
+			continue
+		}
+		area := image.Rectangle{}
+		for i := range sc.Layers {
+			sc.Layers[i].Clip = sc.Layers[i].Clip.Intersect(bounds)
+			area = area.Union(sc.Layers[i].Clip)
+		}
+		if area.Empty() {
+			continue
+		}
+		out = append(out, PageRetainedDraw{Key: d.Key, Bounds: pixelRect(area), Draw: sc.Draw, Scene: sc})
+	}
+	return out
+}
+
+// remoteBackdrops keeps the backdrop filters a remote page may ask the
+// host to run: a filter over a non-empty rectangle inside within.
+func remoteBackdrops(bds []ScrollCoverBackdrop, within image.Rectangle) []ScrollCoverBackdrop {
+	var out []ScrollCoverBackdrop
+	for _, bd := range bds {
+		if bd.Filter == nil || bd.Rect.Empty() || !bd.Rect.In(within) || len(out) >= 16 {
+			continue
+		}
+		// The transport bounds the filters it rebuilds; a plain blur is
+		// checked here too, since its cost grows with its radius.
+		if bf, ok := bd.Filter.(BlurImageFilter); ok && !(bf.Radius > 0 && bf.Radius <= 512) {
+			continue
+		}
+		out = append(out, bd)
+	}
+	return out
+}
+
+// remoteCoverLayers keeps the cover layers a remote page may ask the host
+// to composite: an image of exactly its rectangle's size inside bounds.
+func remoteCoverLayers(cls []ScrollCoverLayer, bounds image.Rectangle) []ScrollCoverLayer {
+	var out []ScrollCoverLayer
+	for _, cl := range cls {
+		if cl.Image == nil || cl.Rect.Empty() || !cl.Rect.In(bounds) || cl.Image.Bounds() != (image.Rectangle{Max: cl.Rect.Size()}) {
+			continue
+		}
+		cl.Backdrops = remoteBackdrops(cl.Backdrops, cl.Rect)
+		out = append(out, cl)
+	}
+	return out
 }
 
 // SetRemoteCursor records the pointer shape a remote page asked for.

@@ -34,6 +34,7 @@ type compositorThread struct {
 // notePresented records that the UI thread presented a frame now.
 func (w *Window) notePresented(now time.Time) {
 	w.lastPresent.Store(now.UnixNano())
+	fpsNotePresent(w, now)
 }
 
 // syncCompositorThread starts or stops the compositor thread after a

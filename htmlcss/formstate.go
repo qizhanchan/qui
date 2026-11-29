@@ -103,9 +103,9 @@ func buttonType(n *Node) string {
 func controlValue(n *Node) string {
 	if e := n.live; e != nil {
 		if e.isColorInput() {
-			return e.colorValue
+			return e.ctl().colorValue
 		}
-		switch e.backing.(type) {
+		switch e.ctl().backing.(type) {
 		case *widgets.Input, *widgets.TextArea, *widgets.Slider:
 			return e.InputValue()
 		}
@@ -272,7 +272,7 @@ func selectDisplaySize(sel *Node) int {
 // selected attribute, else (display size 1) the first enabled option.
 func selectedOption(sel *Node) *Node {
 	rows := selectRows(sel)
-	if e := sel.live; e != nil && len(e.selectItems) == len(rows) {
+	if e := sel.live; e != nil && len(e.ctl().selectItems) == len(rows) {
 		if i := e.SelectedIndex(); i >= 0 && i < len(rows) && rows[i] != nil {
 			return rows[i]
 		}
@@ -865,8 +865,8 @@ func (eng *StyleEngine) usesFormState() bool {
 // textEdited is the backing text control's change hook: the author's
 // input handler, datalist re-filtering, and form-state restyles.
 func (e *El) textEdited(s string) {
-	if e.onInput != nil {
-		e.onInput(s)
+	if e.ev().onInput != nil {
+		e.ev().onInput(s)
 	}
 	e.refreshSuggestions(s)
 	e.valueChanged()

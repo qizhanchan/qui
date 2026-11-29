@@ -141,6 +141,31 @@ func (s *ScrollView) cacheLayers() []cacheLayer {
 	return s.layerCovers(out)
 }
 
+// paintedLayers is cacheLayers as of the frame last painted: what a commit
+// describes. Finding what paints over each layer records a draw of the
+// content (layerCovers), and a page whose animations run on its host's
+// compositor commits after every step without painting — sixty times a
+// second for a marquee — so the answer is kept until the next paint, the
+// only thing that can show a change of it.
+func (s *ScrollView) paintedLayers() []cacheLayer {
+	win := s.Window()
+	seq := win.PaintSeq()
+	if s.layersMemoOK && s.layersMemoSeq == seq {
+		for _, l := range s.layersMemo {
+			if l.box.Window() != win || !l.box.animLayer {
+				return s.rememberLayers(s.cacheLayers(), seq)
+			}
+		}
+		return s.layersMemo
+	}
+	return s.rememberLayers(s.cacheLayers(), seq)
+}
+
+func (s *ScrollView) rememberLayers(layers []cacheLayer, seq uint64) []cacheLayer {
+	s.layersMemo, s.layersMemoSeq, s.layersMemoOK = layers, seq, true
+	return layers
+}
+
 // layerFor checks b's path to the content: nothing on it may transform
 // (beyond translations), apply an effect or clip other than to a
 // rectangle. It collects the clip and the translation.

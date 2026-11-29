@@ -34,7 +34,7 @@ func TestInlineSVGCurrentColorPaint(t *testing.T) {
 	s := res.ByID["s"].(*El)
 	assertColor := func(want qui.Color) {
 		t.Helper()
-		img := s.inlineSVG.Rasterize(20, 20, qui.Color{})
+		img := s.media().inlineSVG.Rasterize(20, 20, qui.Color{})
 		for _, x := range []int{5, 15} {
 			r, g, b, a := img.At(x, 10).RGBA()
 			if a < 65000 || absf(float32(r)/65535-want.R) > .01 || absf(float32(g)/65535-want.G) > .01 || absf(float32(b)/65535-want.B) > .01 {
@@ -177,7 +177,7 @@ func TestInlineSVGRootCSSPaint(t *testing.T) {
 	s := res.ByID["s"].(*El)
 	check := func(want float32) {
 		t.Helper()
-		r, _, _, _ := s.inlineSVG.Rasterize(20, 20, qui.Color{}).At(10, 10).RGBA()
+		r, _, _, _ := s.media().inlineSVG.Rasterize(20, 20, qui.Color{}).At(10, 10).RGBA()
 		if absf(float32(r)/65535-want) > .01 {
 			t.Fatalf("CSS SVG paint got %v want %v", r, want)
 		}

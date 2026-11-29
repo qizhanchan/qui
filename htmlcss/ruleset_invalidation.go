@@ -376,8 +376,9 @@ func (eng *StyleEngine) ruleSetApplyOpts(oldSheet, nextSheet, removed, added *St
 			walk(k)
 		}
 	}
-	for r := range eng.roots {
+	eng.eachRoot(func(r *El) bool {
 		walk(r)
-	}
+		return true
+	})
 	return true, ""
 }

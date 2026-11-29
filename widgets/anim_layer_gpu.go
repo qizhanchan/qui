@@ -71,6 +71,12 @@ type gpuLayerSet struct {
 	// the 2D frame draws the layers there itself, under what covers them.
 	covers    []image.Rectangle
 	coversWin []Rect
+	// described: the canvas takes the set as data (OverlayScene): the host
+	// is in another process, and draw never runs here. scene is the
+	// description of sceneOf, the commit it was made from.
+	described bool
+	scene     *OverlayScene
+	sceneOf   *layerCommit
 }
 
 type gpuLayer struct {
@@ -115,7 +121,13 @@ type gpuCapture struct {
 // Window.RequestGPURedraw, not a repaint.
 func (b *Box) GPULayerFollows() bool {
 	gl := b.gpuLayer
-	if gl == nil || gl.set.s.gpuSet != gl.set || time.Since(time.Unix(0, gl.set.ranAt.Load())) > gpuLayerStale {
+	if gl == nil || gl.set.s.gpuSet != gl.set {
+		return false
+	}
+	set := gl.set
+	// A described set's draw runs in the host's process: nothing here
+	// tells when it last ran.
+	if !set.described && time.Since(time.Unix(0, set.ranAt.Load())) > gpuLayerStale {
 		return false
 	}
 	// The textures hold the children as captured: an effect of the box's
@@ -123,8 +135,71 @@ func (b *Box) GPULayerFollows() bool {
 	if op := b.Style().Opacity; op > 0 && op < 1 || b.Filter != nil || b.ClipPath != nil || b.Mask != nil {
 		return false
 	}
-	_, _, ok := gl.offset()
+	dx, dy, ok := gl.offset()
+	if ok && set.described {
+		gl.recaptureBefore(dx, dy)
+	}
 	return ok
+}
+
+// recaptureBefore asks for a new capture when the layer, moved by (dx,
+// dy), is about to show past the children captured for it. A described
+// set's draw runs in the host's process and cannot say so (gpuLayerSet.draw
+// does, for one drawn in this process), and the box's animator, which
+// calls this, is polled only a few times a second once nothing paints: so
+// the layer's curve is followed ahead to the moment the capture stops
+// covering it. A motion that runs out of captured children smoothly (a
+// marquee's row) is captured again a little before that; one that jumps
+// there (the row starting over) can only be captured once it has jumped,
+// and the window is ticked at that very moment.
+func (gl *gpuLayer) recaptureBefore(dx, dy float32) {
+	set := gl.set
+	if gl.clip.Empty() || set.recapture.Load() {
+		return
+	}
+	covered := func(dx, dy float32) bool {
+		moved := gl.interest.Add(image.Pt(int(math.Round(float64(dx))), int(math.Round(float64(dy)))))
+		return gl.clip.In(moved.Inset(1))
+	}
+	if !covered(dx, dy) {
+		set.requestRepaint()
+		return
+	}
+	var cl *committedLayer
+	if cm := set.commit.Load(); cm != nil {
+		for i := range cm.layers {
+			if cm.layers[i].gl == gl {
+				cl = &cm.layers[i]
+			}
+		}
+	}
+	if cl == nil || cl.curve == nil {
+		return
+	}
+	now := time.Now()
+	const step, horizon, lead = 16 * time.Millisecond, 600 * time.Millisecond, 300 * time.Millisecond
+	for d := step; d <= horizon; d += step {
+		fx, fy, ok := cl.offset(now.Add(d), false)
+		if !ok {
+			return // the animation ends there: its owner takes the layer back
+		}
+		if covered(fx, fy) {
+			continue
+		}
+		// A capture made now covers the layer around where it is now: it
+		// helps when the layer is still near here at that moment.
+		near := math.Abs(float64(fx-dx)) < float64(gl.clip.Dx())/2 && math.Abs(float64(fy-dy)) < float64(gl.clip.Dy())/2
+		switch {
+		case near && d <= lead:
+			set.requestRepaint()
+		case near:
+			set.win.RequestTickAt(now.Add(d - lead))
+		default:
+			set.win.RequestTickAt(now.Add(d))
+		}
+		return
+	}
+	set.win.RequestTickAt(now.Add(horizon - lead))
 }
 
 // offset is how far, in device pixels, the box's tiles must move from
@@ -167,7 +242,10 @@ func (s *ScrollView) drawGPULayers(canvas Canvas, effClip, vp Rect, layers []cac
 	}
 	// A page window's canvas takes only draws its host may run on another
 	// thread (RFC 0005 P3): every layer must move by a curve of time.
-	compOnly := false
+	compOnly, described := false, false
+	if dc, ok := canvas.(interface{ DescribedOverlays() bool }); ok && dc.DescribedOverlays() {
+		described = true
+	}
 	if co, ok := canvas.(interface{ CompositorOnly() bool }); ok && co.CompositorOnly() {
 		compOnly = true
 		for _, l := range layers {
@@ -204,6 +282,19 @@ func (s *ScrollView) drawGPULayers(canvas Canvas, effClip, vp Rect, layers []cac
 		set.bounds = set.bounds.Union(gl.clip)
 	}
 	s.collectCovers(set)
+	// With every layer's motion a curve of time, the draw reads nothing
+	// but its commit: another thread may run it.
+	curved := set.publish()
+	if described {
+		// The host is in another process: the set crosses as data or not at
+		// all.
+		set.described = true
+		if set.describe() == nil {
+			gpuLayerFallback("cannot be described as data")
+			s.dropGPULayers()
+			return false
+		}
+	}
 	if old := s.gpuSet; old != nil {
 		for _, gl := range old.layers {
 			if gl.box.gpuLayer == gl {
@@ -222,8 +313,8 @@ func (s *ScrollView) drawGPULayers(canvas Canvas, effClip, vp Rect, layers []cac
 	}
 	b := set.bounds
 	area := Rect{X: float32(b.Min.X), Y: float32(b.Min.Y), W: float32(b.Dx()), H: float32(b.Dy())}
-	// With every layer's motion a curve of time, the draw reads nothing
-	// but its commit: another thread may run it. In this window that is the
+	// A draw that reads nothing but its commit may run on another thread.
+	// In this window that is the
 	// compositor thread, which must leave a partly covered set alone — the
 	// 2D frame under the covers is repainted by the UI thread every frame,
 	// and the two would drift apart. A page window's draws are run by its
@@ -232,7 +323,6 @@ func (s *ScrollView) drawGPULayers(canvas Canvas, effClip, vp Rect, layers []cac
 	// queued as a plain overlay draw was dropped there and the layer showed
 	// only where something covered it — a marquee cut off below a sticky
 	// header's shadow.
-	curved := set.publish()
 	if cc, ok := canvas.(CompositorOverlayCanvas); ok && curved && (compOnly || len(set.covers) == 0) {
 		cc.QueueCompositorOverlayDraw(s, area, set.draw)
 	} else {
@@ -493,6 +583,54 @@ func (set *gpuLayerSet) draw(c Compositor) {
 	}
 }
 
+// DescribeOverlay implements OverlayDescriber: the ScrollView is the key of
+// its layers' overlay draw.
+func (s *ScrollView) DescribeOverlay() *OverlayScene {
+	if s.gpuSet == nil {
+		return nil
+	}
+	return s.gpuSet.describe()
+}
+
+// describe is the set's draw as data, from its published commit: every
+// layer's bitmaps and its offset sampled over a period of its curve. Nil
+// when a layer has no curve, or its curve leaves a plain move of the layer
+// somewhere in the period. The same pointer until the next publish.
+func (set *gpuLayerSet) describe() *OverlayScene {
+	cm := set.commit.Load()
+	if cm == nil {
+		return nil
+	}
+	if set.sceneOf == cm {
+		return set.scene
+	}
+	set.sceneOf, set.scene = cm, nil
+	sc := &OverlayScene{Covers: slices.Clone(set.covers)}
+	for i := range cm.layers {
+		cl := &cm.layers[i]
+		gl := cl.gl
+		if cl.curve == nil || cl.timing.Period <= 0 {
+			return nil
+		}
+		m, ok := SampleSceneMotion(cl.timing.Start, cl.timing.Period, cl.timing.Total, func(t time.Time) (float32, float32, bool) {
+			return cl.offset(t, false)
+		})
+		if !ok {
+			return nil
+		}
+		l := SceneLayer{Clip: gl.clip, Interest: gl.interest, Motion: m}
+		for _, tl := range cl.tiles {
+			if tl.img == nil || len(tl.img.Pix) == 0 {
+				continue // not rasterized yet: the next publish brings it
+			}
+			l.Tiles = append(l.Tiles, SceneTile{Key: tl.cr, Ver: tl.ver, Pix: tl.img, At: tl.at})
+		}
+		sc.Layers = append(sc.Layers, l)
+	}
+	set.scene = sc
+	return sc
+}
+
 // layerCommit is a published snapshot of a gpuLayerSet's layers.
 type layerCommit struct {
 	layers []committedLayer
@@ -504,6 +642,7 @@ type committedLayer struct {
 	// curve samples the box's transform at a time (Box.SetCompositorCurve);
 	// bounds and visual are what it is resolved against.
 	curve  func(time.Time) (*BoxTransform, bool)
+	timing CurveTiming
 	bounds Rect
 	visual Matrix
 	// frozen is the box's offset at publish, for a layer without a curve
@@ -520,7 +659,7 @@ func (set *gpuLayerSet) publish() bool {
 	safe := len(set.layers) > 0
 	for i, gl := range set.layers {
 		b := gl.box
-		cl := committedLayer{gl: gl, tiles: slices.Clone(gl.tiles), curve: b.compCurve, bounds: b.Bounds(), visual: IdentityMatrix()}
+		cl := committedLayer{gl: gl, tiles: slices.Clone(gl.tiles), curve: b.compCurve, timing: b.compTiming, bounds: b.Bounds(), visual: IdentityMatrix()}
 		if b.VisualTransform != nil {
 			cl.visual = boxTransformMatrix(cl.bounds, b.VisualTransform)
 		}
@@ -560,14 +699,22 @@ func (cl *committedLayer) offset(t time.Time, onUI bool) (float32, float32, bool
 	return float32(dx), float32(dy), true
 }
 
+// CurveTiming is when a compositor curve repeats: from Start every Period,
+// over Total in all (0: without end). With it the curve can be sampled
+// into data for a host in another process (OverlayScene).
+type CurveTiming struct {
+	Start         time.Time
+	Period, Total time.Duration
+}
+
 // SetCompositorCurve gives the box's transform as a pure function of time
 // (a running CSS animation's keyframes and timing, captured), or nil. With
 // one, a GPU-composited layer of the box can be moved by the compositor
 // thread while the UI thread is busy (RFC 0004 R4). fn must not read
-// mutable state; it may be called on any thread.
-func (b *Box) SetCompositorCurve(fn func(time.Time) (*BoxTransform, bool)) {
+// mutable state; it may be called on any thread. tm says how it repeats.
+func (b *Box) SetCompositorCurve(fn func(time.Time) (*BoxTransform, bool), tm CurveTiming) {
 	had := b.compCurve != nil
-	b.compCurve = fn
+	b.compCurve, b.compTiming = fn, tm
 	if gl := b.gpuLayer; gl != nil && gl.set.s.gpuSet == gl.set {
 		gl.set.publish()
 		if had && fn == nil {

@@ -53,7 +53,7 @@ func TestBackgroundImageURLSetsShader(t *testing.T) {
 	css := `#hero { background-image: url(` + tinyPNGDataURI(t) + `); }`
 	res := RenderDoc(`<body><div id="hero">x</div></body>`, css, Options{})
 	el := res.ByID["hero"].(*El)
-	if el.bgImg == nil {
+	if el.media().bgImg == nil {
 		t.Fatal("background-image url() should load an image")
 	}
 	if el.Box.BackgroundShader == nil {
@@ -140,8 +140,8 @@ func TestBeforeAfterContent(t *testing.T) {
 	res := RenderDoc(`<body><span id="s">core</span></body>`,
 		`#s::before{content:"[";} #s::after{content:"]";}`, Options{})
 	el := res.ByID["s"].(*El)
-	if el.pbText != "[" || el.paText != "]" {
-		t.Fatalf("pseudo content = before %q after %q, want [ and ]", el.pbText, el.paText)
+	if el.gen().pbText != "[" || el.gen().paText != "]" {
+		t.Fatalf("pseudo content = before %q after %q, want [ and ]", el.gen().pbText, el.gen().paText)
 	}
 	// The generated content folds into a single inline run with the text.
 	res.Root.Layout(qui.Rect{X: 0, Y: 0, W: 300, H: 100})
@@ -163,11 +163,11 @@ func TestBeforeAfterAttrContent(t *testing.T) {
 	res := RenderDoc(`<body><a id="s" href="https://x" data-label="Docs">core</a></body>`,
 		`#s::before{content:attr(data-label) ": ";} #s::after{content:" (" attr(href) ")";}`, Options{})
 	el := res.ByID["s"].(*El)
-	if el.pbText != "Docs: " {
-		t.Errorf("::before attr content = %q, want %q", el.pbText, "Docs: ")
+	if el.gen().pbText != "Docs: " {
+		t.Errorf("::before attr content = %q, want %q", el.gen().pbText, "Docs: ")
 	}
-	if el.paText != " (https://x)" {
-		t.Errorf("::after attr content = %q, want %q", el.paText, " (https://x)")
+	if el.gen().paText != " (https://x)" {
+		t.Errorf("::after attr content = %q, want %q", el.gen().paText, " (https://x)")
 	}
 }
 

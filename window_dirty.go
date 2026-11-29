@@ -62,13 +62,12 @@ func (w *Window) resetDirty() {
 	// (widgets/scroll_cache.go prepares tiles beyond the window): keep it
 	// for the next painted frame.
 	if !w.contentPainted && !w.contentDirtyAll {
+		// Merged past maxContentDirty, like a frame's own list: counted as
+		// "everything" instead, an animation below the fold (a few frames
+		// of it fill the list) made the next painted frame rasterize every
+		// content tile of the window again.
 		for i, r := range w.contentDirty {
-			if len(w.contentCarry) >= maxContentDirty {
-				w.contentCarryAll = true
-				break
-			}
-			w.contentCarry = append(w.contentCarry, r)
-			w.contentCarryOwners = append(w.contentCarryOwners, w.contentOwners[i])
+			w.contentCarry, w.contentCarryOwners = addContentDamage(w.contentCarry, w.contentCarryOwners, r, w.contentOwners[i])
 		}
 	} else if !w.contentPainted && w.contentDirtyAll {
 		w.contentCarryAll = true
@@ -134,22 +133,26 @@ func (w *Window) noteContentDirtyOwned(r Rect, o damageOwner) {
 	if w.contentDirtyAll || r.IsEmpty() {
 		return
 	}
-	for i, d := range w.contentDirty {
-		if rectContains(d, r) && (w.contentOwners[i] == o || !w.contentOwners[i].known) {
-			return
+	w.contentDirty, w.contentOwners = addContentDamage(w.contentDirty, w.contentOwners, r, o)
+}
+
+// addContentDamage adds r (owner o) to a content-damage list of at most
+// maxContentDirty rectangles.
+func addContentDamage(rects []Rect, owners []damageOwner, r Rect, o damageOwner) ([]Rect, []damageOwner) {
+	for i, d := range rects {
+		if rectContains(d, r) && (owners[i] == o || !owners[i].known) {
+			return rects, owners
 		}
 	}
-	if len(w.contentDirty) < maxContentDirty {
-		w.contentDirty = append(w.contentDirty, r)
-		w.contentOwners = append(w.contentOwners, o)
-		return
+	if len(rects) < maxContentDirty {
+		return append(rects, r), append(owners, o)
 	}
 	// Merge r into the rectangle of the same owner whose union with it
 	// grows least; with none, into any, which then belongs to every
 	// layer. The list still covers every damaged pixel.
 	best, bestGrow, same := 0, float32(-1), false
-	for i, d := range w.contentDirty {
-		ownerMatch := w.contentOwners[i] == o
+	for i, d := range rects {
+		ownerMatch := owners[i] == o
 		if same && !ownerMatch {
 			continue
 		}
@@ -159,10 +162,11 @@ func (w *Window) noteContentDirtyOwned(r Rect, o damageOwner) {
 			best, bestGrow, same = i, grow, ownerMatch
 		}
 	}
-	w.contentDirty[best] = w.contentDirty[best].Union(r)
+	rects[best] = rects[best].Union(r)
 	if !same {
-		w.contentOwners[best] = damageOwner{}
+		owners[best] = damageOwner{}
 	}
+	return rects, owners
 }
 
 // InvalidateCompositeRect marks r for repainting without marking its

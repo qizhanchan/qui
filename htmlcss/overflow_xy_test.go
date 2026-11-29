@@ -23,10 +23,10 @@ func overflowXY(t *testing.T, overflow string) float32 {
 	sz := res.Root.Measure(qui.Size{W: 640})
 	res.Root.Layout(qui.Rect{W: 640, H: max(sz.H, 480)})
 	box, ok := res.ByID["box"].(*El)
-	if !ok || box.scrollView == nil {
+	if !ok || box.scr().scrollView == nil {
 		t.Fatalf("%s: #box is not a scroll container", overflow)
 	}
-	return box.scrollView.MaxScrollX()
+	return box.scr().scrollView.MaxScrollX()
 }
 
 // `overflow: auto` scrolls both axes; `overflow-y: auto` alone does too

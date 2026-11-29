@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/qizhanchan/qui/internal/gfx"
 	xdraw "golang.org/x/image/draw"
@@ -26,10 +27,23 @@ import (
 // next quarter-octave scale at or above the one they are drawn at, as
 // premultiplied RGBA; later draws at that scale reuse it. The cache is a
 // process-wide LRU bounded by bytes. QUI_IMAGE_SCALE_CACHE=0 disables it.
+//
+// A copy nothing has drawn for imageScaleIdle is dropped: once a page's
+// tiles are rasterized its pictures are not sampled again until something
+// repaints them, and a page at rest (every background tab) held tens of
+// megabytes of copies for a raster that may never come. The next draw
+// makes the copy again — from the encoded bytes, for a deferred image
+// (gfx.DeferredImage), which is the price: a decode on the raster path.
+// Two rasters that need the same copy at once make it once (inflight).
 
 var imageScaleCacheOff = os.Getenv("QUI_IMAGE_SCALE_CACHE") == "0"
 
 const imageScaleCacheBudget = 128 << 20
+
+var (
+	imageScaleIdle  = 60 * time.Second // var for tests
+	imageScaleSweep = 15 * time.Second
+)
 
 type scaledKey struct {
 	img    image.Image
@@ -37,16 +51,58 @@ type scaledKey struct {
 }
 
 type scaledEntry struct {
-	key scaledKey
-	img *image.RGBA
+	key  scaledKey
+	img  *image.RGBA
+	used time.Time
 }
 
 var scaledCache = struct {
 	sync.Mutex
-	lru   *list.List // front = most recent
-	items map[scaledKey]*list.Element
-	bytes int
-}{lru: list.New(), items: map[scaledKey]*list.Element{}}
+	lru      *list.List // front = most recent
+	items    map[scaledKey]*list.Element
+	bytes    int
+	inflight map[scaledKey]chan struct{} // copies being made
+	sweeping bool                        // the idle sweep's timer is armed
+}{lru: list.New(), items: map[scaledKey]*list.Element{}, inflight: map[scaledKey]chan struct{}{}}
+
+// touchScaled notes a use of el. Called locked.
+func touchScaled(el *list.Element) *image.RGBA {
+	e := el.Value.(*scaledEntry)
+	e.used = time.Now()
+	scaledCache.lru.MoveToFront(el)
+	return e.img
+}
+
+// sweepScaled is the idle sweep's timer: it drops the copies nothing drew
+// for imageScaleIdle, and runs again while any are left.
+func sweepScaled() {
+	c := &scaledCache
+	c.Lock()
+	defer c.Unlock()
+	dropIdleScaled(time.Now())
+	if c.lru.Len() == 0 {
+		c.sweeping = false
+		return
+	}
+	time.AfterFunc(imageScaleSweep, sweepScaled)
+}
+
+// dropIdleScaled drops the copies last drawn imageScaleIdle or more before
+// now. Called locked.
+func dropIdleScaled(now time.Time) {
+	c := &scaledCache
+	for el := c.lru.Back(); el != nil; {
+		e := el.Value.(*scaledEntry)
+		if now.Sub(e.used) < imageScaleIdle {
+			break // the list is in order of use
+		}
+		prev := el.Prev()
+		c.lru.Remove(el)
+		delete(c.items, e.key)
+		c.bytes -= len(e.img.Pix)
+		el = prev
+	}
+}
 
 // drawScale is the scale img is sampled at when drawn through m: its
 // quarter-octave bucket and the size of the copy at that scale; copied is
@@ -112,8 +168,7 @@ func scaledForDrawReady(img image.Image, m gfx.Matrix) (out image.Image, mm gfx.
 	if !ok {
 		return nil, m, false
 	}
-	c.lru.MoveToFront(el)
-	return el.Value.(*scaledEntry).img, scaledMatrix(img, m, w, h), true
+	return touchScaled(el), scaledMatrix(img, m, w, h), true
 }
 
 // scaledForDraw returns the image to sample for drawing img through m and
@@ -158,13 +213,32 @@ func scaledForDraw(img image.Image, m gfx.Matrix) (image.Image, gfx.Matrix) {
 	key := scaledKey{img: img, bucket: bucket}
 	c := &scaledCache
 	c.Lock()
-	if el, ok := c.items[key]; ok {
-		c.lru.MoveToFront(el)
-		out := el.Value.(*scaledEntry).img
+	for {
+		if el, ok := c.items[key]; ok {
+			out := touchScaled(el)
+			c.Unlock()
+			return out, m.Concat(gfx.ScaleMatrix(float32(b.Dx())/float32(w), float32(b.Dy())/float32(h)))
+		}
+		wait, busy := c.inflight[key]
+		if !busy {
+			break
+		}
+		// Another raster is making this copy (a picture spans several
+		// tiles, rasterized in parallel): wait for it rather than decode
+		// the picture once per tile.
 		c.Unlock()
-		return out, m.Concat(gfx.ScaleMatrix(float32(b.Dx())/float32(w), float32(b.Dy())/float32(h)))
+		<-wait
+		c.Lock()
 	}
+	done := make(chan struct{})
+	c.inflight[key] = done
 	c.Unlock()
+	defer func() {
+		c.Lock()
+		delete(c.inflight, key)
+		c.Unlock()
+		close(done)
+	}()
 
 	// A deferred image is decoded for this copy only: the cache keeps the
 	// copy at drawing scale, not the full decode (gfx.DeferredImage).
@@ -183,8 +257,12 @@ func scaledForDraw(img image.Image, m gfx.Matrix) (image.Image, gfx.Matrix) {
 
 	c.Lock()
 	if _, ok := c.items[key]; !ok {
-		c.items[key] = c.lru.PushFront(&scaledEntry{key: key, img: out})
+		c.items[key] = c.lru.PushFront(&scaledEntry{key: key, img: out, used: time.Now()})
 		c.bytes += len(out.Pix)
+		if !c.sweeping {
+			c.sweeping = true
+			time.AfterFunc(imageScaleSweep, sweepScaled)
+		}
 		for c.bytes > imageScaleCacheBudget && c.lru.Len() > 1 {
 			old := c.lru.Back()
 			e := old.Value.(*scaledEntry)

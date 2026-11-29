@@ -194,11 +194,11 @@ func TestFocusBlurCallbacksOnInput(t *testing.T) {
 	var focus, blur int
 	in.SetOnFocus(func() { focus++ })
 	in.SetOnBlur(func() { blur++ })
-	win.SetFocus(in.backing)
+	win.SetFocus(in.ctl().backing)
 	if focus != 1 {
 		t.Errorf("focus fired %d times, want 1", focus)
 	}
-	win.SetFocus(other.backing)
+	win.SetFocus(other.ctl().backing)
 	if blur != 1 {
 		t.Errorf("blur fired %d times, want 1", blur)
 	}

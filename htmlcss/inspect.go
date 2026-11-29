@@ -236,8 +236,8 @@ func projectEl(el *El, ax *qui.AXNode, layer string) *DOMNode {
 		// The text as the document (and its scripts) have it, not the
 		// collapsed run it renders.
 		d.Text = el.text
-		if el.domTextSet {
-			d.Text = el.domText
+		if el.lay().domTextSet {
+			d.Text = el.lay().domText
 		}
 	case el.IsComment():
 		d.Text = el.text
@@ -257,10 +257,10 @@ func projectEl(el *El, ax *qui.AXNode, layer string) *DOMNode {
 	}
 	// The backing Select only knows display labels; the submitted
 	// <option value> lives on the element.
-	if len(d.Options) == len(el.selectValues) {
+	if len(d.Options) == len(el.ctl().selectValues) {
 		opts := append([]qui.AXOption(nil), d.Options...)
 		for i := range opts {
-			if v := el.selectValues[i]; v != opts[i].Label {
+			if v := el.ctl().selectValues[i]; v != opts[i].Label {
 				opts[i].Value = v
 			}
 		}

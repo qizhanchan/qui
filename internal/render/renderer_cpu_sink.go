@@ -58,9 +58,36 @@ func (c sinkImageCanvas) QueueRetainedOverlayDraw(key any, physBounds gfx.Rect, 
 // accepted: an owner that cannot make one draws on the CPU instead.
 func (c sinkImageCanvas) CompositorOnly() bool { return true }
 
+// describedSinkCanvas is the canvas of a page whose host is in another
+// process: only overlay draws that can be described as data cross
+// (DescribedOverlays), and nothing is composited under the frame — it has
+// no QueueCrossThreadRetainedDraw, so a video draws into the frame.
+type describedSinkCanvas struct {
+	imageCanvas
+	sink RetainedSink
+}
+
+func (c describedSinkCanvas) QueueCompositorOverlayDraw(key any, physBounds gfx.Rect, fn func(Compositor)) {
+	c.sink.QueueOverlay(key, physBounds, fn)
+}
+
+func (c describedSinkCanvas) QueueRetainedOverlayDraw(key any, physBounds gfx.Rect, fn func(Compositor)) {
+}
+
+func (c describedSinkCanvas) CompositorOnly() bool { return true }
+
+// DescribedOverlays reports that an overlay draw is taken only when its
+// key can describe it as data (qui.OverlayDescriber): the function itself
+// never runs.
+func (c describedSinkCanvas) DescribedOverlays() bool { return true }
+
 // SetRetainedSink routes this renderer's retained overlay draws to s (nil:
 // none, the plain CPU canvas).
 func (r *CPURenderer) SetRetainedSink(s RetainedSink) { r.sink = s }
+
+// SetDescribedOverlays makes the sink's canvas take only overlay draws
+// that can be described as data (describedSinkCanvas).
+func (r *CPURenderer) SetDescribedOverlays(on bool) { r.sinkDescribed = on }
 
 // RedrawRetained implements RetainedRenderer: with a sink, a redraw-only
 // frame is the sink's business; without one there is nothing to replay.

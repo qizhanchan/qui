@@ -42,6 +42,51 @@ func (p layerPlace) tileDst(k image.Point, size image.Point) image.Rectangle {
 	return image.Rectangle{Min: min, Max: min.Add(size)}
 }
 
+// missingTiles counts the tiles within (page device pixels) needs that the
+// layer does not hold: drawContent shows the background there. Only tiles
+// inside the content count (its size is the viewport plus the scroll
+// range): past its end there is nothing to raster.
+func (p layerPlace) missingTiles(within image.Rectangle) int {
+	n, _ := p.tileCoverage(within)
+	return n
+}
+
+// tileCoverage is missingTiles with the number of tiles within needs.
+func (p layerPlace) tileCoverage(within image.Rectangle) (missing, needed int) {
+	within = within.Intersect(p.vp)
+	ts := p.f.TileSize
+	if within.Empty() || ts <= 0 {
+		return 0, 0
+	}
+	sc := p.f.Scale
+	if sc <= 0 {
+		sc = 1
+	}
+	c := within.Add(p.f.Origin).Add(p.move) // content device pixels
+	// The content's extent in the same space: where the viewport's corner
+	// is at offset 0, plus the viewport and the scroll range.
+	o := p.f.Viewport.Min.Add(p.f.Origin).Sub(image.Pt(int(p.f.Offset.X*sc+0.5), int(p.f.Offset.Y*sc+0.5)))
+	c = c.Intersect(image.Rectangle{Min: o, Max: o.Add(p.f.Viewport.Size()).Add(image.Pt(int(p.f.Max.X*sc), int(p.f.Max.Y*sc)))})
+	if c.Empty() {
+		return 0, 0
+	}
+	fl := func(a int) int {
+		if a < 0 {
+			return (a - ts + 1) / ts
+		}
+		return a / ts
+	}
+	for ty := fl(c.Min.Y); ty*ts < c.Max.Y; ty++ {
+		for tx := fl(c.Min.X); tx*ts < c.Max.X; tx++ {
+			needed++
+			if _, ok := p.f.Tiles[image.Pt(tx, ty)]; !ok {
+				missing++
+			}
+		}
+	}
+	return missing, needed
+}
+
 // drawContent draws the layer's background and tiles inside within (page
 // device pixels) onto c; toLogical maps page device rectangles to c.
 func (p layerPlace) drawContent(c Canvas, toLogical func(image.Rectangle) Rect, within image.Rectangle) {

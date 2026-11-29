@@ -142,3 +142,71 @@ func TestRemotePageHostRelaysFramesAndInput(t *testing.T) {
 		t.Fatal("Close did not reach the link")
 	}
 }
+
+// A remote page's cover layers (a sticky header's own pixels) reach the
+// host when they fit; what no page side makes is dropped, and so is a
+// backdrop filter outside its box or a blur without bounds.
+func TestRemoteCoverLayersValidated(t *testing.T) {
+	bounds := image.Rect(0, 0, 100, 100)
+	img := image.NewRGBA(image.Rect(0, 0, 10, 4))
+	box := image.Rect(5, 5, 15, 9)
+	in := []ScrollCoverLayer{
+		{Rect: box, Image: img, Backdrops: []ScrollCoverBackdrop{
+			{Rect: box, Filter: BlurImageFilter{Radius: 8}},
+			{Rect: box, Filter: DropShadowImageFilter{Blur: 2}},
+			{Rect: image.Rect(0, 0, 50, 50), Filter: BlurImageFilter{Radius: 8}}, // outside the box
+			{Rect: box, Filter: BlurImageFilter{Radius: 1e9}},                    // unbounded
+			{Rect: box}, // no filter
+		}},
+		{Rect: image.Rect(5, 5, 16, 9), Image: img},     // wrong size
+		{Rect: image.Rect(95, 95, 105, 99), Image: img}, // outside the frame
+		{Rect: image.Rect(0, 0, 10, 4)},                 // no pixels
+	}
+	out := remoteCoverLayers(in, bounds)
+	if len(out) != 1 || out[0].Image != img {
+		t.Fatalf("kept %d cover layers, want the one that fits", len(out))
+	}
+	bds := out[0].Backdrops
+	if len(bds) != 2 || bds[0].Filter != (BlurImageFilter{Radius: 8}) || bds[1].Filter != (DropShadowImageFilter{Blur: 2}) {
+		t.Fatalf("backdrops = %+v, want the two bounded filters inside the box", bds)
+	}
+}
+
+// A remote frame's hole layer reaches the view as one: the host composites
+// its tiles under the frame, as it does an in-process page's (RFC 0007 C3).
+func TestRemoteFrameCarriesHoleLayers(t *testing.T) {
+	remote := NewRemotePageHost(nopLink{}, 256, 256, 1)
+	defer remote.Close()
+	tile := image.NewRGBA(image.Rect(0, 0, 256, 256))
+	for i := 0; i < len(tile.Pix); i += 4 {
+		tile.Pix[i], tile.Pix[i+3] = 200, 255
+	}
+	vp := image.Rect(0, 0, 256, 256)
+	ok := remote.CommitRemoteFrame(RemoteFrame{Size: image.Pt(256, 256), Tiles: []RemoteTile{{Index: 0, Empty: true}},
+		Layers: []ScrollLayerFrame{
+			{Key: uint64(1), Viewport: vp, Composited: true, Hole: true, TileSize: 256, Scale: 1, Max: Point{Y: 1000},
+				Tiles:     map[image.Point]ScrollTile{{}: {Pix: tile, Ver: 1}},
+				Backdrops: []ScrollCoverBackdrop{{Rect: image.Rect(0, 0, 256, 32), Filter: BlurImageFilter{Radius: 4}}, {Rect: image.Rect(0, 0, 999, 32), Filter: BlurImageFilter{Radius: 4}}}},
+			{Key: uint64(2), Viewport: image.Rect(0, 0, 999, 999), Composited: true, Hole: true, TileSize: 256}, // outside the frame
+		}})
+	if !ok {
+		t.Fatal("the frame was refused")
+	}
+	ls, _ := remote.TakeFrameLayersForTest()
+	if len(ls) != 1 || !ls[0].Hole || len(ls[0].Backdrops) != 1 {
+		t.Fatalf("layers = %+v, want the hole layer with its one valid backdrop", ls)
+	}
+	// The frame itself is empty there: what the host shows is the layer.
+	if got := remote.Snapshot().RGBAAt(100, 100); got.R != 200 || got.A != 255 {
+		t.Fatalf("the host shows %v where the hole layer's tile is", got)
+	}
+}
+
+type nopLink struct{}
+
+func (nopLink) SendInput(PageInput)                                {}
+func (nopLink) SetViewport(int, int, float32)                      {}
+func (nopLink) SetHidden(bool)                                     {}
+func (nopLink) SetHostCompositing(bool)                            {}
+func (nopLink) SetScrollLayerOffset(any, float32, float32, uint64) {}
+func (nopLink) Close()                                             {}

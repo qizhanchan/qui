@@ -88,7 +88,9 @@ type ScrollLayerFrame struct {
 // after the commit that carries it. Ver names its pixels, unique among all
 // tiles; when the tile was made by repainting part of an earlier version,
 // Base is that version and Dirty (tile pixels) what differs from it — a
-// host holding a texture at Base uploads Dirty only.
+// host holding a texture at Base uploads Dirty only. Pix is nil for a tile
+// whose pixels the page let go of once its host confirmed holding Ver
+// (PageHost.ScrollTilesDelivered): the tile is still part of the layer.
 type ScrollTile struct {
 	Pix   *image.RGBA
 	Ver   uint64

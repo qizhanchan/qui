@@ -22,6 +22,7 @@ import (
 	"github.com/qizhanchan/qui"
 	"github.com/qizhanchan/qui/svg"
 	"github.com/qizhanchan/qui/widgets"
+	"weak"
 )
 
 // El is the retained, restyleable HTML element widget — the ONE widget
@@ -43,6 +44,24 @@ import (
 type El struct {
 	widgets.Box
 
+	// What few elements ever set lives in side structs allocated on the
+	// first write (el_rare.go): event handlers, form-control state,
+	// images, shadow trees, generated content, scrolling, and the rarer
+	// layout state. Read through e.ev() … e.lay(), write through
+	// e.evMut() … e.layMut(). A page is mostly inline spans and text
+	// nodes that use none of it: inline, these fields were over half of
+	// an element.
+	evp    *elEv
+	ctlp   *elCtl
+	mediap *elMedia
+	sdomp  *elSdom
+	genp   *elGen
+	scrp   *elScr
+	layp   *elLay
+
+	// scriptData: ScriptData.
+	scriptData any
+
 	// inPrefKW guards PreferredSize against re-entry while it measures the
 	// content for a width sizing keyword.
 	inPrefKW bool
@@ -61,21 +80,6 @@ type El struct {
 	// attrOrder is attrs' keys in insertion order (the DOM's attribute
 	// order: getAttributeNames, outerHTML).
 	attrOrder []string
-	// mergeLead / mergedText / mergedAway: a text segment heading (or
-	// merged into) a run of adjacent text outside an inline run
-	// (renderableKids).
-	mergeLead  bool
-	mergedText string
-	mergedAway bool
-	// domText is a text-leaf's source text when it differs from the
-	// collapsed text it renders (ScriptDOM: scripts see the source).
-	domText    string
-	domTextSet bool
-	// inlineSVG is an inline <svg> element's drawing (inlinesvg.go).
-	inlineSVG                      *svg.Document
-	inlineStyledMarkup             string
-	inlineSVGMarkup                string
-	inlineSVGFill, inlineSVGStroke svg.Paint
 	// attrMu guards the attrs MAP ONLY, and only against the one reader
 	// that is not on the main goroutine: the AX / DOM introspection surface
 	// (Role, AccessibleName, inspect.go), which an agent HTTP handler walks
@@ -85,21 +89,8 @@ type El struct {
 	// from. Everything else touching attrs runs on the main goroutine and
 	// stays lock-free; only writers take the write lock.
 	attrMu sync.RWMutex
-	// managedAttrs are the keys last supplied by a declarative caller via
-	// SetManagedAttrs, so a re-render can remove the ones that went away.
-	managedAttrs []string
-	text         string
-	engine       *StyleEngine
-	// earlyPress is a press this element's pointerdown listener already
-	// heard ahead of its bubble phase (bubblePressFromControl), so the real
-	// bubble, if the control lets it through, doesn't fire it twice.
-	earlyPress qui.MouseEvent
-	// earlyEvent is a key or wheel event this element's listener already
-	// heard ahead of its bubble phase (bubbleFromControl), for the same
-	// reason as earlyPress.
-	earlyEvent qui.Event
-	// spaceArmed: Space went down on this push button; its keyup presses.
-	spaceArmed bool
+	text   string
+	engine *StyleEngine
 	// folded: this inline element is folded into an ancestor's inline run
 	// (appendInlineChild), which owns its content — atomic children such as
 	// a <label>'s checkbox are boxes in that run, so this element must not
@@ -142,15 +133,6 @@ type El struct {
 	// (see StyleEngine.markDirty).
 	structRel bool
 
-	shadowRoot        *El
-	shadowHost        *El
-	shadowMode        string
-	shadowCSS         string
-	assignedSlot      *El
-	assigned          []*El
-	shadowSlots       []*El
-	shadowCSSOverride bool
-
 	elementKids []qui.Widget // element children set by the reactive layer
 	textLabel   *widgets.Label
 
@@ -165,249 +147,16 @@ type El struct {
 	// position stays stable.
 	flowKids   []qui.Widget
 	inlinePool []*widgets.InlineBox
-	// staticMarker is a zero-size atom an inline-level absolutely
-	// positioned element leaves in its parent's inline run: its laid-out
-	// origin is the element's static position (StaticAnchor).
-	staticMarker *staticMarker
-	inlinePseudo *inlinePseudoAnchor
 	// anim holds the running CSS transitions / animations (anim.go).
 	anim *elAnimations
 
-	// captionRowOffset (table El only): grid rows the <caption> pushes data
-	// cells down by (1 for a top caption, 0 otherwise). Subtracted when a
-	// cell reports its data-relative row for clipboard reconstruction.
-	captionRowOffset int
-	// cellBaseline: a table cell with vertical-align: baseline (or a value
-	// that acts as baseline in a cell); its table shifts its content onto
-	// the row's baseline.
-	cellBaseline bool
-	// Table geometry (table El only), set by buildTable: column count, data
-	// row count, and whether border-collapse:collapse is in effect. Cells read
-	// these off their enclosing table to place collapsed single-line borders.
-	tableCols      int
-	tableDataRows  int
-	borderCollapse bool
-
-	// List item marker (li inside ul/ol): when non-empty the element lays
-	// out in normal flow in web mode, or in liContent for legacy layouts.
-	marker  string
-	listTag string // parent list tag ("ol"/"ul") when this El is a marked <li>
-	// Bullet markers (disc/circle/square) draw as geometry via markerShape;
-	// numeric markers ("1.") are real text and use markerLabel. Exactly one
-	// is non-nil at a time — see listmarker.go for why bullets can't be text.
-	markerLabel *widgets.Label
-	markerShape *listMarkerWidget
-	liContent   *widgets.Box
-	liMarker    *widgets.Box // zero-width host hanging the marker outside (outsideMarkerLayout)
-	// markerOwnColor: a ::marker rule sets the marker's color, so the
-	// li's interactive text color must not override it.
-	markerOwnColor bool
-	// counterCS is the style being applied while counters are evaluated
-	// for this element (counters.go); nil otherwise.
-	counterCS *ComputedStyle
-
-	// img leaf: raster/svg loaded from the src attribute (static path), or
-	// the in-memory bitmap given to SetImage (imgData, which wins over src).
-	// h.Icon's VectorSource path uses iconSrc below instead.
-	imgWidget      qui.Widget
-	imageComplete  bool
-	imageResultSrc string
-	imageResultSet bool
-	imageEvent     func(bool)
-	imgLazyStarted bool
-	imgSrc         string
-	imgData        image.Image
-
-	// <canvas> leaf: a replaced element whose pixels come from user code.
-	// canvasDraw is a paint callback (wrapped in a canvasLeaf); canvasUser
-	// is an arbitrary widget the caller plugs in for events/animation.
-	// canvasWidget is the effective backing actually attached (one of the
-	// two, or a light placeholder when neither is wired).
-	canvasDraw   func(cv qui.Canvas, bounds qui.Rect)
-	canvasUser   qui.Widget
-	canvasWidget qui.Widget
-	// hostsWidget: any element hosting a widget like a canvas
-	// (SetHostedWidget); onStyle runs after each restyle (SetOnStyle).
-	hostsWidget bool
-	onStyle     func(cs *ComputedStyle)
-	userData    map[string]any
-	// onLayout runs after every layout of the element (SetOnLayout).
-	onLayout func(*El)
-
-	// Control backing: leaf form tags (input / textarea / checkbox via
-	// <input type=checkbox> / select) render through a real editing widget
-	// held here, styled via the shared applyCommon. Non-control elements
-	// leave backing nil and use the box/text path.
-	backing qui.Widget
-	// nativeStates snapshots the backing control's own state styles (the
-	// UA focus ring, disabled look) as built, before any CSS touched them,
-	// so each restyle re-derives :hover / :focus / :active chrome from the
-	// native look rather than from whatever the previous restyle left.
-	nativeStates *qui.StateStyle
-	// <select> option model. selectItems is what the dropdown DISPLAYS;
-	// selectValues is what the form SUBMITS, parallel to it (an option's
-	// `value` attribute, falling back to its text — the HTML rule).
-	// selectDisabled marks `<option disabled>` rows plus the inert heading
-	// rows synthesized for `<optgroup label=…>`. defaultSelectedIdx
-	// remembers the `selected` option so a form reset can restore it.
-	// selectedSet: the selection was chosen (a `selected` option, or
-	// SetSelectedIndex) — until then the first enabled option is current,
-	// as in a browser.
-	selectItems        []string
-	selectValues       []string
-	selectDisabled     []bool
-	selectItemColors   []qui.Color
-	defaultSelectedIdx int
-	checked            bool
 	// cascadeParent is the parent style the last cascade of this element
 	// inherited from (invalidation sets compare it with the next one).
 	cascadeParent *ComputedStyle
-	checkedDirty  bool // checkedness set by the user or a script: the attribute no longer drives it
-	ceUndefined   bool // an un-upgraded custom element (custom element state "undefined"): not :defined
-	selectedIdx   int
-	selectedSet   bool
-	// Autocomplete state for `<input list=…>` (see datalist.go).
-	suggestions     []string
-	suggestMatches  []string
-	suggestIdx      int
-	suggestPopup    *widgets.Popup
-	suggestOff      float32 // the popup's scroll offset, kept across rebuilds
-	suggestApplying bool
-	radioGrp        *widgets.RadioGroup // set for <input type=radio>, keyed by name
-	// nativeDeco snapshots the backing control's own box decorations
-	// before any CSS reached it (nativeFor is the backing it describes):
-	// a restyle starts from them, so a border or background a rule no
-	// longer sets goes back to the native chrome instead of lingering.
-	nativeDeco *qui.Style
-	nativeFor  qui.Widget
-	// fileValue holds the absolute path chosen through the native file
-	// dialog for <input type=file> (empty = nothing picked yet). The
-	// element renders as a push button whose label is the base filename.
-	fileValue  string
-	colorValue string // current <input type=color> value, e.g. "#3366ff"
 
-	// Overflow scroll (CSS overflow:auto/scroll): the element hosts a
-	// ScrollView whose inner box carries the real layout + children, while
-	// the element itself keeps its box decorations + fixed/max height.
-	scrollView *widgets.ScrollView
 	// onScroll / smoothScroll: scroll_position.go.
-	onScroll     func()
-	smoothScroll *smoothScroll
-	// applyingScroll marks a script / smooth scroll in progress (no snap
-	// settle); lastUserScroll and snapPending drive the settle.
-	applyingScroll bool
-	snapPending    bool
-	lastUserScroll time.Time
-	// bgScroller is the scroller a fixed / local background repaints with.
-	bgScroller     *widgets.ScrollView
-	scrollInner    *widgets.Box
+	onScroll       func()
 	overflowScroll bool
-	lastScrollW    float32
-
-	// Icon leaf: an element carrying a vector source renders it as an
-	// svgImage child sized from CSS width/height and tinted with the
-	// computed text color. Composes with element children via nesting
-	// (an icon <span> next to a text <span> inside a button).
-	iconSrc qui.VectorSource
-	// iconUntinted keeps iconSrc's own colours (SetIconUntinted).
-	iconUntinted bool
-	iconImg      *svgImage
-
-	// Drag & drop reorder: an El marked draggable becomes the drag source
-	// (identified by dragKey); an El with an onDrop handler becomes a drop
-	// target and receives the dragged source's key.
-	draggable  bool
-	dragKey    string
-	dragHandle bool     // this element is a handle; its drag ghost applies to its parent row
-	dragAxis   DragAxis // which axis the ghost follows + which midpoint decides `after`
-	onDrop     func(sourceKey string)
-	onDragOver func(sourceKey string, after bool) // drag hovering; after = cursor past this element's midpoint (axis per dragAxis)
-	onDragEnd  func()                             // this element's own drag finished
-
-	// Live drag feedback: while this element is the drag source it follows
-	// the cursor via a PAINT-ONLY VisualTransform (not PosOffset) so the source's
-	// hit-test bounds stay put — otherwise the dragged row's hit area would
-	// track the cursor and the drag-over target would always resolve to the
-	// source itself. We deliberately DON'T dim via Style().Opacity: opacity
-	// wraps the paint in a SaveLayer sized to the row's ORIGINAL bounds, and
-	// the transform then translates content out of that layer → the row gets
-	// clipped ("horizontally erased") as it moves. VisualTransform stays
-	// separate from authored CSS Transform state.
-	dragging  bool
-	dragStart qui.Point
-	// dragLift counts in-flight drags happening INSIDE this element. A
-	// container paints its children in z-order, so raising only the dragged
-	// element lifts it above its own siblings — but not above a later
-	// sibling of its WRAPPER. Any element between the ghost and the root
-	// therefore rides the lift too, which is what keeps a row wrapped in a
-	// "row + drop indicators" box from sliding under the next wrapper.
-	dragLift             int
-	savedVisualTransform *widgets.BoxTransform
-
-	onClick func()
-	// stopClicks makes the element a click-propagation barrier: click,
-	// double-click and context-menu events that reach it go no further
-	// up (the DOM's stopPropagation, declared). See click_propagation.go.
-	stopClicks bool
-	// hearsNested marks a click handler meant to hear its descendants'
-	// clicks too (a pane focusing on any click inside): AuditClickNesting
-	// doesn't report pairs with it as the outer element.
-	hearsNested bool
-	// clickSite is where the click handlers were installed (file:line),
-	// recorded only while QUI_DEBUG_CLICKS is on — for AuditClickNesting.
-	clickSite string
-	// onClickMods is the modifier-aware form of onClick, for elements whose
-	// click means something different with Shift / Cmd held — a
-	// multi-selectable list row being the canonical case. Both fire when
-	// both are set.
-	onClickMods   func(mods qui.Modifiers)
-	onContextMenu func(x, y float32)
-	onInput       func(string)            // input / textarea
-	onSubmit      func(string)            // input Enter
-	onCommit      func(string)            // input Enter / blur-after-edit
-	onToggle      func(bool)              // checkbox / radio
-	onSelect      func(int, string)       // select
-	onFormSubmit  func(map[string]string) // <form> submit (name → value)
-
-	// --- DOM-shaped extras -------------------------------------------
-	//
-	// These mirror the browser events an app reaches for once the basics
-	// (click / input / submit) are wired: pointer transitions, the
-	// double-click gesture, wheel, keyboard, and focus changes.
-	onMouseEnter  func()
-	onMouseLeave  func()
-	onDoubleClick func()
-	// onWheel receives the scroll deltas in pixels (MouseEvent.WheelPixels); returning true consumes the event
-	// so an enclosing ScrollView does NOT also scroll (the effect of calling
-	// preventDefault on a DOM wheel handler).
-	onWheel func(dx, dy float32) bool
-	// onPinch receives a pinch-zoom step (trackpad pinch, or ⌘/Ctrl+wheel
-	// which the window turns into one): zoom *= 1+dScale around (x, y).
-	onPinch func(dScale, x, y float32) bool
-	// onKeyDown / onKeyUp receive the raw key event; returning true consumes
-	// it. Keys reach an element two ways: it holds focus itself (declaring a
-	// handler makes it focusable — see El.Focusable), or the event bubbles up
-	// from a focused descendant, which is how container-level shortcuts work.
-	onKeyDown func(qui.KeyEvent) bool
-	onKeyUp   func(qui.KeyEvent) bool
-	onFocus   func()
-	onBlur    func()
-	// Pointer / positional click / file drop / paste handlers (events.go).
-	onPointerDown   func(PointerEvent) bool
-	onPointerMove   func(PointerEvent) bool
-	onPointerUp     func(PointerEvent) bool
-	onClickEvent    func(PointerEvent)
-	onFileDrop      func(paths []string)
-	fileDropRelease func()
-	onPaste         func(text string) bool
-	// autofocused latches the one-shot `autofocus` attribute: the first
-	// layout with a window posts the focus move, later layouts don't.
-	autofocused bool
-	// lastClickAt times the previous left release for double-click
-	// synthesis (root reports no click count).
-	lastClickAt time.Time
-	lastClickX  float32
-	lastClickY  float32
 
 	// textStateActive is set when a :hover/:focus/:active variant changes
 	// the text color or decoration, so Draw swaps the label/marker/icon
@@ -416,31 +165,12 @@ type El struct {
 	// focusWithinOnly: the focused variant comes only from :focus-within
 	// rules, which never make the element itself focusable.
 	focusWithinOnly bool
-	// Background-image: url() bitmap, cached by source URL (applyBackgroundImage).
-	bgImg        image.Image
-	bgImgSrc     string
-	bgImgNatural qui.Size
-	bgImgRatio   float32
-	bgImgs       map[string]*bgImage // loaded background-image layers by URL
 	// visibleDesc marks a visibility: hidden element with a visible
 	// descendant, which it must still draw.
 	visibleDesc bool
 	// kidHint is the element's last known index in its parent's
 	// elementKids (KidIndex).
 	kidHint int
-	// mask-image: url() source, cached by URL (applyMasking).
-	maskSrc    maskSource
-	maskSrcURL string
-	// ::before / ::after generated content (text + computed style), resolved
-	// each restyle from the stylesheet's pseudo-element rules.
-	pbText, paText string
-	pbCS, paCS     *ComputedStyle
-	pseudoRules    bool
-	// pseudoBefore / pseudoAfter are ::before / ::after as boxes of their
-	// own, used when the element has element children (generated content
-	// then sits beside them instead of folding into a text leaf).
-	pseudoBefore, pseudoAfter *El
-	pseudoKids                bool
 	// hidden is set when computed visibility is hidden — the element keeps its
 	// layout box (unlike display:none) but paints nothing (self + subtree).
 	// This is the RESTING value; Draw resolves the effective visibility per
@@ -452,37 +182,8 @@ type El struct {
 	// renders nothing and measures to zero (runtime toggle; the static
 	// Render path also prunes display:none subtrees at compile time).
 	displayNone bool
-	// stateTriggers are the specific elements whose interactive state
-	// (hover / focus-within / press) activates this element's ancestor-state
-	// styling — `.row:hover .del` → the .row, `.a:hover ~ .b` → the .a.
-	// Scoping to the elements the selector names — instead of "any hovered
-	// ancestor" — keeps a shared container (`.list`, the window root) that
-	// carries no `:hover` from revealing every sibling at once. Rebuilt each
-	// restyle by linkAncestorState.
-	stateTriggers []stateTrigger
-	// ancestorVariants caches the computed style for each combination of
-	// currently-active triggers (keyed by triggerMask), so hovering trigger A
-	// applies exactly the rules A activates — not the union of every
-	// ancestor-state rule. Lazily filled at draw time (one cascade per
-	// distinct combination, usually one); reset each restyle.
-	ancestorVariants map[uint32]*ancestorVariant
-	// stateLayout: an ancestor-state variant changes how this element lays
-	// out (`.item:hover > a ~ .submenu { display: flex }`), which no paint
-	// swap can show. Its triggers' state boundaries then restyle it, and
-	// the restyle applies the variant of the active triggers (stateBase
-	// keeps the resting style the variant replaced, nil when none did).
-	stateLayout bool
-	stateBase   *ComputedStyle
 
 	lastCS *ComputedStyle
-	// gridGeom: a grid container's last laid-out lines (gridng.go).
-	gridGeom *gridGeom
-	// baseItems: the items a flex or grid container's first / last
-	// baselines come from after its last layout (css-flexbox-1 §8.5,
-	// css-grid-2 §11.8; flexng.go, gridng.go).
-	baseItems [2]qui.Widget
-	// baseItemLast: read that item's last baseline (not its first).
-	baseItemLast [2]bool
 }
 
 // stateTrigger is one element whose interactive state drives another
@@ -515,14 +216,22 @@ type ancestorVariant struct {
 }
 
 // newEl constructs a live element for the given tag, wired to an engine.
+// ScriptData is what a script engine keeps for the element (SetScriptData):
+// its JS object, its event listeners. Kept on the element rather than in a
+// table of the engine's, the two live and die together — a table keyed by
+// elements holds every element a script ever touched, attached or not, for
+// as long as the page lives.
+func (e *El) ScriptData() any { return e.scriptData }
+
+// SetScriptData sets the element's script data.
+func (e *El) SetScriptData(v any) { e.scriptData = v }
+
 func newEl(tag string, engine *StyleEngine) *El {
 	e := &El{
-		tag:                tag,
-		attrs:              map[string]string{},
-		engine:             engine,
-		node:               &Node{Type: ElementNode, Tag: tag, Attrs: map[string]string{}},
-		selectedIdx:        -1,
-		defaultSelectedIdx: -1,
+		tag:    tag,
+		attrs:  map[string]string{},
+		engine: engine,
+		node:   &Node{Type: ElementNode, Tag: tag, Attrs: map[string]string{}},
 	}
 	e.node.live = e
 	e.BaseWidget = qui.NewBaseWidget()
@@ -579,7 +288,7 @@ func (e *El) ShrinkToFitWidth() bool {
 	if cs := e.lastCS; e.web() && cs != nil && !cs.HasWidth && cs.WidthPct == 0 && (cs.Position == "absolute" || cs.Position == "fixed") {
 		return true
 	}
-	if e.lastCS != nil && e.web() && e.isImg() && e.iconSrc == nil {
+	if e.lastCS != nil && e.web() && e.isImg() && e.media().iconSrc == nil {
 		return true // a replaced element is its own size, never the line's
 	}
 	return e.lastCS != nil && e.lastCS.Display == "table" && !e.lastCS.HasWidth
@@ -700,8 +409,8 @@ func (e *El) resolveChildPctMargins(border qui.Size) {
 		}
 	}
 	kids := e.ChildList()
-	if e.scrollInner != nil {
-		kids = e.scrollInner.ChildList()
+	if e.scr().scrollInner != nil {
+		kids = e.scr().scrollInner.ChildList()
 	}
 	visit(kids)
 }
@@ -752,7 +461,7 @@ func (e *El) hasGeneratedContent(cs *ComputedStyle) bool {
 	inlineLevel := func(pcs *ComputedStyle) bool {
 		return pcs != nil && (pcs.Display == "" || strings.HasPrefix(pcs.Display, "inline"))
 	}
-	if inlineLevel(e.pbCS) || inlineLevel(e.paCS) {
+	if inlineLevel(e.gen().pbCS) || inlineLevel(e.gen().paCS) {
 		return true
 	}
 	if cs == nil || e.engine == nil || e.engine.sheet == nil || e.node == nil || e.isTextSeg() {
@@ -895,6 +604,7 @@ func (e *El) SetElementChildren(kids []qui.Widget) {
 					ke.node.Parent = nil
 				}
 				ke.orphan = true
+				e.engine.noteDetached(ke)
 			}
 		}
 	}
@@ -966,6 +676,7 @@ func (e *El) RemoveElementChild(child *El) {
 		child.node.Parent = nil
 	}
 	child.orphan = true
+	e.engine.noteDetached(child)
 	if e.engine == nil {
 		e.syncChildren()
 	}
@@ -1003,18 +714,20 @@ func (e *El) setAttr(k, v string) {
 	// An <input>'s control depends on its type. An input styled before its
 	// type arrived (inserted into a live tree, its id set first restyles it
 	// at once) was built as a text field: rebuild it as what it now is.
-	if k == "type" && e.tag == "input" && e.backing != nil {
+	if k == "type" && e.tag == "input" && e.ctl().backing != nil {
 		// Leaving value mode "value" for "default" or "default/on" (HTML
 		// type change steps): a non-empty value becomes the value
 		// attribute, which the next text control starts from.
-		if in, ok := e.backing.(*widgets.Input); ok && in.GetText() != "" {
+		if in, ok := e.ctl().backing.(*widgets.Input); ok && in.GetText() != "" {
 			switch strings.ToLower(strings.TrimSpace(v)) {
 			case "hidden", "submit", "reset", "button", "image", "checkbox", "radio":
 				e.storeAttr("value", in.GetText())
 				e.node.Attrs["value"] = in.GetText()
 			}
 		}
-		e.backing = nil
+		if e.ctl().backing != nil {
+			e.ctlMut().backing = nil
+		}
 		e.ensureBacking()
 		e.syncChildren()
 	}
@@ -1046,7 +759,7 @@ func (e *El) setAttr(k, v string) {
 // text control: the backing is built with the placeholder it had then,
 // so a later change (a re-render showing "Multiple") must reach it.
 func (e *El) applyPlaceholder(v string) {
-	switch w := e.backing.(type) {
+	switch w := e.ctl().backing.(type) {
 	case *widgets.Input:
 		if v == "" && e.tag == "input" {
 			v = typeFormatHint(e.attrs["type"])
@@ -1155,14 +868,16 @@ func (e *El) RemoveAttr(k string) {
 // Attributes set through other paths (parsed markup, SetAttr, internal
 // `checked`) are untouched.
 func (e *El) SetManagedAttrs(attrs map[string]string) {
-	for _, k := range e.managedAttrs {
+	for _, k := range e.lay().managedAttrs {
 		if _, still := attrs[k]; !still {
 			e.RemoveAttr(k)
 		}
 	}
-	e.managedAttrs = e.managedAttrs[:0]
+	if l := e.layp; l != nil {
+		l.managedAttrs = l.managedAttrs[:0]
+	}
 	for k, v := range attrs {
-		e.managedAttrs = append(e.managedAttrs, k)
+		e.layMut().managedAttrs = append(e.lay().managedAttrs, k)
 		e.setAttr(k, v)
 	}
 }
@@ -1174,7 +889,7 @@ func (e *El) SetManagedAttrs(attrs map[string]string) {
 // markup. :checked reads the checkedness (isCheckedNode). Requests a
 // scoped restyle; does NOT fire onToggle (callers do).
 func (e *El) setCheckedState(on bool) {
-	e.checked = on
+	e.ctlMut().checked = on
 	e.markDirty()
 	e.formStateChanged()
 }
@@ -1184,10 +899,10 @@ func (e *El) setCheckedState(on bool) {
 // element undefined when it is created without a definition and defined
 // once upgraded. Elements never marked are defined.
 func (e *El) SetCustomElementUndefined(undefined bool) {
-	if e.ceUndefined == undefined {
+	if e.ctl().ceUndefined == undefined {
 		return
 	}
-	e.ceUndefined = undefined
+	e.ctlMut().ceUndefined = undefined
 	// A known change: below the element only what a `:defined` rule names
 	// restyles (invalidation sets), not the whole subtree — a page upgrades
 	// its custom elements in one burst after load.
@@ -1204,14 +919,16 @@ func (e *El) Checked() bool { return e.checkedNow() }
 // checkedAttrChanged applies a `checked` attribute change to the
 // checkedness while no user or script change made it dirty.
 func (e *El) checkedAttrChanged() {
-	if e.tag != "input" || e.checkedDirty {
+	if e.tag != "input" || e.ctl().checkedDirty {
 		return
 	}
 	switch strings.ToLower(strings.TrimSpace(e.attrs["type"])) {
 	case "checkbox", "radio":
 		_, on := e.attrs["checked"]
 		e.SetChecked(on)
-		e.checkedDirty = false
+		if e.ctl().checkedDirty != false {
+			e.ctlMut().checkedDirty = false
+		}
 	}
 }
 
@@ -1252,10 +969,10 @@ func (e *El) applyDisabledState(ensure bool) {
 	if ensure {
 		e.ensureBacking()
 	}
-	if e.backing == nil {
+	if e.ctl().backing == nil {
 		return
 	}
-	if en, ok := e.backing.(interface{ SetEnabled(bool) }); ok {
+	if en, ok := e.ctl().backing.(interface{ SetEnabled(bool) }); ok {
 		en.SetEnabled(!off)
 	}
 }
@@ -1264,8 +981,8 @@ func (e *El) applyDisabledState(ensure bool) {
 // a text-leaf element), excluding descendants' text. In a ScriptDOM
 // document that is the source text, before white-space collapsing.
 func (e *El) TextContent() string {
-	if e.domTextSet {
-		return e.domText
+	if e.lay().domTextSet {
+		return e.lay().domText
 	}
 	return e.text
 }
@@ -1281,9 +998,11 @@ func (e *El) TextContent() string {
 // injecting a phantom text line that shifts the page it was meant to
 // inspect. Text actions reach controls through TextTarget instead.
 func (e *El) SetTextContent(s string) {
-	if e.shadowRoot != nil {
+	if e.sdom().shadowRoot != nil {
 		e.text = ""
-		e.domTextSet = false
+		if e.lay().domTextSet != false {
+			e.layMut().domTextSet = false
+		}
 		var kids []qui.Widget
 		if s != "" {
 			kids = []qui.Widget{newTextEl(s, e.engine)}
@@ -1291,7 +1010,9 @@ func (e *El) SetTextContent(s string) {
 		e.SetElementChildren(kids)
 		return
 	}
-	e.domTextSet, e.domText = false, ""
+	if l := e.layp; l != nil {
+		l.domTextSet, l.domText = false, ""
+	}
 	if e.text == s {
 		return
 	}
@@ -1307,37 +1028,37 @@ func (e *El) SetTextContent(s string) {
 }
 
 // SetOnClick installs (or clears) the click handler.
-func (e *El) SetOnClick(fn func()) { e.onClick = fn }
+func (e *El) SetOnClick(fn func()) { e.evMut().onClick = fn }
 
 // SetOnClickMods installs (or clears) a click handler that receives the
 // keyboard modifiers held at click time. Use it for rows that support
 // Shift-extend / Cmd-toggle selection; SetOnClick stays the right choice
 // when the gesture has one meaning.
-func (e *El) SetOnClickMods(fn func(mods qui.Modifiers)) { e.onClickMods = fn }
+func (e *El) SetOnClickMods(fn func(mods qui.Modifiers)) { e.evMut().onClickMods = fn }
 
 // SetOnContextMenu installs (or clears) the right-click handler; it
 // receives the window-space cursor position for anchoring a menu.
-func (e *El) SetOnContextMenu(fn func(x, y float32)) { e.onContextMenu = fn }
+func (e *El) SetOnContextMenu(fn func(x, y float32)) { e.evMut().onContextMenu = fn }
 
 // SetOnMouseEnter / SetOnMouseLeave install pointer-transition handlers.
 // They fire once per crossing (the window synthesizes them from hit-path
 // diffs, DOM mouseenter/mouseleave semantics — no bubbling), so they are the
 // right hook for hover logic that has to DO something rather than restyle;
 // pure appearance changes belong in a `:hover` rule.
-func (e *El) SetOnMouseEnter(fn func()) { e.onMouseEnter = fn }
+func (e *El) SetOnMouseEnter(fn func()) { e.evMut().onMouseEnter = fn }
 
 // SetOnMouseLeave installs the leave counterpart of SetOnMouseEnter.
-func (e *El) SetOnMouseLeave(fn func()) { e.onMouseLeave = fn }
+func (e *El) SetOnMouseLeave(fn func()) { e.evMut().onMouseLeave = fn }
 
 // SetOnDoubleClick installs the double-click handler. Like the DOM, the
 // single-click handler still fires for each of the two clicks; the second
 // release also fires this one.
-func (e *El) SetOnDoubleClick(fn func()) { e.onDoubleClick = fn }
+func (e *El) SetOnDoubleClick(fn func()) { e.evMut().onDoubleClick = fn }
 
 // SetOnWheel installs a scroll-wheel handler receiving the deltas in pixels
 // (a wheel notch is qui.WheelLinePixels; trackpads report the finger travel). Return
 // true to consume the event so an enclosing ScrollView does not also scroll.
-func (e *El) SetOnWheel(fn func(dx, dy float32) bool) { e.onWheel = fn }
+func (e *El) SetOnWheel(fn func(dx, dy float32) bool) { e.evMut().onWheel = fn }
 
 // SetOnPinch installs a pinch-zoom handler: a trackpad pinch, or a
 // ⌘ / Ctrl + wheel notch (the window synthesizes a pinch for it). It gets
@@ -1345,26 +1066,26 @@ func (e *El) SetOnWheel(fn func(dx, dy float32) bool) { e.onWheel = fn }
 // window coordinates, the point that should stay put. Return true to
 // consume it; otherwise the window's own zoom (if enabled) handles it and
 // a ⌘+wheel falls back to an ordinary scroll.
-func (e *El) SetOnPinch(fn func(dScale, x, y float32) bool) { e.onPinch = fn }
+func (e *El) SetOnPinch(fn func(dScale, x, y float32) bool) { e.evMut().onPinch = fn }
 
 // SetOnKeyDown installs a key-press handler; return true to consume the key.
 // Declaring one makes the element focusable, so it can receive keys directly
 // once clicked or tabbed to. Keys from a focused DESCENDANT also bubble
 // through here — that is how a dialog installs Esc / Cmd+Enter shortcuts
 // without stealing focus from its own text fields.
-func (e *El) SetOnKeyDown(fn func(qui.KeyEvent) bool) { e.onKeyDown = fn }
+func (e *El) SetOnKeyDown(fn func(qui.KeyEvent) bool) { e.evMut().onKeyDown = fn }
 
 // SetOnKeyUp is the release counterpart of SetOnKeyDown.
-func (e *El) SetOnKeyUp(fn func(qui.KeyEvent) bool) { e.onKeyUp = fn }
+func (e *El) SetOnKeyUp(fn func(qui.KeyEvent) bool) { e.evMut().onKeyUp = fn }
 
 // SetOnFocus / SetOnBlur fire when this element gains or loses keyboard
 // focus. For a form element the focus lives on the backing control, so the
 // callbacks track that control; for a plain box they track the box (which
 // needs to be focusable — a `:focus` rule or a key handler).
-func (e *El) SetOnFocus(fn func()) { e.onFocus = fn }
+func (e *El) SetOnFocus(fn func()) { e.evMut().onFocus = fn }
 
 // SetOnBlur installs the blur counterpart of SetOnFocus.
-func (e *El) SetOnBlur(fn func()) { e.onBlur = fn }
+func (e *El) SetOnBlur(fn func()) { e.evMut().onBlur = fn }
 
 // Focusable reports whether the element can take keyboard focus. On top of
 // Box's rule (a `:focus` style opts in) an element with a key handler is
@@ -1379,10 +1100,10 @@ func (e *El) Focusable() bool {
 	// key handlers hear the control's keys as they bubble through it
 	// (ownsControlTarget), so the element itself must not become a second,
 	// dead Tab stop in front of the control.
-	if e.backing != nil {
+	if e.ctl().backing != nil {
 		return false
 	}
-	if e.onKeyDown != nil || e.onKeyUp != nil || e.isPushButton() {
+	if e.ev().onKeyDown != nil || e.ev().onKeyUp != nil || e.isPushButton() {
 		return e.Enabled()
 	}
 	// tabindex makes any element focusable (any value: -1 is click /
@@ -1429,7 +1150,7 @@ func (e *El) tabFocusable() bool {
 // TabIndexFor implements qui.TabIndexHost: a form element's tabindex
 // orders its backing control, where the focus actually lands.
 func (e *El) TabIndexFor(child qui.Widget) (int, bool) {
-	if child == nil || child != e.backing {
+	if child == nil || child != e.ctl().backing {
 		return 0, false
 	}
 	return e.TabIndex()
@@ -1464,8 +1185,8 @@ func (e *El) RequestFocus() bool {
 		return false
 	}
 	var target qui.Widget = e
-	if f, ok := e.backing.(interface{ Focusable() bool }); ok && f.Focusable() {
-		target = e.backing
+	if f, ok := e.ctl().backing.(interface{ Focusable() bool }); ok && f.Focusable() {
+		target = e.ctl().backing
 	}
 	win.SetFocus(target)
 	return win.Focused() == target
@@ -1476,7 +1197,7 @@ func (e *El) RequestFocus() bool {
 // what a dialog pre-filled with the last search wants. It reports whether
 // the element has a text backing to select in.
 func (e *El) SelectText() bool {
-	s, ok := e.backing.(interface{ SelectRange(start, end int) })
+	s, ok := e.ctl().backing.(interface{ SelectRange(start, end int) })
 	if !ok {
 		return false
 	}
@@ -1494,35 +1215,39 @@ func (e *El) SetFocused(focused bool) {
 	}
 	e.editFocusChanged(focused) // contenteditable caret (edit_input.go)
 	if focused {
-		if e.onFocus != nil {
-			e.onFocus()
+		if e.ev().onFocus != nil {
+			e.ev().onFocus()
 		}
 		return
 	}
-	if e.onBlur != nil {
-		e.onBlur()
+	if e.ev().onBlur != nil {
+		e.ev().onBlur()
 	}
 }
 
 // SetIcon renders src as this element's content (an svgImage leaf). No-op
 // when the source is unchanged so a re-render doesn't force a restyle.
 func (e *El) SetIcon(src qui.VectorSource) {
-	if e.iconSrc == src && !e.iconUntinted {
+	if e.media().iconSrc == src && !e.media().iconUntinted {
 		return
 	}
-	e.iconSrc = src
-	e.iconUntinted = false
+	e.mediaMut().iconSrc = src
+	if e.media().iconUntinted != false {
+		e.mediaMut().iconUntinted = false
+	}
 	e.markDirty()
 }
 
 // SetIconUntinted is SetIcon for a multi-colour vector (a product logo):
 // it draws in its own colours rather than tinted with the text color.
 func (e *El) SetIconUntinted(src qui.VectorSource) {
-	if e.iconSrc == src && e.iconUntinted {
+	if e.media().iconSrc == src && e.media().iconUntinted {
 		return
 	}
-	e.iconSrc = src
-	e.iconUntinted = true
+	e.mediaMut().iconSrc = src
+	if e.media().iconUntinted != true {
+		e.mediaMut().iconUntinted = true
+	}
 	e.markDirty()
 }
 
@@ -1532,10 +1257,10 @@ func (e *El) SetIconUntinted(src qui.VectorSource) {
 // takes precedence over src; nil goes back to src. A no-op when the image
 // is unchanged, and on a non-<img> element.
 func (e *El) SetImage(img image.Image) {
-	if !e.isImg() || e.imgData == img {
+	if !e.isImg() || e.media().imgData == img {
 		return
 	}
-	e.imgData = img
+	e.mediaMut().imgData = img
 	e.markDirty()
 }
 
@@ -1550,8 +1275,10 @@ func (e *El) SetCanvasDraw(fn func(cv qui.Canvas, bounds qui.Rect)) {
 	if !e.isCanvas() {
 		return
 	}
-	e.canvasDraw = fn
-	e.canvasUser = nil
+	e.ctlMut().canvasDraw = fn
+	if e.ctl().canvasUser != nil {
+		e.ctlMut().canvasUser = nil
+	}
 	e.markDirty()
 }
 
@@ -1564,22 +1291,24 @@ func (e *El) SetCanvas(w qui.Widget) {
 	if !e.isCanvas() {
 		return
 	}
-	e.canvasUser = w
-	e.canvasDraw = nil
+	e.ctlMut().canvasUser = w
+	if e.ctl().canvasDraw != nil {
+		e.ctlMut().canvasDraw = nil
+	}
 	e.markDirty()
 }
 
 // SetDraggable marks (or unmarks) the element as a drag source.
-func (e *El) SetDraggable(b bool) { e.draggable = b }
+func (e *El) SetDraggable(b bool) { e.evMut().draggable = b }
 
 // SetDragHandle marks the element as a drag handle: only pressing it starts
 // the drag (make the row itself non-draggable), and the drag ghost (dim +
 // follow) applies to the handle's PARENT row rather than the small handle.
-func (e *El) SetDragHandle(b bool) { e.dragHandle = b }
+func (e *El) SetDragHandle(b bool) { e.evMut().dragHandle = b }
 
 // SetDragKey sets the opaque identifier a drop target reads from this
 // element when it is the drag source.
-func (e *El) SetDragKey(k string) { e.dragKey = k }
+func (e *El) SetDragKey(k string) { e.evMut().dragKey = k }
 
 // DragAxis picks the axis drag feedback follows: how the ghost moves under
 // the cursor, and which midpoint decides OnDragOver's `after`.
@@ -1604,49 +1333,49 @@ const (
 
 // SetDragAxis picks which axis this element's drag feedback follows. Set it
 // on both the drag source (ghost follow) and the drop targets (`after`).
-func (e *El) SetDragAxis(a DragAxis) { e.dragAxis = a }
+func (e *El) SetDragAxis(a DragAxis) { e.evMut().dragAxis = a }
 
 // DragAxis reports the element's drag axis.
-func (e *El) DragAxis() DragAxis { return e.dragAxis }
+func (e *El) DragAxis() DragAxis { return e.ev().dragAxis }
 
 // SetDragAxisHorizontal switches the drag ghost + drop-side test to the
 // horizontal axis (for left-to-right strips such as tabs). Default is
 // vertical. Shorthand for SetDragAxis.
 func (e *El) SetDragAxisHorizontal(b bool) {
 	if b {
-		e.dragAxis = DragAxisHorizontal
+		e.evMut().dragAxis = DragAxisHorizontal
 		return
 	}
-	e.dragAxis = DragAxisVertical
+	e.evMut().dragAxis = DragAxisVertical
 }
 
 // SetOnDrop installs a drop handler; a non-nil handler makes the element a
 // drop target. The handler receives the dragged source's DragKey.
-func (e *El) SetOnDrop(fn func(sourceKey string)) { e.onDrop = fn }
+func (e *El) SetOnDrop(fn func(sourceKey string)) { e.evMut().onDrop = fn }
 
 // SetOnDragOver installs a drag-over handler (fires while a drag hovers
 // this element); a non-nil handler also makes the element a drop target.
 // Use it to show a drop indicator. Receives the dragged source's DragKey
 // and whether the cursor is past this element's vertical midpoint (after),
 // so a list can decide insert-before vs insert-after.
-func (e *El) SetOnDragOver(fn func(sourceKey string, after bool)) { e.onDragOver = fn }
+func (e *El) SetOnDragOver(fn func(sourceKey string, after bool)) { e.evMut().onDragOver = fn }
 
 // SetOnDragEnd installs a handler fired when THIS element's own drag ends
 // (dropped or cancelled) — the place to clear any drop indicator.
-func (e *El) SetOnDragEnd(fn func()) { e.onDragEnd = fn }
+func (e *El) SetOnDragEnd(fn func()) { e.evMut().onDragEnd = fn }
 
 // SetOnSubmit installs the Enter handler for an <input>, or the
 // Cmd/Ctrl+Enter handler for a <textarea> (plain Enter stays a newline
 // in a multi-line control).
-func (e *El) SetOnSubmit(fn func(string)) { e.onSubmit = fn }
+func (e *El) SetOnSubmit(fn func(string)) { e.evMut().onSubmit = fn }
 
 // SetOnCommit installs the "value finished" handler for an <input>: Enter, or
 // focus leaving the field after an edit (widgets.Input.OnCommit). Use it
 // instead of SetOnInput for a field whose value is expensive to apply per
 // keystroke — a size in cm, a count, anything that pushes an undo step.
 func (e *El) SetOnCommit(fn func(string)) {
-	e.onCommit = fn
-	switch w := e.backing.(type) {
+	e.evMut().onCommit = fn
+	switch w := e.ctl().backing.(type) {
 	case *widgets.Input:
 		w.OnCommit = fn
 	case *widgets.TextArea:
@@ -1655,14 +1384,16 @@ func (e *El) SetOnCommit(fn func(string)) {
 }
 
 // Draggable reports whether this element is a drag source (qui.Draggable).
-func (e *El) Draggable() bool { return e.draggable }
+func (e *El) Draggable() bool { return e.ev().draggable }
 
 // Droppable reports whether this element accepts drops (qui.Droppable) —
 // true when it has a drop or a drag-over handler.
-func (e *El) Droppable() bool { return e.onDrop != nil || e.onDragOver != nil || e.onFileDrop != nil }
+func (e *El) Droppable() bool {
+	return e.ev().onDrop != nil || e.ev().onDragOver != nil || e.ev().onFileDrop != nil
+}
 
 // DragKey returns the element's drag identifier.
-func (e *El) DragKey() string { return e.dragKey }
+func (e *El) DragKey() string { return e.ev().dragKey }
 
 // Unmount deregisters the element from its engine's restyle roots and
 // detaches it from its element parent. The reactive host's Destroy hook
@@ -1670,9 +1401,11 @@ func (e *El) DragKey() string { return e.dragKey }
 // removed child stops resolving a restyle scope through a stale parent.
 func (e *El) Unmount() {
 	e.unlinkStyleParent()
-	if e.fileDropRelease != nil {
-		e.fileDropRelease()
-		e.fileDropRelease = nil
+	if e.ev().fileDropRelease != nil {
+		e.ev().fileDropRelease()
+		if e.ev().fileDropRelease != nil {
+			e.evMut().fileDropRelease = nil
+		}
 	}
 	if e.engine != nil {
 		e.engine.unregister(e)
@@ -1681,7 +1414,9 @@ func (e *El) Unmount() {
 		// entries are relinked on their next restyle; the reverse map entry
 		// must not pin the unmounted element).
 		e.engine.removeStateDep(e)
-		delete(e.engine.stateDeps, e)
+		if e.lay().stateDependents != nil {
+			e.layMut().stateDependents = nil
+		}
 	}
 	e.elParent = nil
 }
@@ -1737,11 +1472,11 @@ func (e *El) unlinkStyleParent() {
 // inheritParent is the element this one inherits computed style from: its
 // tree parent, or for a portal root its style parent.
 func (e *El) inheritParent() *El {
-	if e.assignedSlot != nil {
-		return e.assignedSlot
+	if e.sdom().assignedSlot != nil {
+		return e.sdom().assignedSlot
 	}
-	if e.shadowHost != nil {
-		return e.shadowHost
+	if e.sdom().shadowHost != nil {
+		return e.sdom().shadowHost
 	}
 	if e.elParent != nil {
 		return e.elParent
@@ -1763,7 +1498,7 @@ func (e *El) selfScope(local ...bool) *El {
 		}
 		s = p
 	}
-	if s.inheritParent() == nil && (e.engine == nil || !e.engine.roots[s]) {
+	if s.inheritParent() == nil && (e.engine == nil || !e.engine.isRoot(s)) {
 		return nil
 	}
 	return s
@@ -1784,7 +1519,7 @@ func (e *El) restyleScope() *El {
 	if e.elParent != nil {
 		return e.elParent
 	}
-	if e.engine != nil && e.engine.roots[e] {
+	if e.engine != nil && e.engine.isRoot(e) {
 		return e
 	}
 	return nil
@@ -1847,8 +1582,8 @@ func (e *El) isColorInput() bool {
 // currentColor returns the swatch's current value, defaulting to CSS black
 // (the HTML default for a color input with no value).
 func (e *El) currentColor() string {
-	if e.colorValue != "" {
-		return e.colorValue
+	if e.ctl().colorValue != "" {
+		return e.ctl().colorValue
 	}
 	if v := strings.TrimSpace(e.attrs["value"]); v != "" {
 		return v
@@ -1859,14 +1594,14 @@ func (e *El) currentColor() string {
 // fileInputLabel is the visible label for a file picker: the chosen file's
 // base name, or a "no file" placeholder.
 func (e *El) fileInputLabel() string {
-	if e.fileValue == "" {
+	if e.ctl().fileValue == "" {
 		return "Choose File…"
 	}
-	if strings.Contains(e.fileValue, string(filepath.ListSeparator)) {
-		parts := strings.Split(e.fileValue, string(filepath.ListSeparator))
+	if strings.Contains(e.ctl().fileValue, string(filepath.ListSeparator)) {
+		parts := strings.Split(e.ctl().fileValue, string(filepath.ListSeparator))
 		return filepath.Base(parts[0]) + " (+" + strconv.Itoa(len(parts)-1) + ")"
 	}
-	return filepath.Base(e.fileValue)
+	return filepath.Base(e.ctl().fileValue)
 }
 
 // openFileDialog spins the native OS file panel and, on a successful pick,
@@ -1891,10 +1626,10 @@ func (e *El) openFileDialog() {
 		}
 		value = path
 	}
-	e.fileValue = value
+	e.ctlMut().fileValue = value
 	e.markDirty()
-	if e.onInput != nil {
-		e.onInput(value)
+	if e.ev().onInput != nil {
+		e.ev().onInput(value)
 	}
 }
 
@@ -2139,13 +1874,13 @@ func colorPaletteContent(current string, pick func(hex string)) *widgets.Box {
 // setColorValue records a newly picked color, repaints the swatch (via
 // restyle), and fires the onInput callback.
 func (e *El) setColorValue(hex string) {
-	if e.colorValue == hex {
+	if e.ctl().colorValue == hex {
 		return
 	}
-	e.colorValue = hex
+	e.ctlMut().colorValue = hex
 	e.markDirty()
-	if e.onInput != nil {
-		e.onInput(hex)
+	if e.ev().onInput != nil {
+		e.ev().onInput(hex)
 	}
 }
 
@@ -2157,7 +1892,7 @@ func (e *El) setColorValue(hex string) {
 // Kept in htmlcss rather than the widget because step / min / max are HTML
 // attribute semantics; widgets.Input only reports which arrow was clicked.
 func (e *El) stepNumber(dir int) {
-	in, ok := e.backing.(*widgets.Input)
+	in, ok := e.ctl().backing.(*widgets.Input)
 	if !ok {
 		return
 	}
@@ -2212,10 +1947,10 @@ func parseFloatAttr(v string) (float32, bool) {
 // setColorValueSilently records a color without firing onInput — for
 // programmatic changes (a form reset), where a browser fires no input event.
 func (e *El) setColorValueSilently(hex string) {
-	if e.colorValue == hex {
+	if e.ctl().colorValue == hex {
 		return
 	}
-	e.colorValue = hex
+	e.ctlMut().colorValue = hex
 	e.markDirty()
 }
 
@@ -2299,7 +2034,7 @@ func (e *El) SetWindow(w *qui.Window) {
 	if w != nil && e.elParent == nil && e.engine != nil {
 		e.engine.ownerWin.Store(w) // a document root attached: its window owns it
 	}
-	if w != nil && e.tag == "select" && e.backing == nil {
+	if w != nil && e.tag == "select" && e.ctl().backing == nil {
 		e.markDirty()
 	}
 }
@@ -2308,7 +2043,7 @@ func (e *El) SetWindow(w *qui.Window) {
 // the stored callbacks/state. <select> needs a live *Window (its dropdown
 // is an overlay); it is created once the element is window-attached.
 func (e *El) ensureBacking() {
-	if e.backing != nil || !e.isControl() {
+	if e.ctl().backing != nil || !e.isControl() {
 		return
 	}
 	switch e.tag {
@@ -2318,13 +2053,13 @@ func (e *El) ensureBacking() {
 		ta.Cols = intAttr(e.attrs["cols"], 20)
 		ta.OnChange = e.textEdited
 		ta.OnCommit = func(s string) {
-			if e.onCommit != nil {
-				e.onCommit(s)
+			if e.ev().onCommit != nil {
+				e.ev().onCommit(s)
 			}
 		}
 		ta.OnSubmit = func(s string) {
-			if e.onSubmit != nil {
-				e.onSubmit(s)
+			if e.ev().onSubmit != nil {
+				e.ev().onSubmit(s)
 			}
 		}
 		if v, ok := e.attrs["value"]; ok {
@@ -2334,7 +2069,7 @@ func (e *El) ensureBacking() {
 			// which SetText models by moving it to the end).
 			ta.SetCursorPos(0)
 		}
-		e.backing = ta
+		e.ctlMut().backing = ta
 	case "select":
 		win := e.Window()
 		if win == nil && e.engine != nil {
@@ -2343,14 +2078,14 @@ func (e *El) ensureBacking() {
 		if win == nil {
 			return // created on the next restyle once attached
 		}
-		sel := widgets.NewSelect(win, e.selectItems, e.onSelect)
+		sel := widgets.NewSelect(win, e.ctl().selectItems, e.ev().onSelect)
 		sel.WebMetrics = e.web()
 		e.syncSelectBacking(sel)
-		sel.SelectedIdx = e.selectedIdx
+		sel.SelectedIdx = e.ctl().selectedIdx
 		// Chrome on macOS opens a <select> as a native pop-up menu: the
 		// selected option over the field.
 		sel.AlignSelected = runtime.GOOS == "darwin"
-		e.backing = sel
+		e.ctlMut().backing = sel
 	case "input":
 		switch e.attrs["type"] {
 		case "checkbox":
@@ -2358,25 +2093,27 @@ func (e *El) ensureBacking() {
 			// relinks :checked (setCheckedState → scoped restyle) and fires the
 			// author's onToggle, which may be attached later via SetOnToggle.
 			onChange := func(on bool) {
-				e.checkedDirty = true
+				if e.ctl().checkedDirty != true {
+					e.ctlMut().checkedDirty = true
+				}
 				e.setCheckedState(on)
-				if e.onToggle != nil {
-					e.onToggle(on)
+				if e.ev().onToggle != nil {
+					e.ev().onToggle(on)
 				}
 			}
 			if _, isSwitch := e.attrs["switch"]; isSwitch {
 				// Safari-style `switch` attribute: same checkbox semantics
 				// (checked / :checked / form serialization), toggle-switch look.
 				sw := widgets.NewSwitch("", onChange)
-				sw.On = e.checked
+				sw.On = e.ctl().checked
 				sw.OnKeyActivate = e.keyClick
-				e.backing = sw
+				e.ctlMut().backing = sw
 			} else {
 				cb := widgets.NewCheckBox("", nil)
 				cb.OnChange = onChange
-				cb.Checked = e.checked
+				cb.Checked = e.ctl().checked
 				cb.OnKeyActivate = e.keyClick
-				e.backing = cb
+				e.ctlMut().backing = cb
 			}
 		case "radio":
 			// Radios sharing a `name` form one group (single selection). The
@@ -2384,29 +2121,29 @@ func (e *El) ensureBacking() {
 			// separate elements still coordinate. The `value` attribute is
 			// the visible label (mirrors how a checkbox uses its value).
 			if e.engine != nil {
-				e.radioGrp = e.engine.radioGroup(e.attrs["name"], e)
+				e.ctlMut().radioGrp = e.engine.radioGroup(e.attrs["name"], e)
 			} else {
-				e.radioGrp = widgets.NewRadioGroup()
+				e.ctlMut().radioGrp = widgets.NewRadioGroup()
 			}
-			rb := widgets.NewRadioButton(e.radioGrp, collapseText(e.attrs["value"]))
-			rb.Checked = e.checked
+			rb := widgets.NewRadioButton(e.ctl().radioGrp, collapseText(e.attrs["value"]))
+			rb.Checked = e.ctl().checked
 			rb.OnKeyActivate = e.keyClick
-			e.backing = rb
-			if e.checked {
-				e.radioGrp.Select(rb)
+			e.ctlMut().backing = rb
+			if e.ctl().checked {
+				e.ctl().radioGrp.Select(rb)
 			}
 		case "range":
 			min, max := parseFloatOr(e.attrs["min"], 0), parseFloatOr(e.attrs["max"], 100)
 			val := parseFloatOr(e.attrs["value"], (min+max)/2)
 			sl := widgets.NewSlider(min, max, val, func(v float32) {
-				if e.onInput != nil {
-					e.onInput(strconv.FormatFloat(float64(v), 'g', -1, 32))
+				if e.ev().onInput != nil {
+					e.ev().onInput(strconv.FormatFloat(float64(v), 'g', -1, 32))
 				}
 			})
 			if step := parseFloatOr(e.attrs["step"], 0); step > 0 {
 				sl.Step = step
 			}
-			e.backing = sl
+			e.ctlMut().backing = sl
 		default:
 			// text (default) + text-like types (email/search/tel/url/number/
 			// date) render as a text field; password masks its display.
@@ -2423,19 +2160,19 @@ func (e *El) ensureBacking() {
 			// Enter fires the input's own onSubmit, then submits the enclosing
 			// <form> (if any) so form-level handlers see the field values.
 			in.OnSubmit = func(s string) {
-				if e.onSubmit != nil {
-					e.onSubmit(s)
+				if e.ev().onSubmit != nil {
+					e.ev().onSubmit(s)
 				}
 				e.implicitSubmit()
 			}
 			// With neither an onSubmit nor a <form>, the Enter is not
 			// this field's: it bubbles to a dialog's default action.
 			in.SubmitBubbles = func() bool {
-				return e.onSubmit == nil && e.enclosingForm() == nil
+				return e.ev().onSubmit == nil && e.enclosingForm() == nil
 			}
 			in.OnCommit = func(s string) {
-				if e.onCommit != nil {
-					e.onCommit(s)
+				if e.ev().onCommit != nil {
+					e.ev().onCommit(s)
 				}
 			}
 			if e.attrs["type"] == "password" {
@@ -2455,14 +2192,14 @@ func (e *El) ensureBacking() {
 			if v, ok := e.attrs["value"]; ok {
 				in.SetText(v)
 			}
-			e.backing = in
+			e.ctlMut().backing = in
 			e.applySearchCancelButton()
 		}
 	}
 	// HTML `disabled` attribute → disable the backing control.
-	if e.backing != nil {
+	if e.ctl().backing != nil {
 		if _, off := e.attrs["disabled"]; off {
-			if en, ok := e.backing.(interface{ SetEnabled(bool) }); ok {
+			if en, ok := e.ctl().backing.(interface{ SetEnabled(bool) }); ok {
 				en.SetEnabled(false)
 			}
 		}
@@ -2477,7 +2214,7 @@ func (e *El) ensureBacking() {
 // so El.SetFocused never runs for it. The callbacks are read at call time,
 // so a later SetOnFocus applies without rebinding.
 func (e *El) bindBackingFocus() {
-	hooks, ok := e.backing.(interface {
+	hooks, ok := e.ctl().backing.(interface {
 		OnFocus(func()) func()
 		OnBlur(func()) func()
 	})
@@ -2485,13 +2222,13 @@ func (e *El) bindBackingFocus() {
 		return
 	}
 	hooks.OnFocus(func() {
-		if e.onFocus != nil {
-			e.onFocus()
+		if e.ev().onFocus != nil {
+			e.ev().onFocus()
 		}
 	})
 	hooks.OnBlur(func() {
-		if e.onBlur != nil {
-			e.onBlur()
+		if e.ev().onBlur != nil {
+			e.ev().onBlur()
 		}
 	})
 }
@@ -2529,7 +2266,7 @@ func (e *El) installEditGuards() {
 		}
 		return grown <= max
 	}
-	switch w := e.backing.(type) {
+	switch w := e.ctl().backing.(type) {
 	case *widgets.Input:
 		w.BeforeInput = guard
 	case *widgets.TextArea:
@@ -2553,14 +2290,14 @@ func (e *El) SetInputValue(s string) {
 	// text widget. Programmatic sets update the swatch silently —
 	// onInput fires only for user picks (setColorValue).
 	if e.isColorInput() {
-		if e.colorValue != s {
-			e.colorValue = s
+		if e.ctl().colorValue != s {
+			e.ctlMut().colorValue = s
 			e.markDirty()
 		}
 		return
 	}
 	e.ensureBacking()
-	switch w := e.backing.(type) {
+	switch w := e.ctl().backing.(type) {
 	case *widgets.Input:
 		if w.GetText() != s {
 			w.SetText(s)
@@ -2588,7 +2325,7 @@ func (e *El) SetInputValue(s string) {
 // Empty for elements that carry no text value.
 func (e *El) InputValue() string {
 	if e.isColorInput() {
-		return e.colorValue
+		return e.ctl().colorValue
 	}
 	if e.tag == "input" {
 		// Value modes "default" and "default/on" (HTML §4.10.5.4): the
@@ -2604,7 +2341,7 @@ func (e *El) InputValue() string {
 			return "on"
 		}
 	}
-	switch w := e.backing.(type) {
+	switch w := e.ctl().backing.(type) {
 	case *widgets.Input:
 		return w.GetText()
 	case *widgets.TextArea:
@@ -2623,14 +2360,14 @@ func (e *El) InputValue() string {
 // for elements with no such control, which is what makes `type` on a plain
 // <div> an error instead of a content rewrite.
 func (e *El) TextTarget() qui.Widget {
-	if e.backing == nil {
+	if e.ctl().backing == nil {
 		return nil
 	}
-	switch e.backing.(type) {
+	switch e.ctl().backing.(type) {
 	case qui.TextEditable, qui.Optioned:
 		// Input / TextArea (text state) and Select (option set) — the same
 		// pairing the Type action requires of a TextSink.
-		return e.backing
+		return e.ctl().backing
 	}
 	return nil
 }
@@ -2642,7 +2379,7 @@ func (e *El) TextTarget() qui.Widget {
 // every value change (re-filtering `<datalist>` autocompletion). Binding fn
 // straight onto the widget silently disabled that.
 func (e *El) SetOnInput(fn func(string)) {
-	e.onInput = fn
+	e.evMut().onInput = fn
 	e.bindInputChange()
 }
 
@@ -2650,7 +2387,7 @@ func (e *El) SetOnInput(fn func(string)) {
 // widget: author handler first (so it sees the value like a DOM input event),
 // then the engine's autocomplete refresh.
 func (e *El) bindInputChange() {
-	switch w := e.backing.(type) {
+	switch w := e.ctl().backing.(type) {
 	case *widgets.Input:
 		w.OnChange = e.textEdited
 	case *widgets.TextArea:
@@ -2662,8 +2399,10 @@ func (e *El) bindInputChange() {
 // radio, selecting it goes through the group so the previously-selected
 // peer clears.
 func (e *El) SetChecked(v bool) {
-	e.checkedDirty = true
-	switch w := e.backing.(type) {
+	if e.ctl().checkedDirty != true {
+		e.ctlMut().checkedDirty = true
+	}
+	switch w := e.ctl().backing.(type) {
 	case *widgets.CheckBox:
 		if w.Checked != v {
 			w.Checked = v
@@ -2680,15 +2419,15 @@ func (e *El) SetChecked(v bool) {
 		return
 	case *widgets.RadioButton:
 		if w.Checked == v {
-			e.checked = v
+			e.ctlMut().checked = v
 			return
 		}
-		if v && e.radioGrp != nil {
+		if v && e.ctl().radioGrp != nil {
 			if e.engine != nil {
 				e.engine.suppressToggle++
 				defer func() { e.engine.suppressToggle-- }()
 			}
-			e.radioGrp.Select(w) // group OnChange relinks every member
+			e.ctl().radioGrp.Select(w) // group OnChange relinks every member
 		} else {
 			w.Checked = v
 			w.Invalidate()
@@ -2703,7 +2442,7 @@ func (e *El) SetChecked(v bool) {
 // OnChange stays the engine wrapper (which relinks :checked, then invokes
 // this callback), so there is nothing to rebind on the widget itself.
 func (e *El) SetOnToggle(fn func(bool)) {
-	e.onToggle = fn
+	e.evMut().onToggle = fn
 }
 
 // readOptions builds the <select> option model from its `<option>` /
@@ -2756,9 +2495,9 @@ func (e *El) readOptions(n *Node) {
 	}
 	collect(n, false)
 
-	e.selectItems, e.selectValues, e.selectDisabled = items, values, disabled
-	e.selectedIdx, e.defaultSelectedIdx = selected, selected
-	e.selectedSet = selected >= 0
+	e.ctlMut().selectItems, e.ctlMut().selectValues, e.ctlMut().selectDisabled = items, values, disabled
+	e.ctlMut().selectedIdx, e.ctlMut().defaultSelectedIdx = selected, selected
+	e.ctlMut().selectedSet = selected >= 0
 	e.defaultSelection()
 }
 
@@ -2768,18 +2507,18 @@ func (e *El) readOptions(n *Node) {
 // no longer blank) is left alone; an explicit one (SetSelectedIndex,
 // including -1 for "nothing") is never replaced.
 func (e *El) defaultSelection() {
-	if e.selectedSet {
+	if e.ctl().selectedSet {
 		return
 	}
 	first := -1
-	for i := range e.selectItems {
-		if i >= len(e.selectDisabled) || !e.selectDisabled[i] {
+	for i := range e.ctl().selectItems {
+		if i >= len(e.ctl().selectDisabled) || !e.ctl().selectDisabled[i] {
 			first = i
 			break
 		}
 	}
-	e.selectedIdx, e.defaultSelectedIdx = first, first
-	if sel, ok := e.backing.(*widgets.Select); ok && sel.SelectedIdx < 0 && first >= 0 {
+	e.ctlMut().selectedIdx, e.ctlMut().defaultSelectedIdx = first, first
+	if sel, ok := e.ctl().backing.(*widgets.Select); ok && sel.SelectedIdx < 0 && first >= 0 {
 		sel.SelectedIdx = first
 		sel.Invalidate()
 	}
@@ -2788,23 +2527,25 @@ func (e *El) defaultSelection() {
 // SetSelectOptions sets a <select>'s option list. Submitted values default to
 // the visible labels; use SetSelectValues for a separate value list.
 func (e *El) SetSelectOptions(items []string) {
-	e.selectItems = items
-	e.selectValues = nil // labels double as values until told otherwise
-	if sel, ok := e.backing.(*widgets.Select); ok {
+	e.ctlMut().selectItems = items
+	if e.ctl().selectValues != nil {
+		e.ctlMut().selectValues = nil
+	} // labels double as values until told otherwise
+	if sel, ok := e.ctl().backing.(*widgets.Select); ok {
 		e.syncSelectBacking(sel)
 	}
 	e.defaultSelection()
 }
 
 // SelectOptions returns a <select>'s current option labels.
-func (e *El) SelectOptions() []string { return e.selectItems }
+func (e *El) SelectOptions() []string { return e.ctl().selectItems }
 
 // SetSelectValues sets the values a <select> submits, parallel to the option
 // labels (HTML `<option value>`). A nil / short slice falls back to the label
 // at that index.
 func (e *El) SetSelectValues(values []string) {
-	e.selectValues = values
-	if sel, ok := e.backing.(*widgets.Select); ok {
+	e.ctlMut().selectValues = values
+	if sel, ok := e.ctl().backing.(*widgets.Select); ok {
 		e.syncSelectBacking(sel)
 	}
 }
@@ -2812,11 +2553,11 @@ func (e *El) SetSelectValues(values []string) {
 // Keep the native choice widget's accessible values in sync with the DOM
 // model too: agent actions resolve submitted values through its AX tree.
 func (e *El) syncSelectBacking(sel *widgets.Select) {
-	opts := make([]widgets.SelectOption, len(e.selectItems))
+	opts := make([]widgets.SelectOption, len(e.ctl().selectItems))
 	old := sel.Options()
 	changed := len(old) != len(opts)
-	for i, label := range e.selectItems {
-		opts[i] = widgets.SelectOption{Label: label, Value: e.selectValueAt(i), Disabled: i < len(e.selectDisabled) && e.selectDisabled[i]}
+	for i, label := range e.ctl().selectItems {
+		opts[i] = widgets.SelectOption{Label: label, Value: e.selectValueAt(i), Disabled: i < len(e.ctl().selectDisabled) && e.ctl().selectDisabled[i]}
 		if i >= len(old) || old[i].Label != opts[i].Label || old[i].Value != opts[i].Value || old[i].Disabled != opts[i].Disabled {
 			changed = true
 		}
@@ -2826,14 +2567,14 @@ func (e *El) syncSelectBacking(sel *widgets.Select) {
 		sel.SetOptions(opts)
 		sel.SelectedIdx = idx
 	}
-	sel.ItemColors = e.selectItemColors
+	sel.ItemColors = e.ctl().selectItemColors
 }
 
 // SetSelectDisabled marks options as unselectable, parallel to the labels
 // (HTML `<option disabled>`).
 func (e *El) SetSelectDisabled(disabled []bool) {
-	e.selectDisabled = disabled
-	if sel, ok := e.backing.(*widgets.Select); ok {
+	e.ctlMut().selectDisabled = disabled
+	if sel, ok := e.ctl().backing.(*widgets.Select); ok {
 		e.syncSelectBacking(sel)
 	}
 	e.defaultSelection()
@@ -2844,8 +2585,8 @@ func (e *El) SetSelectDisabled(disabled []bool) {
 // CSS-layer equivalent of a per-option `color`, used by colour-coded selectors
 // such as an HTTP-method picker.
 func (e *El) SetSelectItemColors(colors []qui.Color) {
-	e.selectItemColors = colors
-	if sel, ok := e.backing.(*widgets.Select); ok {
+	e.ctlMut().selectItemColors = colors
+	if sel, ok := e.ctl().backing.(*widgets.Select); ok {
 		sel.ItemColors = colors
 		sel.Invalidate()
 	}
@@ -2854,22 +2595,22 @@ func (e *El) SetSelectItemColors(colors []qui.Color) {
 // selectValueAt returns the value option i submits — its `value` attribute
 // when present, else its visible label.
 func (e *El) selectValueAt(i int) string {
-	if i < 0 || i >= len(e.selectItems) {
+	if i < 0 || i >= len(e.ctl().selectItems) {
 		return ""
 	}
-	if i < len(e.selectValues) && e.selectValues[i] != "" {
-		return e.selectValues[i]
+	if i < len(e.ctl().selectValues) && e.ctl().selectValues[i] != "" {
+		return e.ctl().selectValues[i]
 	}
-	return e.selectItems[i]
+	return e.ctl().selectItems[i]
 }
 
 // SelectedIndex is a <select>'s current selection (an index into its
 // option rows, -1 for none).
 func (e *El) SelectedIndex() int {
-	if sel, ok := e.backing.(*widgets.Select); ok {
+	if sel, ok := e.ctl().backing.(*widgets.Select); ok {
 		return sel.SelectedIdx
 	}
-	return e.selectedIdx
+	return e.ctl().selectedIdx
 }
 
 // SyncOptions rebuilds a <select>'s rows from its <option> / <optgroup>
@@ -2919,13 +2660,17 @@ func (e *El) SyncOptions(selected *El) []*El {
 	if sel < 0 {
 		sel = attrSel // the previous selection is gone: the `selected` option
 	}
-	e.selectItems, e.selectValues, e.selectDisabled = items, values, disabled
-	if w, ok := e.backing.(*widgets.Select); ok {
+	e.ctlMut().selectItems, e.ctlMut().selectValues, e.ctlMut().selectDisabled = items, values, disabled
+	if w, ok := e.ctl().backing.(*widgets.Select); ok {
 		e.syncSelectBacking(w)
 		w.SelectedIdx = -1
 	}
-	e.selectedSet = false
-	e.selectedIdx = -1
+	if e.ctl().selectedSet != false {
+		e.ctlMut().selectedSet = false
+	}
+	if e.ctl().selectedIdx != -1 {
+		e.ctlMut().selectedIdx = -1
+	}
 	if sel >= 0 {
 		e.SetSelectedIndex(sel)
 	} else {
@@ -2936,12 +2681,14 @@ func (e *El) SyncOptions(selected *El) []*El {
 
 // SetSelectedIndex sets a <select>'s current selection.
 func (e *El) SetSelectedIndex(i int) {
-	if e.selectedIdx != i {
+	if e.ctl().selectedIdx != i {
 		defer e.valueChanged()
 	}
-	e.selectedIdx = i
-	e.selectedSet = true
-	if sel, ok := e.backing.(*widgets.Select); ok && sel.SelectedIdx != i {
+	e.ctlMut().selectedIdx = i
+	if e.ctl().selectedSet != true {
+		e.ctlMut().selectedSet = true
+	}
+	if sel, ok := e.ctl().backing.(*widgets.Select); ok && sel.SelectedIdx != i {
 		sel.SelectedIdx = i
 		sel.Invalidate()
 	}
@@ -2949,8 +2696,8 @@ func (e *El) SetSelectedIndex(i int) {
 
 // SetOnSelect sets the <select> change handler.
 func (e *El) SetOnSelect(fn func(int, string)) {
-	e.onSelect = fn
-	if sel, ok := e.backing.(*widgets.Select); ok {
+	e.evMut().onSelect = fn
+	if sel, ok := e.ctl().backing.(*widgets.Select); ok {
 		sel.OnChange = fn
 	}
 }
@@ -2960,7 +2707,7 @@ func (e *El) SetOnSelect(fn func(int, string)) {
 // submit is triggered inside the form (Enter in a text field, or a click on
 // a default/submit <button>). Unchecked checkboxes/radios and unnamed
 // controls are omitted, matching HTML form serialization.
-func (e *El) SetOnFormSubmit(fn func(map[string]string)) { e.onFormSubmit = fn }
+func (e *El) SetOnFormSubmit(fn func(map[string]string)) { e.evMut().onFormSubmit = fn }
 
 // enclosingForm returns the nearest ancestor <form> element, or nil.
 func (e *El) enclosingForm() *El {
@@ -3025,7 +2772,7 @@ func (e *El) maybeSubmitForm() {
 // submitForm gathers the named descendant controls' current values and fires
 // the form's onFormSubmit. A no-op when no handler is attached.
 func (e *El) submitForm() {
-	if e.onFormSubmit == nil {
+	if e.ev().onFormSubmit == nil {
 		return
 	}
 	data := map[string]string{}
@@ -3045,7 +2792,7 @@ func (e *El) submitForm() {
 			gather(ke)
 		}
 	}
-	e.onFormSubmit(data)
+	e.ev().onFormSubmit(data)
 }
 
 // ScrollContainer reports whether the element is a CSS scroll container
@@ -3119,7 +2866,7 @@ func (e *El) resetForm() {
 // ::-webkit-search-cancel-button (::-webkit-inner-spin-button)
 // { display: none }, as DocSearch does — it draws its own reset button.
 func (e *El) applySearchCancelButton() {
-	in, ok := e.backing.(*widgets.Input)
+	in, ok := e.ctl().backing.(*widgets.Input)
 	if !ok || e.tag != "input" || e.engine == nil || e.engine.sheet == nil {
 		return
 	}
@@ -3153,9 +2900,11 @@ func (e *El) resetControl() {
 		case "checkbox", "radio":
 			_, def := e.attrs["checked"]
 			e.SetChecked(def)
-			e.checkedDirty = false
+			if e.ctl().checkedDirty != false {
+				e.ctlMut().checkedDirty = false
+			}
 		case "range":
-			if sl, ok := e.backing.(*widgets.Slider); ok {
+			if sl, ok := e.ctl().backing.(*widgets.Slider); ok {
 				sl.Value = parseFloatOr(e.attrs["value"], (sl.Min+sl.Max)/2)
 				sl.Invalidate()
 			}
@@ -3166,7 +2915,9 @@ func (e *El) resetControl() {
 			// widget, so SetInputValue would not reach it.
 			e.setColorValueSilently(strings.TrimSpace(e.attrs["value"]))
 		case "file":
-			e.fileValue = ""
+			if e.ctl().fileValue != "" {
+				e.ctlMut().fileValue = ""
+			}
 			e.markDirty()
 		default:
 			e.SetInputValue(e.attrs["value"])
@@ -3175,7 +2926,7 @@ func (e *El) resetControl() {
 		e.SetInputValue(e.attrs["value"])
 	case "select":
 		// Back to the `selected` option (or "nothing selected").
-		e.SetSelectedIndex(e.defaultSelectedIdx)
+		e.SetSelectedIndex(e.ctl().defaultSelectedIdx)
 	}
 }
 
@@ -3200,7 +2951,7 @@ func (e *El) controlNameValue() (name, value string, ok bool) {
 			}
 			return name, v, true
 		case "range":
-			if sl, ok := e.backing.(*widgets.Slider); ok {
+			if sl, ok := e.ctl().backing.(*widgets.Slider); ok {
 				return name, strconv.FormatFloat(float64(sl.Value), 'g', -1, 32), true
 			}
 			return name, e.attrs["value"], true
@@ -3209,30 +2960,30 @@ func (e *El) controlNameValue() (name, value string, ok bool) {
 			return "", "", false
 		case "file":
 			// A file picker submits its chosen path (empty if nothing picked).
-			return name, e.fileValue, true
+			return name, e.ctl().fileValue, true
 		case "color":
 			// The swatch's value lives on the element (there is no backing
 			// text widget), so read it from there — reading `value` would
 			// submit the INITIAL color no matter what the user picked.
 			return name, e.currentColor(), true
 		default:
-			if in, ok := e.backing.(*widgets.Input); ok {
+			if in, ok := e.ctl().backing.(*widgets.Input); ok {
 				return name, in.Text, true
 			}
 			return name, e.attrs["value"], true
 		}
 	case "textarea":
-		if ta, ok := e.backing.(*widgets.TextArea); ok {
+		if ta, ok := e.ctl().backing.(*widgets.TextArea); ok {
 			return name, ta.GetText(), true
 		}
 		return name, e.text, true
 	case "select":
 		// HTML submits the selected option's `value`, which is NOT its
 		// visible text whenever the author supplied one.
-		if sel, ok := e.backing.(*widgets.Select); ok {
+		if sel, ok := e.ctl().backing.(*widgets.Select); ok {
 			return name, e.selectValueAt(sel.SelectedIdx), true
 		}
-		return name, e.selectValueAt(e.selectedIdx), true
+		return name, e.selectValueAt(e.ctl().selectedIdx), true
 	}
 	return "", "", false
 }
@@ -3240,7 +2991,7 @@ func (e *El) controlNameValue() (name, value string, ok bool) {
 // checkedNow reports the live checked state of a checkbox/radio, preferring
 // the backing widget over the stored flag.
 func (e *El) checkedNow() bool {
-	switch w := e.backing.(type) {
+	switch w := e.ctl().backing.(type) {
 	case *widgets.CheckBox:
 		return w.Checked
 	case *widgets.Switch:
@@ -3248,7 +2999,7 @@ func (e *El) checkedNow() bool {
 	case *widgets.RadioButton:
 		return w.Checked
 	}
-	return e.checked
+	return e.ctl().checked
 }
 
 func (e *El) markDirty() {
@@ -3258,7 +3009,7 @@ func (e *El) markDirty() {
 }
 
 func (e *El) isStyleRoot() bool {
-	return e != nil && e.engine != nil && e.engine.roots[e]
+	return e != nil && e.engine != nil && e.engine.isRoot(e)
 }
 
 // --- styling ---
@@ -3318,7 +3069,7 @@ func (e *El) ResolveRelativeMargin(cb qui.Size) qui.Insets {
 // content host. Its marker row is an implementation detail, not a CSS flex
 // formatting context that isolates the item from surrounding floats.
 func (e *El) SetFloatExclusions(ex []qui.FloatExclusion) {
-	if e.marker != "" && e.liContent != nil {
+	if e.gen().marker != "" && e.gen().liContent != nil {
 		in := e.Style().ContentInsets()
 		moved := make([]qui.FloatExclusion, len(ex))
 		for i, f := range ex {
@@ -3326,7 +3077,7 @@ func (e *El) SetFloatExclusions(ex []qui.FloatExclusion) {
 			f.Rect.Y -= in.Top
 			moved[i] = f
 		}
-		e.liContent.SetFloatExclusions(moved)
+		e.gen().liContent.SetFloatExclusions(moved)
 		return
 	}
 	e.Container.SetFloatExclusions(ex)
@@ -3374,11 +3125,11 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	// Browser documents defer their cascade until after the static tree is
 	// built. Reapply whitespace processing to the retained DOM source now
 	// that white-space (including inherited pre/pre-wrap) is known.
-	if e.domTextSet {
-		e.text = collapseFor(e.domText, cs)
+	if e.lay().domTextSet {
+		e.text = collapseFor(e.lay().domText, cs)
 	}
 	defer func() {
-		if e.inlinePseudo != nil {
+		if e.gen().inlinePseudo != nil {
 			e.Positioned = false
 			e.SetOutOfFlow(false)
 		}
@@ -3417,11 +3168,11 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	if cs == nil {
 		return
 	}
-	if e.domTextSet {
+	if e.lay().domTextSet {
 		// Document-root builds do not know inherited white-space yet.
 		// Recompute the render text from its retained DOM source once CSS
 		// is available, including when white-space changes dynamically.
-		e.text = collapseFor(e.domText, cs)
+		e.text = collapseFor(e.lay().domText, cs)
 	}
 	e.node.queryContainer, e.node.containerSize, e.node.containerNames = queryContainerStyle(cs)
 	if e.node.containerSize {
@@ -3450,13 +3201,17 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		// a state rule may give it a box (a hover menu's display: flex):
 		// linkAncestorState keeps only such layout triggers.
 		e.linkAncestorState(cs)
-		if !e.stateLayout {
-			if len(e.stateTriggers) > 0 && e.engine != nil {
+		if !e.lay().stateLayout {
+			if len(e.lay().stateTriggers) > 0 && e.engine != nil {
 				e.engine.removeStateDep(e)
 			}
-			e.stateTriggers = e.stateTriggers[:0]
+			if l := e.layp; l != nil {
+				l.stateTriggers = l.stateTriggers[:0]
+			}
 		}
-		e.ancestorVariants = nil
+		if e.lay().ancestorVariants != nil {
+			e.layMut().ancestorVariants = nil
+		}
 		e.setContainerChildren(nil)
 		e.SetStyle(qui.Style{})
 		e.LayoutEngine = qui.FlowLayout{}
@@ -3510,6 +3265,10 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		// An anonymous box: no padding, border or background of its own
 		// (the widget default would pad a text flex item by 4×6).
 		e.SetStyle(qui.Style{})
+		if e.folded {
+			e.textLabel = nil // its parent's inline run shows the text
+			return
+		}
 		e.ensureLabel()
 		applyTextStyle(e.textLabel, collapseFor(e.segText(), cs), cs, textLabelOpts{boxless: true})
 		e.syncChildren()
@@ -3521,12 +3280,12 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	// keep only the margin/sizing on the element.
 	if e.tag == "hr" {
 		e.flowKids = nil
-		if e.imgWidget == nil {
-			e.imgWidget = widgets.NewRule()
+		if e.media().imgWidget == nil {
+			e.mediaMut().imgWidget = widgets.NewRule()
 		}
 		applyBox(&e.Box, cs, e.isStyleRoot())
 		base := qui.StyleValue(e)
-		qui.UpdateStyle(e.imgWidget, func(rst *qui.Style) {
+		qui.UpdateStyle(e.media().imgWidget, func(rst *qui.Style) {
 			rst.BorderSize = base.BorderSize
 			rst.Border = base.Border
 		})
@@ -3551,14 +3310,14 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		e.ensureCanvas(cs)
 		e.applyHostedControlStyle(cs)
 		e.LayoutEngine = qui.FlowLayout{}
-		if e.hostsWidget {
+		if e.ctl().hostsWidget {
 			e.LayoutEngine = hostFillLayout{}
 			e.adoptHostedFlex(cs)
 		} else if e.hasNaturalSize() {
 			// A replaced custom element (<video>): replacedSize sizes the
 			// element, and the widget fills its content box.
 			e.LayoutEngine = hostFillLayout{}
-		} else if _, drawn := e.canvasWidget.(*canvasLeaf); drawn {
+		} else if _, drawn := e.ctl().canvasWidget.(*canvasLeaf); drawn {
 			// The paint region is the element's box, as in a browser: a
 			// canvas stretched by flex-grow / align stretch / a % size
 			// draws over all of it, while 300×150 (or CSS width / height)
@@ -3573,21 +3332,21 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	if e.isControl() {
 		e.flowKids = nil
 		e.ensureBacking()
-		if e.backing != nil {
+		if e.ctl().backing != nil {
 			e.restoreNativeDecorations()
-			applyCommon(e.backing, cs)
+			applyCommon(e.ctl().backing, cs)
 			// A control's own line-height sizes its text line (padded
 			// raw-HTML fields grow to border + padding + line); an
 			// inherited one does not apply (UA: line-height normal).
-			qui.UpdateStyle(e.backing, func(st *qui.Style) {
+			qui.UpdateStyle(e.ctl().backing, func(st *qui.Style) {
 				st.LineHeight = 0
 				if cs.LineHeightOwn {
 					st.LineHeight = cs.LineHeight
 				}
 			})
-			applyControlColors(e.backing, cs, &e.nativeStates)
+			applyControlColors(e.ctl().backing, cs, &e.ctlMut().nativeStates)
 			e.applyPlaceholderStyle(cs)
-			if selectControl, ok := e.backing.(*widgets.Select); ok {
+			if selectControl, ok := e.ctl().backing.(*widgets.Select); ok {
 				// The backing control paints its own surface. Its CSS image
 				// must be composited there, between that surface and its text.
 				e.applyBackgroundImage(cs)
@@ -3606,7 +3365,7 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 			// No window yet (static render without opts.Window): show the
 			// option list as a plain placeholder label.
 			e.ensureLabel()
-			applyTextStyle(e.textLabel, strings.Join(e.selectItems, " / "), cs, textLabelOpts{})
+			applyTextStyle(e.textLabel, strings.Join(e.ctl().selectItems, " / "), cs, textLabelOpts{})
 		}
 		e.LayoutEngine = qui.FlowLayout{}
 		if e.tag == "input" && e.attrs["type"] == "checkbox" && e.attrs["value"] != "" {
@@ -3735,7 +3494,7 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	// A default swatch size is applied only when CSS didn't size it.
 	if e.isColorInput() {
 		c, ok := parseColor(e.currentColor())
-		if e.iconSrc != nil {
+		if e.media().iconSrc != nil {
 			// Icon variant: neutral box, color as a bottom bar. Clear any
 			// swatch fill a prior (icon-less) pass may have written so the
 			// look is idempotent across restyles.
@@ -3768,12 +3527,18 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	}
 
 	// ::before / ::after generated content (resolved from pseudo-element rules).
-	e.pbText, e.pbCS, e.paText, e.paCS = "", nil, "", nil
-	e.pseudoRules = false
+	if g := e.genp; g != nil {
+		g.pbText, g.pbCS, g.paText, g.paCS = "", nil, "", nil
+	}
+	if e.gen().pseudoRules != false {
+		e.genMut().pseudoRules = false
+	}
 	if e.engine != nil && e.engine.sheet != nil && e.node != nil && !e.isTextSeg() {
 		for _, which := range [...]string{"before", "after"} {
 			pcs, content, has := pseudoStyleContent(e.node, e.engine.sheet, which, cs)
-			e.pseudoRules = e.pseudoRules || pcs != nil
+			if pcs != nil && !e.gen().pseudoRules {
+				e.genMut().pseudoRules = true
+			}
 			if pcs == nil || !has {
 				continue
 			}
@@ -3784,9 +3549,9 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 				continue
 			}
 			if which == "before" {
-				e.pbText, e.pbCS = txt, pcs
+				e.genMut().pbText, e.genMut().pbCS = txt, pcs
 			} else {
-				e.paText, e.paCS = txt, pcs
+				e.genMut().paText, e.genMut().paCS = txt, pcs
 			}
 		}
 	}
@@ -3794,7 +3559,7 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	// <label for=…>: clicking the label focuses/toggles the referenced control.
 	if e.tag == "label" {
 		if target := strings.TrimSpace(e.attrs["for"]); target != "" {
-			e.onClick = func() {
+			e.evMut().onClick = func() {
 				if t := e.findByID(target); t != nil {
 					t.activateFromLabel()
 				}
@@ -3839,8 +3604,8 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		// The scrolled content box lays out the same inline runs a plain
 		// block would (a <pre style="overflow:auto"> keeps its lines).
 		e.flowKids = e.buildFlow(cs)
-		if e.flowKids == nil && e.web() && e.text != "" && len(e.renderKids()) == 0 &&
-			e.iconSrc == nil && !e.isImg() && !e.isControl() && e.backing == nil {
+		if e.flowKids == nil && !e.folded && e.web() && e.text != "" && len(e.renderKids()) == 0 &&
+			e.media().iconSrc == nil && !e.isImg() && !e.isControl() && e.ctl().backing == nil {
 			e.flowKids = e.buildPseudoLeaf(cs)
 		}
 		if e.flowKids != nil {
@@ -3849,26 +3614,26 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		e.ensureScroll()
 		// The element paints its CSS background and shadows once. A second
 		// opaque scroll viewport would cover inset shadows and gradients.
-		qui.UpdateStyle(e.scrollView, func(style *qui.Style) { style.Background = qui.Color{} })
+		qui.UpdateStyle(e.scr().scrollView, func(style *qui.Style) { style.Background = qui.Color{} })
 
-		e.scrollInner.LayoutEngine = contentLayout
+		e.scr().scrollInner.LayoutEngine = contentLayout
 		// With a tabindex the element itself is the focus target; its
 		// ScrollView steps aside and gets the scrolling keys forwarded.
-		e.scrollView.FocusDelegated = e.tabFocusable()
+		e.scr().scrollView.FocusDelegated = e.tabFocusable()
 		if cs.OverflowScrollX {
-			e.scrollView.Orientation = widgets.ScrollHorizontal
+			e.scr().scrollView.Orientation = widgets.ScrollHorizontal
 		} else {
-			e.scrollView.Orientation = widgets.ScrollVertical
+			e.scr().scrollView.Orientation = widgets.ScrollVertical
 		}
 		// Both axes: the vertical view also scrolls X over the content's
 		// overflow to the right.
-		e.scrollView.CrossScroll = cs.OverflowScrollXY
+		e.scr().scrollView.CrossScroll = cs.OverflowScrollXY
 		// Move padding from the outer element to the inner content box so the
 		// ScrollView (and its scrollbar) reaches the element's edge — web
 		// behaviour: the page scrollbar hugs the window, padding insets the
 		// content, not the bar. applyBox set the element's padding above.
 		outerPadding := qui.StyleValue(e).Padding
-		qui.UpdateStyle(e.scrollInner, func(style *qui.Style) { style.Padding = outerPadding })
+		qui.UpdateStyle(e.scr().scrollInner, func(style *qui.Style) { style.Padding = outerPadding })
 		qui.UpdateStyle(e, func(style *qui.Style) { style.Padding = qui.Insets{} })
 		e.Box.ClipChildren = true
 		e.LayoutEngine = qui.FlexLayout{Direction: qui.Vertical}
@@ -3878,25 +3643,29 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		// ::before/::after on a leaf/inline element: fold [before][text][after]
 		// into one inline run. (Elements with block children only get the
 		// generated content when buildFlow already produced inline runs.)
-		e.pseudoKids = false
-		if e.flowKids == nil && (e.pbText != "" || e.paText != "" || (isFlexDisplay(cs.Display) || isGridDisplay(cs.Display)) && (e.pbCS != nil || e.paCS != nil)) &&
-			e.iconSrc == nil && !e.isImg() {
+		if e.gen().pseudoKids != false {
+			e.genMut().pseudoKids = false
+		}
+		if e.flowKids == nil && (e.gen().pbText != "" || e.gen().paText != "" || (isFlexDisplay(cs.Display) || isGridDisplay(cs.Display)) && (e.gen().pbCS != nil || e.gen().paCS != nil)) &&
+			e.media().iconSrc == nil && !e.isImg() {
 			if len(renderableKids(e.renderKids())) > 0 || isFlexDisplay(cs.Display) || isGridDisplay(cs.Display) ||
-				e.web() && cs.Ellipsis && cs.NoWrap && (blockLevelPseudo(e.pbCS) || blockLevelPseudo(e.paCS)) {
+				e.web() && cs.Ellipsis && cs.NoWrap && (blockLevelPseudo(e.gen().pbCS) || blockLevelPseudo(e.gen().paCS)) {
 				// Element children: the generated content is a box beside
 				// them (a flex / grid item, or a block / inline box in the
 				// flow), never a replacement for them.
-				e.pseudoKids = true
+				if e.gen().pseudoKids != true {
+					e.genMut().pseudoKids = true
+				}
 				e.buildPseudoBoxes()
-			} else {
+			} else if !e.folded {
 				e.flowKids = e.buildPseudoLeaf(cs)
 			}
 		}
 		// Web-compat: a text-only block flows as an inline run (not a
 		// Label), so its lines can wrap around floats.
 		textOnly := false
-		if e.web() && !e.pseudoKids && e.flowKids == nil && e.text != "" && len(e.renderKids()) == 0 &&
-			e.iconSrc == nil && !e.isImg() && !e.isControl() && e.backing == nil &&
+		if e.web() && !e.folded && !e.gen().pseudoKids && e.flowKids == nil && e.text != "" && len(e.renderKids()) == 0 &&
+			e.media().iconSrc == nil && !e.isImg() && !e.isControl() && e.ctl().backing == nil &&
 			(!strings.HasPrefix(cs.Display, "table") || cs.Display == "table-caption") && !(cs.Ellipsis && cs.NoWrap) {
 			// A table caption is a block container too (css-tables-3 §2.1).
 			e.flowKids = e.buildPseudoLeaf(cs)
@@ -3911,17 +3680,17 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 			// Mixed inline content: anonymous inline runs (InlineBoxes)
 			// interleaved with block children (see syncChildren).
 			e.LayoutEngine = qui.FlowLayout{Floats: e.floatState(cs)}
-		case e.isImg() && e.iconSrc == nil:
+		case e.isImg() && e.media().iconSrc == nil:
 			e.ensureImg(cs)
-			if e.imgWidget != nil {
-				applyCommon(e.imgWidget, cs)
+			if e.media().imgWidget != nil {
+				applyCommon(e.media().imgWidget, cs)
 				if e.web() {
 					// The picture fills the element's content box, which
 					// replaced-element sizing (replacedSize) decides.
 					e.LayoutEngine = fillLayout{}
 				}
 			}
-		case e.iconSrc != nil:
+		case e.media().iconSrc != nil:
 			// Icon leaf: an svgImage sized from CSS width/height (default 20px
 			// square) tinted with the computed text color (icon glyphs are
 			// monochrome and should adopt the surrounding color).
@@ -3933,16 +3702,20 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 				h = cs.Height
 			}
 			tint := cs.Color
-			if e.iconUntinted {
+			if e.media().iconUntinted {
 				tint = qui.Color{} // zero tint = the vector's own colours
 			}
-			if e.iconImg == nil {
-				e.iconImg = newSVGImage(e.iconSrc, w, h, tint)
+			if e.media().iconImg == nil {
+				e.mediaMut().iconImg = newSVGImage(e.media().iconSrc, w, h, tint)
 			} else {
-				e.iconImg.src = e.iconSrc
-				e.iconImg.w, e.iconImg.h = w, h
-				e.iconImg.tint = tint
+				e.media().iconImg.src = e.media().iconSrc
+				e.media().iconImg.w, e.media().iconImg.h = w, h
+				e.media().iconImg.tint = tint
 			}
+		case e.folded:
+			// Its text rides in an ancestor's run: no label, no run of
+			// its own (fold dropped them; unfolding rebuilds them).
+			e.inlinePool, e.textLabel = nil, nil
 		case e.text != "":
 			// Text content (leaf, or leading text next to element children):
 			// typography on the internal label; box model stays on the box
@@ -4002,10 +3775,12 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 
 	// Empty generated content may still paint an icon or an absolute
 	// decoration; it must get a box even when there is no generated text.
-	if !e.pseudoKids && ((e.pbCS != nil && (e.pbCS.Position == "absolute" || e.pbCS.Position == "fixed" || e.pbCS.Float != "")) ||
-		(e.paCS != nil && (e.paCS.Position == "absolute" || e.paCS.Position == "fixed" || e.paCS.Float != "")) ||
-		(e.text == "" && len(e.renderKids()) == 0 && ((e.pbCS != nil && e.pbCS.isVisualBox()) || (e.paCS != nil && e.paCS.isVisualBox())))) {
-		e.pseudoKids = true
+	if !e.gen().pseudoKids && ((e.gen().pbCS != nil && (e.gen().pbCS.Position == "absolute" || e.gen().pbCS.Position == "fixed" || e.gen().pbCS.Float != "")) ||
+		(e.gen().paCS != nil && (e.gen().paCS.Position == "absolute" || e.gen().paCS.Position == "fixed" || e.gen().paCS.Float != "")) ||
+		(e.text == "" && len(e.renderKids()) == 0 && ((e.gen().pbCS != nil && e.gen().pbCS.isVisualBox()) || (e.gen().paCS != nil && e.gen().paCS.isVisualBox())))) {
+		if e.gen().pseudoKids != true {
+			e.genMut().pseudoKids = true
+		}
 		e.buildPseudoBoxes()
 	}
 
@@ -4013,46 +3788,52 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	// hanging marker unless list-style-type says none. Web content stays
 	// in normal flow so child paragraph margins can collapse. Legacy
 	// layouts use the liContent host (see syncChildren).
-	e.marker = ""
-	e.listTag = ""
-	e.markerOwnColor = false
+	if e.gen().marker != "" {
+		e.genMut().marker = ""
+	}
+	if e.gen().listTag != "" {
+		e.genMut().listTag = ""
+	}
+	if e.gen().markerOwnColor != false {
+		e.genMut().markerOwnColor = false
+	}
 	// Only display: list-item generates a marker: an <li> made
 	// inline-block or flex by the page shows none, as in a browser.
 	if cs.ListItem && !e.overflowScroll {
 		m, mcs := e.listMarker(cs)
 		if m != "" {
-			e.marker = m
+			e.genMut().marker = m
 			if e.elParent != nil {
-				e.listTag = e.elParent.tag // "ol" / "ul" for clipboard rebuild
+				e.genMut().listTag = e.elParent.tag // "ol" / "ul" for clipboard rebuild
 			}
-			e.markerOwnColor = mcs != cs && mcs.Color != cs.Color
+			e.genMut().markerOwnColor = mcs != cs && mcs.Color != cs.Color
 			if shape, ok := markerShapeFor(m); ok {
 				// disc / circle / square draw as geometry — the bullet
 				// codepoints are full-width in a CJK primary font, which is
 				// qui's default. See listmarker.go.
-				if e.markerShape == nil {
-					e.markerShape = newListMarker(shape, fontFrom(mcs), mcs.Color)
+				if e.gen().markerShape == nil {
+					e.genMut().markerShape = newListMarker(shape, fontFrom(mcs), mcs.Color)
 				} else {
-					e.markerShape.set(shape, fontFrom(mcs), mcs.Color)
+					e.gen().markerShape.set(shape, fontFrom(mcs), mcs.Color)
 				}
-				e.markerShape.web = e.web()
-				e.markerShape.lineHeight = mcs.LineHeight * mcs.FontSize
+				e.gen().markerShape.web = e.web()
+				e.gen().markerShape.lineHeight = mcs.LineHeight * mcs.FontSize
 			} else {
-				if e.markerLabel == nil {
-					e.markerLabel = widgets.NewLabel(m)
+				if e.gen().markerLabel == nil {
+					e.genMut().markerLabel = widgets.NewLabel(m)
 				}
-				applyTextStyle(e.markerLabel, m, mcs, textLabelOpts{boxless: true, noWrap: true})
+				applyTextStyle(e.gen().markerLabel, m, mcs, textLabelOpts{boxless: true, noWrap: true})
 				// A list marker isn't user-selectable (browser behavior) — keep
 				// it out of drag-selection and clipboard; the real <ol>/<ul>
 				// regenerates its own markers on paste.
-				e.markerLabel.Selectable = false
+				e.gen().markerLabel.Selectable = false
 			}
 			if !e.web() {
-				if e.liContent == nil {
-					e.liContent = widgets.NewBox(qui.FlowLayout{})
+				if e.gen().liContent == nil {
+					e.genMut().liContent = widgets.NewBox(qui.FlowLayout{})
 				}
-				e.liContent.LayoutEngine = e.LayoutEngine
-				cst := e.liContent.Style()
+				e.gen().liContent.LayoutEngine = e.LayoutEngine
+				cst := e.gen().liContent.Style()
 				cst.Grow = 1
 				cst.Basis = 0
 				// The content host is an ANONYMOUS box — it must contribute no
@@ -4063,16 +3844,16 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 				cst.Margin = qui.Insets{}
 				cst.Background = qui.Color{}
 			}
-			if e.liMarker == nil {
-				e.liMarker = widgets.NewBox(outsideMarkerLayout{})
-				mst := e.liMarker.Style()
+			if e.gen().liMarker == nil {
+				e.genMut().liMarker = widgets.NewBox(outsideMarkerLayout{})
+				mst := e.gen().liMarker.Style()
 				mst.Padding, mst.Margin, mst.Background = qui.Insets{}, qui.Insets{}, qui.Color{}
 				mst.Shrink = 0 // (zero wide anyway)
 			}
 			if e.web() {
-				e.liMarker.SetOutOfFlow(true)
+				e.gen().liMarker.SetOutOfFlow(true)
 			} else {
-				e.liMarker.SetOutOfFlow(false)
+				e.gen().liMarker.SetOutOfFlow(false)
 				e.LayoutEngine = qui.FlexLayout{Direction: qui.Horizontal, AlignItems: qui.AlignStart}
 			}
 		}
@@ -4112,7 +3893,7 @@ func (e *El) hoistControlLayout(cs *ComputedStyle) {
 		e.Box.Display = qui.FlowInline
 	}
 	est := e.Style()
-	bst := e.backing.Style()
+	bst := e.ctl().backing.Style()
 	extraH, _ := cs.boxSizingExtra()
 
 	// The El is an anonymous wrapper here: the control's padding, border
@@ -4191,7 +3972,7 @@ func (e *El) hoistControlLayout(cs *ComputedStyle) {
 	})
 	bst.Grow, bst.Shrink, bst.Basis = 0, 0, 0
 	bst.AlignSelf = qui.AlignDefault
-	qui.UpdateFlexItem(e.backing, func(f *qui.FlexItem) {
+	qui.UpdateFlexItem(e.ctl().backing, func(f *qui.FlexItem) {
 		f.Order, f.NoShrink, f.Shrink = 0, false, 0
 	})
 }
@@ -4280,18 +4061,18 @@ func (e *El) buildPseudoLeaf(cs *ComputedStyle) []qui.Widget {
 	st.Margin = qui.Insets{}
 	st.Padding = qui.Insets{}
 	st.Background = qui.Color{}
-	if e.pbText != "" {
+	if e.gen().pbText != "" {
 		if e.web() {
 			e.appendInlinePseudo(ib, e, cs, "before", "", nil)
 		} else {
-			ib.AddTextPaint(transformText(e.pbText, e.pbCS.TextTransform), fontFrom(e.pbCS), e.pbCS.Color, e.pbCS.decoration(), e.pbCS.decorationPaint(), "")
-			ib.ShadowLastText(e.pbCS.TextShadows)
+			ib.AddTextPaint(transformText(e.gen().pbText, e.gen().pbCS.TextTransform), fontFrom(e.gen().pbCS), e.gen().pbCS.Color, e.gen().pbCS.decoration(), e.gen().pbCS.decorationPaint(), "")
+			ib.ShadowLastText(e.gen().pbCS.TextShadows)
 		}
 	}
 	if collapseText(e.text) != "" {
 		n0 := ib.PartCount()
 		text := e.text
-		if e.web() && (e.pbCS != nil || e.paCS != nil) {
+		if e.web() && (e.gen().pbCS != nil || e.gen().paCS != nil) {
 			// With generated siblings, leading/trailing DOM whitespace is
 			// between inline components rather than at the paragraph edge.
 			text = collapseInlineFor(e.TextContent(), cs)
@@ -4307,12 +4088,12 @@ func (e *El) buildPseudoLeaf(cs *ComputedStyle) []qui.Widget {
 		tagAdded(ib, n0, e, tagText)
 		ib.ShadowLastText(cs.TextShadows)
 	}
-	if e.paText != "" {
+	if e.gen().paText != "" {
 		if e.web() {
 			e.appendInlinePseudo(ib, e, cs, "after", "", nil)
 		} else {
-			ib.AddTextPaint(transformText(e.paText, e.paCS.TextTransform), fontFrom(e.paCS), e.paCS.Color, e.paCS.decoration(), e.paCS.decorationPaint(), "")
-			ib.ShadowLastText(e.paCS.TextShadows)
+			ib.AddTextPaint(transformText(e.gen().paText, e.gen().paCS.TextTransform), fontFrom(e.gen().paCS), e.gen().paCS.Color, e.gen().paCS.decoration(), e.gen().paCS.decorationPaint(), "")
+			ib.ShadowLastText(e.gen().paCS.TextShadows)
 		}
 	}
 	return []qui.Widget{ib}
@@ -4343,8 +4124,8 @@ func (e *El) buildPseudoBoxes() {
 		pe.node.Text = ""
 		pe.applyComputed(pcs)
 	}
-	mk(&e.pseudoBefore, "::before", e.pbText, e.pbCS)
-	mk(&e.pseudoAfter, "::after", e.paText, e.paCS)
+	mk(&e.genMut().pseudoBefore, "::before", e.gen().pbText, e.gen().pbCS)
+	mk(&e.genMut().pseudoAfter, "::after", e.gen().paText, e.gen().paCS)
 }
 
 func (e *El) ensureLabel() {
@@ -4368,27 +4149,64 @@ func (e *El) ensureLabel() {
 // common all-block container: the tag pre-filter rejects it without
 // computing any child style.
 func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
+	eng := e.engine
+	if eng == nil {
+		return e.arrangeFlow(cs)
+	}
+	// A child this arrangement stopped folding has no run or label of
+	// its own (fold dropped them): build them from its standing style. A
+	// walk that restyles the child afterwards does the same again; this
+	// covers the rebuild that leaves the child's style alone.
+	mark := len(eng.unfolded)
+	out := e.arrangeFlow(cs)
+	for i := mark; i < len(eng.unfolded); i++ {
+		ke := eng.unfolded[i]
+		if ke.folded || ke.lastCS == nil || ke.engine != eng {
+			continue
+		}
+		ke.applyComputed(ke.lastCS)
+		ke.invalidateStyledLayout()
+	}
+	clear(eng.unfolded[mark:])
+	eng.unfolded = eng.unfolded[:mark]
+	return out
+}
+
+func (e *El) arrangeFlow(cs *ComputedStyle) []qui.Widget {
 	// Replaced SVG content is drawn as one image. Its title/desc text stays
 	// in the DOM for accessibility, without creating inline formatting runs.
 	if e.isImg() {
 		return nil
 	}
-	if e.folded || (len(e.renderKids()) == 0 && !e.textBesideBlockPseudo(cs)) || isFlexDisplay(cs.Display) || isGridDisplay(cs.Display) {
+	if e.folded {
 		return nil // a folded element's content rides in its ancestor's run
+	}
+	if isFlexDisplay(cs.Display) || isGridDisplay(cs.Display) {
+		// Every child is an item with a box of its own: what an inline
+		// arrangement of this element folded before stands again.
+		for _, k := range e.renderKids() {
+			if ke, ok := k.(*El); ok {
+				ke.unfold()
+			}
+		}
+		return nil
+	}
+	if len(e.renderKids()) == 0 && !e.textBesideBlockPseudo(cs) {
+		return nil
 	}
 	elementKids, kidParents := e.flatKids(cs)
 	// Generated children also participate in a mixed inline/block formatting
 	// context. Previously they were only assembled for leaf or flex boxes.
-	if e.web() && (e.pbCS != nil || e.paCS != nil) {
+	if e.web() && (e.gen().pbCS != nil || e.gen().paCS != nil) {
 		e.buildPseudoBoxes()
 		kids := make([]qui.Widget, 0, len(elementKids)+2)
 		parents := make([]*ComputedStyle, 0, len(elementKids)+2)
-		if e.pbCS != nil {
-			kids, parents = append(kids, e.pseudoBefore), append(parents, cs)
+		if e.gen().pbCS != nil {
+			kids, parents = append(kids, e.gen().pseudoBefore), append(parents, cs)
 		}
 		kids, parents = append(kids, elementKids...), append(parents, kidParents...)
-		if e.paCS != nil {
-			kids, parents = append(kids, e.pseudoAfter), append(parents, cs)
+		if e.gen().paCS != nil {
+			kids, parents = append(kids, e.gen().pseudoAfter), append(parents, cs)
 		}
 		elementKids, kidParents = kids, parents
 	}
@@ -4477,7 +4295,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 		}
 	}
 	if !anyFold {
-		if e.web() && (e.pbCS != nil || e.paCS != nil) {
+		if e.web() && (e.gen().pbCS != nil || e.gen().paCS != nil) {
 			// All block-level, generated boxes included: they stack like
 			// any block child (a `::before { clear: both; display: block }`
 			// clearfix has to be in the flow to clear). Collapsible
@@ -4537,7 +4355,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 			for _, i := range run {
 				if ke, ok := elementKids[i].(*El); ok && kinds[i] == kindFold && !ke.isTextSeg() &&
 					len(e.foldedOutOfFlow(ke, styles[i], 0)) > 0 {
-					ke.folded = true
+					ke.fold()
 				}
 			}
 			return
@@ -4566,9 +4384,16 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 		st.Margin = qui.Insets{}
 		st.Padding = qui.Insets{}
 		st.Background = qui.Color{}
-		// Each element of the run is about a span and a text part (more
-		// when nested): reserve for that.
-		ib.Reserve(2*len(run)+1, len(run))
+		// A text node is a part; an element is about a span and a text
+		// part (more when nested): reserve for that, and give back what
+		// the run did not use (Compact).
+		spans := 0
+		for _, i := range run {
+			if ke, ok := elementKids[i].(*El); ok && !ke.isTextSeg() {
+				spans++
+			}
+		}
+		ib.Reserve(len(run)+spans/4+1, spans)
 		if leading {
 			n0 := ib.PartCount()
 			ib.AddTextPaint(transformText(e.text, cs.TextTransform), fontFrom(cs), cs.Color, cs.decoration(), cs.decorationPaint(), "")
@@ -4582,14 +4407,15 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 				continue
 			}
 			if kinds[i] == kindAside {
-				if ke.staticMarker == nil {
-					ke.staticMarker = newStaticMarker()
+				if ke.gen().staticMarker == nil {
+					ke.genMut().staticMarker = newStaticMarker()
 				}
-				ib.AddBox(ke.staticMarker, qui.InlineTop)
+				ib.AddBox(ke.gen().staticMarker, qui.InlineTop)
 				continue
 			}
 			e.appendInlineChild(ib, ke, styles[i], cs, "", nil)
 		}
+		ib.Compact()
 		out = append(out, ib)
 	}
 	var aside []qui.Widget
@@ -4606,7 +4432,7 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 	for i := range elementKids {
 		switch kinds[i] {
 		case kindBlock:
-			if i == 0 && pendingLead && elementKids[0] == qui.Widget(e.pseudoBefore) {
+			if i == 0 && pendingLead && elementKids[0] == qui.Widget(e.gen().pseudoBefore) {
 				// A block ::before comes before the element's own text,
 				// which then starts the first run after it.
 				out = append(out, elementKids[i])
@@ -4624,12 +4450,14 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 				// A block-level out-of-flow box also needs its original place when
 				// inline runs cause the actual absolute children to be collected last.
 				flushRun()
-				if ke.staticMarker == nil {
-					ke.staticMarker = newStaticMarker()
+				if ke.gen().staticMarker == nil {
+					ke.genMut().staticMarker = newStaticMarker()
 				}
-				out = append(out, ke.staticMarker)
+				out = append(out, ke.gen().staticMarker)
 			} else if ok {
-				ke.staticMarker = nil
+				if ke.gen().staticMarker != nil {
+					ke.genMut().staticMarker = nil
+				}
 			}
 			continue
 		}
@@ -4645,10 +4473,10 @@ func (e *El) buildFlow(cs *ComputedStyle) []qui.Widget {
 // part of the text's run — buildFlow arranges it. A nowrap ellipsis text
 // keeps its Label (pseudoKids stack the boxes): runs have no ellipsis.
 func (e *El) textBesideBlockPseudo(cs *ComputedStyle) bool {
-	if !e.web() || e.text == "" || (cs.Ellipsis && cs.NoWrap) || e.iconSrc != nil || e.isControl() || e.backing != nil {
+	if !e.web() || e.text == "" || (cs.Ellipsis && cs.NoWrap) || e.media().iconSrc != nil || e.isControl() || e.ctl().backing != nil {
 		return false
 	}
-	return blockLevelPseudo(e.pbCS) || blockLevelPseudo(e.paCS)
+	return blockLevelPseudo(e.gen().pbCS) || blockLevelPseudo(e.gen().paCS)
 }
 
 // blockLevelPseudo: a generated box that is block-level and in flow.
@@ -4696,7 +4524,7 @@ func (e *El) flatKids(cs *ComputedStyle) (kids []qui.Widget, parents []*Computed
 // display:contents ones) — the element whose layout places this one.
 func (e *El) boxParent() *El {
 	p := e.inheritParent()
-	for p != nil && (p.shadowHost != nil || p.lastCS != nil && p.lastCS.Display == "contents") {
+	for p != nil && (p.sdom().shadowHost != nil || p.lastCS != nil && p.lastCS.Display == "contents") {
 		p = p.inheritParent()
 	}
 	return p
@@ -4718,7 +4546,7 @@ func renderableKids(kids []qui.Widget) []qui.Widget {
 			return
 		}
 		if t := run.String(); t != lead.text {
-			lead.mergedText, lead.mergeLead = t, true
+			lead.layMut().mergedText, lead.layMut().mergeLead = t, true
 		}
 		lead.refreshSegLabel()
 		lead = nil
@@ -4733,14 +4561,20 @@ func renderableKids(kids []qui.Widget) []qui.Widget {
 		}
 		switch {
 		case ke.isTextSeg():
-			wasLead := ke.mergeLead
-			ke.mergeLead, ke.mergedText = false, ""
+			wasLead := ke.lay().mergeLead
+			if l := ke.layp; l != nil {
+				l.mergeLead, l.mergedText = false, ""
+			}
 			if lead != nil {
 				run.WriteString(ke.text)
-				ke.mergedAway = true
+				if ke.lay().mergedAway != true {
+					ke.layMut().mergedAway = true
+				}
 				continue
 			}
-			ke.mergedAway = false
+			if ke.lay().mergedAway != false {
+				ke.layMut().mergedAway = false
+			}
 			lead = ke
 			run.Reset()
 			run.WriteString(ke.text)
@@ -4771,8 +4605,8 @@ func renderableKids(kids []qui.Widget) []qui.Widget {
 // segText is what a text segment renders: its own text, or the whole
 // run of adjacent text it heads (renderableKids).
 func (e *El) segText() string {
-	if e.mergeLead {
-		return e.mergedText
+	if e.lay().mergeLead {
+		return e.lay().mergedText
 	}
 	return e.text
 }
@@ -4795,7 +4629,7 @@ func foldableInline(c *El, cs *ComputedStyle) bool {
 	if c.isTextSeg() {
 		return true // anonymous text always folds
 	}
-	if (!foldableTag(c.tag, c.web()) && !(c.web() && cs != nil && cs.Display == "inline" && !c.isImg() && !c.hasNaturalSize())) || c.isControl() || c.isButtonInput() || c.isFileInput() || c.iconSrc != nil {
+	if (!foldableTag(c.tag, c.web()) && !(c.web() && cs != nil && cs.Display == "inline" && !c.isImg() && !c.hasNaturalSize())) || c.isControl() || c.isButtonInput() || c.isFileInput() || c.media().iconSrc != nil {
 		return false
 	}
 	// A <label for=…> stays a real widget so its click can focus/toggle the
@@ -4806,14 +4640,14 @@ func foldableInline(c *El, cs *ComputedStyle) bool {
 	}
 	// Anything that needs to receive events on its own must stay a real
 	// widget: folded text has no widget to dispatch to.
-	if c.onClick != nil || c.onClickMods != nil || c.onContextMenu != nil ||
-		c.draggable || c.dragHandle || c.onDrop != nil || c.onDragOver != nil ||
-		c.onMouseEnter != nil || c.onMouseLeave != nil || c.onDoubleClick != nil ||
-		c.onWheel != nil || c.onKeyDown != nil || c.onKeyUp != nil ||
-		c.onFocus != nil || c.onBlur != nil {
+	if c.ev().onClick != nil || c.ev().onClickMods != nil || c.ev().onContextMenu != nil ||
+		c.ev().draggable || c.ev().dragHandle || c.ev().onDrop != nil || c.ev().onDragOver != nil ||
+		c.ev().onMouseEnter != nil || c.ev().onMouseLeave != nil || c.ev().onDoubleClick != nil ||
+		c.ev().onWheel != nil || c.ev().onKeyDown != nil || c.ev().onKeyUp != nil ||
+		c.ev().onFocus != nil || c.ev().onBlur != nil {
 		return false
 	}
-	if c.onPinch != nil {
+	if c.ev().onPinch != nil {
 		return false
 	}
 	if c.web() {
@@ -4871,11 +4705,11 @@ func (e *El) hasBlockLevelChild(cs *ComputedStyle) bool {
 }
 
 func (e *El) childStyle(c *El, parent *ComputedStyle) *ComputedStyle {
-	if c == e.pseudoBefore {
-		return e.pbCS
+	if c == e.gen().pseudoBefore {
+		return e.gen().pbCS
 	}
-	if c == e.pseudoAfter {
-		return e.paCS
+	if c == e.gen().pseudoAfter {
+		return e.gen().paCS
 	}
 	if c.isTextSeg() {
 		return parent // text segments match no selectors; pure inheritance
@@ -4916,6 +4750,7 @@ func (e *El) appendInlineChild(ib *widgets.InlineBox, ke *El, kcs, parent *Compu
 		return
 	}
 	if ke.isTextSeg() {
+		ke.fold() // the run shows its text: no label of its own
 		if kcs == nil {
 			kcs = parent
 		}
@@ -4942,7 +4777,7 @@ func (e *El) appendInlineChild(ib *widgets.InlineBox, ke *El, kcs, parent *Compu
 		}
 		return
 	}
-	ke.folded = true
+	ke.fold()
 	if ke.tag == "a" {
 		if v := ke.attrs["href"]; v != "" {
 			href, link = v, ke
@@ -4996,9 +4831,9 @@ func (e *El) appendInlinePseudo(ib *widgets.InlineBox, owner *El, parent *Comput
 		ib.AddLinkText(transformText(txt, cs.TextTransform), fontFrom(cs), cs.Color, cs.decoration(), cs.decorationPaint(), href, linkSource(link))
 		return
 	}
-	slot := &owner.pseudoBefore
+	slot := &owner.genMut().pseudoBefore
 	if which == "after" {
-		slot = &owner.pseudoAfter
+		slot = &owner.genMut().pseudoAfter
 	}
 	if *slot == nil {
 		*slot = newEl("::"+which, e.engine)
@@ -5014,14 +4849,14 @@ func (e *El) appendInlinePseudo(ib *widgets.InlineBox, owner *El, parent *Comput
 		if cs.HasLeft || cs.HasRight || cs.HasTop || cs.HasBottom {
 			return
 		}
-		if pe.inlinePseudo == nil {
+		if pe.gen().inlinePseudo == nil {
 			a := &inlinePseudoAnchor{Box: *widgets.NewBox(nil)}
 			a.SetSelf(a)
-			pe.inlinePseudo = a
+			pe.genMut().inlinePseudo = a
 		}
 		pe.Positioned = false
 		pe.SetOutOfFlow(false)
-		a := pe.inlinePseudo
+		a := pe.gen().inlinePseudo
 		a.child = pe
 		a.SetChildren(pe)
 		a.size = qui.MeasureConstrained(pe, qui.Size{})
@@ -5225,6 +5060,22 @@ func intAttr(v string, def int) int {
 	return def
 }
 
+// fold marks e as riding in an ancestor's inline run. It has no box of
+// its own while it does, so the run, label and children it arranged for
+// itself go: a page of highlighted code is mostly such spans, and each
+// one's unused run cost more than the element. buildFlow rebuilds them
+// for an element that stops folding.
+func (e *El) fold() {
+	e.folded = true
+	if e.flowKids == nil && e.inlinePool == nil && e.textLabel == nil {
+		return
+	}
+	e.flowKids, e.inlinePool, e.textLabel = nil, nil, nil
+	if !e.isControl() && !e.isCanvas() && !e.isImg() && !e.ctl().hostsWidget && e.media().iconSrc == nil && !e.overflowScroll {
+		e.setContainerChildren(nil)
+	}
+}
+
 // unfold clears the folded mark on e and its folded descendants, so a
 // restyle that stops folding them lets them own their children again.
 func (e *El) unfold() {
@@ -5232,6 +5083,9 @@ func (e *El) unfold() {
 		return
 	}
 	e.folded = false
+	if e.engine != nil {
+		e.engine.unfolded = append(e.engine.unfolded, e)
+	}
 	for _, k := range e.renderKids() {
 		if ke, ok := k.(*El); ok {
 			ke.unfold()
@@ -5251,7 +5105,7 @@ func linkSource(a *El) any {
 // hasNaturalSize reports a custom element sized as a replaced element
 // (ElementDef.NaturalSize).
 func (e *El) hasNaturalSize() bool {
-	if e.canvasUser == nil || e.hostsWidget {
+	if e.ctl().canvasUser == nil || e.ctl().hostsWidget {
 		return false
 	}
 	def, ok := lookupElement(e.tag)
@@ -5261,7 +5115,7 @@ func (e *El) hasNaturalSize() bool {
 // isCanvas reports whether this is a <canvas> element — a replaced leaf
 // whose content is supplied by the caller (SetCanvasDraw / SetCanvas).
 func (e *El) isCanvas() bool {
-	if e.tag == "canvas" || e.hostsWidget {
+	if e.tag == "canvas" || e.ctl().hostsWidget {
 		return true
 	}
 	_, custom := lookupElement(e.tag)
@@ -5320,16 +5174,16 @@ func canvasAttrDim(e *El, name string, def float32) float32 {
 // (SetCanvasDraw), or a light placeholder when neither is wired. Reuses an
 // existing canvasLeaf across restyles so its tree position stays stable.
 func (e *El) ensureCanvas(cs *ComputedStyle) {
-	if e.canvasUser == nil && e.canvasDraw == nil {
+	if e.ctl().canvasUser == nil && e.ctl().canvasDraw == nil {
 		if def, ok := lookupElement(e.tag); ok && def.Create != nil {
-			e.canvasUser = def.Create(e)
+			e.ctlMut().canvasUser = def.Create(e)
 		}
 	}
 	w, h := e.canvasSize(cs)
 	switch {
-	case e.canvasUser != nil:
-		e.canvasWidget = e.canvasUser
-		if st := e.canvasWidget.Style(); st != nil {
+	case e.ctl().canvasUser != nil:
+		e.ctlMut().canvasWidget = e.ctl().canvasUser
+		if st := e.ctl().canvasWidget.Style(); st != nil {
 			if cs.HasWidth {
 				st.Width = w
 			}
@@ -5337,19 +5191,19 @@ func (e *El) ensureCanvas(cs *ComputedStyle) {
 				st.Height = h
 			}
 		}
-	case e.canvasDraw != nil:
-		if cl, ok := e.canvasWidget.(*canvasLeaf); ok && !cl.placeholder {
-			cl.draw, cl.w, cl.h = e.canvasDraw, w, h
+	case e.ctl().canvasDraw != nil:
+		if cl, ok := e.ctl().canvasWidget.(*canvasLeaf); ok && !cl.placeholder {
+			cl.draw, cl.w, cl.h = e.ctl().canvasDraw, w, h
 		} else {
-			e.canvasWidget = newCanvasLeaf(e.canvasDraw, w, h)
+			e.ctlMut().canvasWidget = newCanvasLeaf(e.ctl().canvasDraw, w, h)
 		}
 	default:
-		if cl, ok := e.canvasWidget.(*canvasLeaf); ok && cl.placeholder {
+		if cl, ok := e.ctl().canvasWidget.(*canvasLeaf); ok && cl.placeholder {
 			cl.w, cl.h = w, h
 		} else {
 			cl := newCanvasLeaf(canvasPlaceholderDraw, w, h)
 			cl.placeholder = true
-			e.canvasWidget = cl
+			e.ctlMut().canvasWidget = cl
 		}
 	}
 }
@@ -5360,17 +5214,19 @@ func (e *El) ensureCanvas(cs *ComputedStyle) {
 // source can't be loaded. Relative paths resolve against the engine's
 // BaseDir option.
 func (e *El) ensureImg(cs *ComputedStyle) {
-	if e.imgData != nil {
-		iw, ok := e.imgWidget.(*widgets.Image)
-		if !ok || iw.Image != e.imgData {
-			iw = widgets.NewImage(e.imgData)
-			e.imgWidget = iw
+	if e.media().imgData != nil {
+		iw, ok := e.media().imgWidget.(*widgets.Image)
+		if !ok || iw.Image != e.media().imgData {
+			iw = widgets.NewImage(e.media().imgData)
+			e.mediaMut().imgWidget = iw
 		}
-		e.imgSrc = "\x00data" // never equal to a src: dropping the image reloads
+		if e.media().imgSrc != "\x00data" {
+			e.mediaMut().imgSrc = "\x00data"
+		} // never equal to a src: dropping the image reloads
 		iw.Fit = objectFit(cs)
 		return
 	}
-	if e.inlineSVG != nil {
+	if e.media().inlineSVG != nil {
 		e.inlineSVGPaints(cs)
 		// Intrinsic size: numeric width / height attributes; ratio: the
 		// viewBox (else that size); CSS sizes win (an <svg> with neither
@@ -5385,7 +5241,7 @@ func (e *El) ensureImg(cs *ComputedStyle) {
 		}
 		w, h := attrPx("width"), attrPx("height")
 		ratio := float32(0)
-		if vb := e.inlineSVG.ViewBox; vb.W > 0 && vb.H > 0 {
+		if vb := e.media().inlineSVG.ViewBox; vb.W > 0 && vb.H > 0 {
 			ratio = float32(vb.W / vb.H)
 		} else if w > 0 && h > 0 {
 			ratio = w / h
@@ -5412,33 +5268,35 @@ func (e *El) ensureImg(cs *ComputedStyle) {
 			}
 			h = cs.Height
 		}
-		if si, ok := e.imgWidget.(*svgImage); ok && e.imgSrc == "\x00svg" && si.src == qui.VectorSource(e.inlineSVG) {
+		if si, ok := e.media().imgWidget.(*svgImage); ok && e.media().imgSrc == "\x00svg" && si.src == qui.VectorSource(e.media().inlineSVG) {
 			si.w, si.h, si.tint = w, h, cs.Color
 			return
 		}
-		si := newSVGImage(e.inlineSVG, w, h, cs.Color)
+		si := newSVGImage(e.media().inlineSVG, w, h, cs.Color)
 		si.untinted = true
-		e.imgWidget = si
-		e.imgSrc = "\x00svg"
+		e.mediaMut().imgWidget = si
+		if e.media().imgSrc != "\x00svg" {
+			e.mediaMut().imgSrc = "\x00svg"
+		}
 		return
 	}
-	if e.engine != nil && e.engine.opts.ScriptDOM && !e.imgLazyStarted && strings.EqualFold(e.attrs["loading"], "lazy") {
+	if e.engine != nil && e.engine.opts.ScriptDOM && !e.media().imgLazyStarted && strings.EqualFold(e.attrs["loading"], "lazy") {
 		if e.engine.lazyImages == nil {
-			e.engine.lazyImages = map[*El]bool{}
+			e.engine.lazyImages = map[weak.Pointer[El]]struct{}{}
 		}
-		e.engine.lazyImages[e] = true
-		if e.imgWidget == nil {
-			e.imgWidget = widgets.NewBox(qui.FlowLayout{})
+		e.engine.lazyImages[weak.Make(e)] = struct{}{}
+		if e.media().imgWidget == nil {
+			e.mediaMut().imgWidget = widgets.NewBox(qui.FlowLayout{})
 		}
 		return
 	}
 	src := e.attrs["src"]
-	if iw, ok := e.imgWidget.(*widgets.Image); ok && e.imgSrc == src && iw.Image != nil && src != "" {
+	if iw, ok := e.media().imgWidget.(*widgets.Image); ok && e.media().imgSrc == src && iw.Image != nil && src != "" {
 		iw.Fit = objectFit(cs)
 		return
 	}
-	if e.imgWidget != nil && e.imgSrc == src {
-		if si, ok := e.imgWidget.(*svgImage); ok {
+	if e.media().imgWidget != nil && e.media().imgSrc == src {
+		if si, ok := e.media().imgWidget.(*svgImage); ok {
 			si.setObjectStyle(cs)
 			// Keep the tint tracking the computed color.
 			si.tint = cs.Color
@@ -5451,18 +5309,20 @@ func (e *El) ensureImg(cs *ComputedStyle) {
 		}
 		return
 	}
-	e.imgSrc = src
-	e.imgWidget = nil
+	e.mediaMut().imgSrc = src
+	if e.media().imgWidget != nil {
+		e.mediaMut().imgWidget = nil
+	}
 	baseDir := ""
 	if e.engine != nil {
 		baseDir = e.engine.opts.BaseDir
 	}
 	if res, ok := e.loadExternal(src); ok {
-		e.imageComplete = !res.Pending
-		if !res.Pending && (!e.imageResultSet || e.imageResultSrc != src) {
-			e.imageResultSet, e.imageResultSrc = true, src
-			if e.imageEvent != nil {
-				e.imageEvent(res.Raster != nil || res.Vector != nil)
+		e.mediaMut().imageComplete = !res.Pending
+		if !res.Pending && (!e.media().imageResultSet || e.media().imageResultSrc != src) {
+			e.mediaMut().imageResultSet, e.mediaMut().imageResultSrc = true, src
+			if e.media().imageEvent != nil {
+				e.media().imageEvent(res.Raster != nil || res.Vector != nil)
 			}
 		}
 		switch {
@@ -5480,16 +5340,16 @@ func (e *El) ensureImg(cs *ComputedStyle) {
 			si := newSVGImage(res.Vector, w, h, cs.Color)
 			si.untinted = true
 			si.setObjectStyle(cs)
-			e.imgWidget = si
+			e.mediaMut().imgWidget = si
 			return
 		case res.Raster != nil:
 			iw := widgets.NewImage(res.Raster)
 			iw.Fit = objectFit(cs)
-			e.imgWidget = iw
+			e.mediaMut().imgWidget = iw
 			return
 		case res.Pending:
 			// Nothing to show yet: an empty box that keeps the CSS size.
-			e.imgWidget = widgets.NewBox(qui.FlowLayout{})
+			e.mediaMut().imgWidget = widgets.NewBox(qui.FlowLayout{})
 			return
 		}
 	}
@@ -5508,19 +5368,19 @@ func (e *El) ensureImg(cs *ComputedStyle) {
 			}
 			si := newSVGImage(doc, w, h, cs.Color)
 			si.setObjectStyle(cs)
-			e.imgWidget = si
+			e.mediaMut().imgWidget = si
 			return
 		}
 	}
 	if img := loadRasterImage(src, baseDir); img != nil {
 		iw := widgets.NewImage(img)
 		iw.Fit = objectFit(cs)
-		e.imgWidget = iw
+		e.mediaMut().imgWidget = iw
 		return
 	}
 	ph := widgets.NewBox(qui.FlowLayout{})
 	ph.Style().Background = qui.Color{R: 0.9, G: 0.9, B: 0.9, A: 1}
-	e.imgWidget = ph
+	e.mediaMut().imgWidget = ph
 }
 
 // objectFit maps CSS object-fit onto the raster Image's fit (fill — the
@@ -5543,19 +5403,19 @@ func objectFit(cs *ComputedStyle) qui.ImageFit {
 // geometry bullet for disc/circle/square, the Label for numeric markers — or
 // nil when the item has no marker at all.
 func (e *El) markerWidget() qui.Widget {
-	if e.marker == "" {
+	if e.gen().marker == "" {
 		return nil
 	}
-	if _, isBullet := markerShapeFor(e.marker); isBullet {
-		if e.markerShape == nil {
+	if _, isBullet := markerShapeFor(e.gen().marker); isBullet {
+		if e.gen().markerShape == nil {
 			return nil
 		}
-		return e.markerShape
+		return e.gen().markerShape
 	}
-	if e.markerLabel == nil {
+	if e.gen().markerLabel == nil {
 		return nil
 	}
-	return e.markerLabel
+	return e.gen().markerLabel
 }
 
 // listMarker returns the marker string for this list item and the style it
@@ -5595,10 +5455,10 @@ func (e *El) listMarker(cs *ComputedStyle) (string, *ComputedStyle) {
 }
 
 func (e *El) ensureScroll() {
-	if e.scrollView != nil {
+	if e.scr().scrollView != nil {
 		return
 	}
-	e.scrollInner = widgets.NewBox(qui.FlowLayout{})
+	e.scrMut().scrollInner = widgets.NewBox(qui.FlowLayout{})
 	sv := widgets.NewScrollView()
 	// Padding lives on scrollInner below (the CSS content box), so the
 	// ScrollView itself must not inset by its own style.
@@ -5613,7 +5473,7 @@ func (e *El) ensureScroll() {
 	st := sv.Style()
 	st.Grow = 1
 	st.Basis = 0
-	e.scrollView = sv
+	e.scrMut().scrollView = sv
 	e.wireScrollHook()
 }
 
@@ -5657,30 +5517,30 @@ func (e *El) syncChildren() {
 	}
 	var kids []qui.Widget
 	switch {
-	case e.isControl() && e.backing != nil:
-		kids = []qui.Widget{e.backing}
+	case e.isControl() && e.ctl().backing != nil:
+		kids = []qui.Widget{e.ctl().backing}
 		if e.tag == "input" && e.attrs["type"] == "checkbox" && e.attrs["value"] != "" && e.textLabel != nil {
 			kids = append(kids, e.textLabel)
 		}
 	case e.isControl() && e.tag == "select" && e.textLabel != nil:
 		kids = []qui.Widget{e.textLabel} // windowless placeholder
-	case e.overflowScroll && e.scrollView != nil:
+	case e.overflowScroll && e.scr().scrollView != nil:
 		// Element children live in the inner box; the ScrollView (this
 		// element's only child) scrolls it.
 		if len(e.flowKids) > 0 {
-			e.attachInto(e.scrollInner, e.flowKids)
+			e.attachInto(e.scr().scrollInner, e.flowKids)
 		} else {
 			flat, _ := e.flatKids(e.lastCS)
-			e.attachInto(e.scrollInner, renderableKids(flat))
+			e.attachInto(e.scr().scrollInner, renderableKids(flat))
 		}
 		e.updateScrollContent()
-		kids = []qui.Widget{e.scrollView}
+		kids = []qui.Widget{e.scr().scrollView}
 	case len(e.flowKids) > 0:
 		kids = e.flowKids
-	case e.isCanvas() && e.canvasWidget != nil:
-		kids = []qui.Widget{e.canvasWidget}
-	case (e.tag == "hr" || e.isImg()) && e.imgWidget != nil && e.iconSrc == nil:
-		kids = []qui.Widget{e.imgWidget}
+	case e.isCanvas() && e.ctl().canvasWidget != nil:
+		kids = []qui.Widget{e.ctl().canvasWidget}
+	case (e.tag == "hr" || e.isImg()) && e.media().imgWidget != nil && e.media().iconSrc == nil:
+		kids = []qui.Widget{e.media().imgWidget}
 	case e.lastCS != nil && e.lastCS.Display == "contents":
 		// No box: the children belong to the nearest box ancestor's layout.
 	case len(e.renderKids()) > 0:
@@ -5693,28 +5553,28 @@ func (e *El) syncChildren() {
 			e.ensureLabel()
 			kids = append([]qui.Widget{e.textLabel}, kids...)
 		}
-	case e.iconSrc != nil && e.iconImg != nil:
-		kids = []qui.Widget{e.iconImg}
+	case e.media().iconSrc != nil && e.media().iconImg != nil:
+		kids = []qui.Widget{e.media().iconImg}
 	case e.text != "":
 		e.ensureLabel()
 		kids = []qui.Widget{e.textLabel}
 	}
-	if e.pseudoKids {
-		if e.pbCS != nil && e.pseudoBefore != nil {
-			kids = append([]qui.Widget{e.pseudoBefore}, kids...)
+	if e.gen().pseudoKids {
+		if e.gen().pbCS != nil && e.gen().pseudoBefore != nil {
+			kids = append([]qui.Widget{e.gen().pseudoBefore}, kids...)
 		}
-		if e.paCS != nil && e.pseudoAfter != nil {
-			kids = append(append([]qui.Widget(nil), kids...), e.pseudoAfter)
+		if e.gen().paCS != nil && e.gen().pseudoAfter != nil {
+			kids = append(append([]qui.Widget(nil), kids...), e.gen().pseudoAfter)
 		}
 	}
 	// Hang the marker outside the content; legacy layouts use a row host.
-	if mw := e.markerWidget(); mw != nil && e.liMarker != nil {
-		e.attachInto(e.liMarker, []qui.Widget{mw})
+	if mw := e.markerWidget(); mw != nil && e.gen().liMarker != nil {
+		e.attachInto(e.gen().liMarker, []qui.Widget{mw})
 		if e.web() {
-			kids = append([]qui.Widget{e.liMarker}, kids...)
-		} else if e.liContent != nil {
-			e.attachInto(e.liContent, kids)
-			kids = []qui.Widget{e.liMarker, e.liContent}
+			kids = append([]qui.Widget{e.gen().liMarker}, kids...)
+		} else if e.gen().liContent != nil {
+			e.attachInto(e.gen().liContent, kids)
+			kids = []qui.Widget{e.gen().liMarker, e.gen().liContent}
 		}
 	}
 	e.setContainerChildren(kids)
@@ -5770,21 +5630,21 @@ const scrollMeasureH = 1 << 20
 
 func (e *El) updateScrollContentAt(cw, viewH float32) {
 	if cw <= 0 {
-		if e.scrollView.Content != e.scrollInner {
-			e.scrollView.SetContent(e.scrollInner, qui.Size{})
+		if e.scr().scrollView.Content != e.scr().scrollInner {
+			e.scr().scrollView.SetContent(e.scr().scrollInner, qui.Size{})
 		}
 		return
 	}
-	e.lastScrollW = cw
+	e.scrMut().lastScrollW = cw
 	// Two offered heights far beyond any real content: content that does
 	// not depend on the offer measures the same at both, while a grow
 	// child fills each. (Both must exceed the content — a measure is
 	// capped at what it is offered, so with 16384 vs 8192 a plain 9000 px
 	// file tree read as "grows" and collapsed to the viewport, resetting
 	// the scroll position to the top.)
-	nat := qui.MeasureChild(e.scrollInner, qui.Size{W: cw, H: scrollMeasureH})
+	nat := qui.MeasureChild(e.scr().scrollInner, qui.Size{W: cw, H: scrollMeasureH})
 	if viewH > 0 && nat.H > viewH {
-		if alt := qui.MeasureChild(e.scrollInner, qui.Size{W: cw, H: 2 * scrollMeasureH}); alt.H != nat.H {
+		if alt := qui.MeasureChild(e.scr().scrollInner, qui.Size{W: cw, H: 2 * scrollMeasureH}); alt.H != nat.H {
 			nat.H = e.scrollOverflowAt(cw, viewH)
 		}
 	}
@@ -5796,12 +5656,12 @@ func (e *El) updateScrollContentAt(cw, viewH float32) {
 		nat.H = viewH
 	}
 	switch {
-	case e.scrollView.Content != e.scrollInner:
-		e.scrollView.SetContent(e.scrollInner, nat)
-	case nat != e.scrollView.ContentSize:
+	case e.scr().scrollView.Content != e.scr().scrollInner:
+		e.scr().scrollView.SetContent(e.scr().scrollInner, nat)
+	case nat != e.scr().scrollView.ContentSize:
 		// Mostly from Layout: only the ScrollView re-lays out unless its
 		// ancestors measured it on the old size (SetContentExtent).
-		e.scrollView.SetContentExtent(nat)
+		e.scr().scrollView.SetContentExtent(nat)
 	}
 }
 
@@ -5811,7 +5671,7 @@ func (e *El) updateScrollContentAt(cw, viewH float32) {
 // tell: a flex-grow child is sized from the space it is offered, so its
 // content may spill out of it without the measure reporting it.
 func (e *El) scrollOverflowAt(cw, viewH float32) float32 {
-	inner := e.scrollInner
+	inner := e.scr().scrollInner
 	inner.Layout(qui.Rect{X: 0, Y: 0, W: cw, H: viewH})
 	top := inner.Bounds().Y
 	bottom := top + viewH
@@ -5848,7 +5708,7 @@ func (e *El) scrollOverflowAt(cw, viewH float32) float32 {
 func clipsContent(w qui.Widget) bool {
 	switch v := w.(type) {
 	case *El:
-		return v.Box.ClipChildren || v.scrollView != nil && v.overflowScroll
+		return v.Box.ClipChildren || v.scr().scrollView != nil && v.overflowScroll
 	case *widgets.Box:
 		return v.ClipChildren
 	case *widgets.ScrollView:
@@ -5894,24 +5754,24 @@ func (e *El) Measure(available qui.Size) qui.Size {
 	if cs := e.lastCS; cs != nil && cs.AspectRatio > 0 {
 		m = e.aspectSize(cs, available, m)
 	}
-	if e.overflowScroll && e.scrollView != nil {
+	if e.overflowScroll && e.scr().scrollView != nil {
 		// The ScrollView grows into the element's box, so the flex column
 		// holding it reports the offer (or 0 when unconstrained) on the
 		// scroll axis. CSS sizes an auto-height scroll box to its content
 		// instead; max-height then caps it like any box.
 		ins := e.Style().ContentInsets()
-		sv := e.scrollView.Measure(qui.Size{
+		sv := e.scr().scrollView.Measure(qui.Size{
 			W: max(0, available.W-ins.Horizontal()),
 			H: max(0, available.H-ins.Vertical()),
 		})
-		if e.scrollView.Orientation == widgets.ScrollHorizontal {
+		if e.scr().scrollView.Orientation == widgets.ScrollHorizontal {
 			m.W = sv.W + ins.Horizontal()
 		}
 		// CSS auto height is the content's intrinsic height, including for
 		// horizontal overflow. A ScrollView's offered viewport height (or
 		// its last laid-out ContentSize) is not a content measurement: using
 		// it here makes nested auto-height flex boxes grow on every layout.
-		content := qui.MeasureChild(e.scrollInner, qui.Size{W: max(0, available.W-ins.Horizontal())})
+		content := qui.MeasureChild(e.scr().scrollInner, qui.Size{W: max(0, available.W-ins.Horizontal())})
 		m.H = content.H + ins.Vertical()
 	}
 	if h, ok := e.zeroHeight(); ok {
@@ -5960,12 +5820,12 @@ func (fillLayout) Measure(children []qui.Widget, avail qui.Size) qui.Size {
 // rules (replacedSize): a picture, a custom element with a natural size,
 // or a plain <canvas> (its width / height attributes are its natural size).
 func (e *El) ratioReplaced() bool {
-	return e.web() && e.isImg() && e.iconSrc == nil || e.hasNaturalSize() || e.plainCanvas()
+	return e.web() && e.isImg() && e.media().iconSrc == nil || e.hasNaturalSize() || e.plainCanvas()
 }
 
 // plainCanvas is a web <canvas> drawn by the page (no hosted widget).
 func (e *El) plainCanvas() bool {
-	return e.web() && e.tag == "canvas" && e.canvasUser == nil && !e.hostsWidget
+	return e.web() && e.tag == "canvas" && e.ctl().canvasUser == nil && !e.ctl().hostsWidget
 }
 
 // naturalImageSize is the loaded picture's intrinsic size.
@@ -5974,16 +5834,16 @@ func (e *El) naturalImageSize() (qui.Size, bool) {
 		return qui.Size{W: canvasAttrDim(e, "width", 300), H: canvasAttrDim(e, "height", 150)}, true
 	}
 	if def, ok := lookupElement(e.tag); ok && def.NaturalSize != nil {
-		if e.canvasUser == nil {
+		if e.ctl().canvasUser == nil {
 			return qui.Size{}, false
 		}
-		sz, ok := def.NaturalSize(e, e.canvasUser)
+		sz, ok := def.NaturalSize(e, e.ctl().canvasUser)
 		if !ok || sz.W <= 0 || sz.H <= 0 {
 			return qui.Size{}, false
 		}
 		return sz, true
 	}
-	switch w := e.imgWidget.(type) {
+	switch w := e.media().imgWidget.(type) {
 	case *widgets.Image:
 		if w.Image != nil {
 			b := w.Image.Bounds()
@@ -6015,19 +5875,19 @@ func (e *El) compressibleReplaced() bool {
 // fills whatever width it is given, so it asks for none — Chrome lays a
 // row of such logos into narrow cells without widening them.
 func (e *El) MinContentOverride() (float32, bool) {
-	if e.web() && e.overflowScroll && e.scrollInner != nil {
-		return qui.MinContentWidth(e.scrollInner) + e.Style().ContentInsets().Horizontal(), true
+	if e.web() && e.overflowScroll && e.scr().scrollInner != nil {
+		return qui.MinContentWidth(e.scr().scrollInner) + e.Style().ContentInsets().Horizontal(), true
 	}
 	cs := e.lastCS
 	if e.node.queryContainer {
 		return e.Style().ContentInsets().Horizontal(), true
 	}
-	if e.web() && cs != nil && e.tag == "img" && e.attrs["data-svg-inline"] == "" && e.iconSrc == nil && cs.MaxWidthPct > 0 && !cs.HasHeight {
+	if e.web() && cs != nil && e.tag == "img" && e.attrs["data-svg-inline"] == "" && e.media().iconSrc == nil && cs.MaxWidthPct > 0 && !cs.HasHeight {
 		// A cyclic percentage maximum is zero for the min-content
 		// contribution of a replaced element (CSS Sizing 3 §5.2.1).
 		return e.Style().ContentInsets().Horizontal(), true
 	}
-	if e.web() && cs != nil && e.iconSrc == nil && cs.WidthPct > 0 && e.compressibleReplaced() {
+	if e.web() && cs != nil && e.media().iconSrc == nil && cs.WidthPct > 0 && e.compressibleReplaced() {
 		// A replaced element's cyclic percentage width contributes zero to
 		// its ancestor's min-content size (CSS Sizing 3 §5.2.2): a
 		// `video { width: 100% }` card shrinks in a flex row like its
@@ -6037,7 +5897,7 @@ func (e *El) MinContentOverride() (float32, bool) {
 	if w, ok := e.replacedIntrinsicWidth(); ok {
 		return w, true
 	}
-	if !e.web() || cs == nil || !e.isImg() || e.iconSrc != nil || cs.HasWidth || cs.WidthPct > 0 {
+	if !e.web() || cs == nil || !e.isImg() || e.media().iconSrc != nil || cs.HasWidth || cs.WidthPct > 0 {
 		return 0, false
 	}
 	if _, ok := e.naturalImageSize(); ok {
@@ -6055,8 +5915,8 @@ func (e *El) MaxContentOverride() (float32, bool) {
 	if e.node.queryContainer {
 		return e.Style().ContentInsets().Horizontal(), true
 	}
-	if e.web() && e.overflowScroll && e.scrollInner != nil {
-		return qui.MaxContentWidth(e.scrollInner) + e.Style().ContentInsets().Horizontal(), true
+	if e.web() && e.overflowScroll && e.scr().scrollInner != nil {
+		return qui.MaxContentWidth(e.scr().scrollInner) + e.Style().ContentInsets().Horizontal(), true
 	}
 	if w, ok := e.replacedPctMaxContent(); ok {
 		return w, true
@@ -6075,7 +5935,7 @@ func (e *El) MaxContentOverride() (float32, bool) {
 // `width: 100%` picture collapsed to 0 (react.dev's community marquee).
 func (e *El) replacedPctMaxContent() (float32, bool) {
 	cs := e.lastCS
-	if !e.web() || cs == nil || e.iconSrc != nil || cs.HasWidth || cs.WidthPct <= 0 && cs.MaxWidthPct <= 0 {
+	if !e.web() || cs == nil || e.media().iconSrc != nil || cs.HasWidth || cs.WidthPct <= 0 && cs.MaxWidthPct <= 0 {
 		return 0, false
 	}
 	if cs.space.vertical() {
@@ -6095,7 +5955,7 @@ func (e *El) replacedPctMaxContent() (float32, bool) {
 
 func (e *El) replacedIntrinsicWidth() (float32, bool) {
 	cs := e.lastCS
-	if !e.web() || cs == nil || !e.isImg() || e.iconSrc != nil || cs.WidthPct > 0 {
+	if !e.web() || cs == nil || !e.isImg() || e.media().iconSrc != nil || cs.WidthPct > 0 {
 		return 0, false
 	}
 	if _, ok := e.naturalImageSize(); ok {
@@ -6112,7 +5972,7 @@ func (e *El) replacedIntrinsicWidth() (float32, bool) {
 // naturalImageRatio is the width / height ratio of a picture that has one
 // but no natural size — an SVG with only a viewBox.
 func (e *El) naturalImageRatio() (float32, bool) {
-	if w, ok := e.imgWidget.(*svgImage); ok {
+	if w, ok := e.media().imgWidget.(*svgImage); ok {
 		if d, ok := w.src.(*svg.Document); ok && d.ViewBox.W > 0 && d.ViewBox.H > 0 {
 			return d.ViewBox.W / d.ViewBox.H, true
 		}
@@ -6277,7 +6137,7 @@ func (e *El) replacedSize(avail qui.Size) (qui.Size, bool) {
 // the ancestorVariants cache.
 func (e *El) triggerMask() uint32 {
 	var m uint32
-	for i, t := range e.stateTriggers {
+	for i, t := range e.lay().stateTriggers {
 		sh := uint(i) * triggerBits
 		if t.hover && t.el.Hovering() {
 			m |= trigHover << sh
@@ -6322,18 +6182,18 @@ func (e *El) focusWithin() bool {
 // those triggers activate — hovering `.outer` never applies a `.row:hover`
 // payload. Cached per mask until the next restyle.
 func (e *El) ancestorStateVariant() *ancestorVariant {
-	if len(e.stateTriggers) == 0 || e.lastCS == nil || e.engine == nil || e.engine.sheet == nil {
+	if len(e.lay().stateTriggers) == 0 || e.lastCS == nil || e.engine == nil || e.engine.sheet == nil {
 		return nil
 	}
 	mask := e.triggerMask()
 	if mask == 0 {
 		return nil
 	}
-	if v, ok := e.ancestorVariants[mask]; ok {
+	if v, ok := e.lay().ancestorVariants[mask]; ok {
 		return v
 	}
 	var st selectorState
-	for i, t := range e.stateTriggers {
+	for i, t := range e.lay().stateTriggers {
 		sh := uint(i) * triggerBits
 		if mask&(trigHover<<sh) != 0 {
 			st.hoverNodes = append(st.hoverNodes, t.el.node)
@@ -6354,10 +6214,10 @@ func (e *El) ancestorStateVariant() *ancestorVariant {
 	}
 	cs := interpret(e.node, mergedDecls(e.node, e.engine.sheet, st), parentCS, e.engine.sheet.FontFamilies)
 	v := &ancestorVariant{cs: cs, box: stateBoxStyle(e.lastCS, cs)}
-	if e.ancestorVariants == nil {
-		e.ancestorVariants = map[uint32]*ancestorVariant{}
+	if e.lay().ancestorVariants == nil {
+		e.layMut().ancestorVariants = map[uint32]*ancestorVariant{}
 	}
-	e.ancestorVariants[mask] = v
+	e.lay().ancestorVariants[mask] = v
 	return v
 }
 
@@ -6463,15 +6323,19 @@ func ancestorStateSensitive(base, v *ComputedStyle) bool {
 // element; without that the swap has nothing to repaint on and would only
 // surface on the next unrelated repaint.
 func (e *El) linkAncestorState(cs *ComputedStyle) {
-	if len(e.stateTriggers) > 0 && e.engine != nil {
+	if len(e.lay().stateTriggers) > 0 && e.engine != nil {
 		e.engine.removeStateDep(e)
 	}
-	e.stateTriggers = e.stateTriggers[:0]
-	e.ancestorVariants = nil
+	if l := e.layp; l != nil {
+		l.stateTriggers = l.stateTriggers[:0]
+	}
+	if e.lay().ancestorVariants != nil {
+		e.layMut().ancestorVariants = nil
+	}
 	// While a layout variant is applied, cs is that variant: sensitivity
 	// is a property of the resting style.
-	if e.stateBase != nil {
-		cs = e.stateBase
+	if e.lay().stateBase != nil {
+		cs = e.lay().stateBase
 	}
 	// A paint swap recolors only this element's own text; a color its
 	// element children inherit (a menu link's icon) needs the restyle too.
@@ -6494,7 +6358,9 @@ func (e *El) linkAncestorState(cs *ComputedStyle) {
 	selfH := paintSwapMisses(cs, cs.Hover)
 	selfF := paintSwapMisses(cs, cs.Focus)
 	selfA := paintSwapMisses(cs, cs.Active)
-	e.stateLayout = layH || layF || layA || selfH || selfF || selfA
+	if v := layH || layF || layA || selfH || selfF || selfA; v != e.lay().stateLayout {
+		e.layMut().stateLayout = v
+	}
 	sensH := layH || ancestorStateSensitive(cs, cs.AncestorHover)
 	sensF := layF || ancestorStateSensitive(cs, cs.AncestorFocus)
 	sensA := layA || ancestorStateSensitive(cs, cs.AncestorActive)
@@ -6502,7 +6368,7 @@ func (e *El) linkAncestorState(cs *ComputedStyle) {
 		return
 	}
 	if selfH || selfF || selfA {
-		e.stateTriggers = append(e.stateTriggers, stateTrigger{el: e, hover: selfH, focus: selfF, active: selfA})
+		e.layMut().stateTriggers = append(e.lay().stateTriggers, stateTrigger{el: e, hover: selfH, focus: selfF, active: selfA})
 		e.engine.addStateDep(e, e, selfF)
 	}
 	if !sensH && !sensF && !sensA {
@@ -6525,9 +6391,9 @@ func (e *El) linkAncestorState(cs *ComputedStyle) {
 		if !h && !f && !a {
 			continue
 		}
-		e.stateTriggers = append(e.stateTriggers, stateTrigger{el: cand, hover: h, focus: f, active: a})
+		e.layMut().stateTriggers = append(e.lay().stateTriggers, stateTrigger{el: cand, hover: h, focus: f, active: a})
 		e.engine.addStateDep(cand, e, f)
-		if len(e.stateTriggers) == maxStateTriggers {
+		if len(e.lay().stateTriggers) == maxStateTriggers {
 			break
 		}
 	}
@@ -6573,9 +6439,9 @@ func (e *El) notifyStateDeps() {
 	if e.engine == nil {
 		return
 	}
-	for dep := range e.engine.stateDeps[e] {
+	for dep := range e.lay().stateDependents {
 		dep.Invalidate()
-		if dep.stateLayout {
+		if dep.lay().stateLayout {
 			e.engine.markDirtyKind(dep, dirtySelf)
 		}
 	}
@@ -6631,7 +6497,7 @@ func stateLayoutDiffers(base, v *ComputedStyle) bool {
 // currently active triggers, or nil when none is active. The variant keeps
 // cs's own state variants, so hover / focus styling still works on it.
 func (e *El) layoutStateVariant(cs, parent *ComputedStyle) *ComputedStyle {
-	if !e.stateLayout || e.engine == nil || e.engine.sheet == nil || e.node == nil {
+	if !e.lay().stateLayout || e.engine == nil || e.engine.sheet == nil || e.node == nil {
 		return nil
 	}
 	mask := e.triggerMask()
@@ -6639,7 +6505,7 @@ func (e *El) layoutStateVariant(cs, parent *ComputedStyle) *ComputedStyle {
 		return nil
 	}
 	var st selectorState
-	for i, t := range e.stateTriggers {
+	for i, t := range e.lay().stateTriggers {
 		// The element as its own trigger: the subject compound matches
 		// under its own state flags, not the node-scoped sets.
 		self := t.el == e
@@ -6785,19 +6651,19 @@ func (e *El) applyStateText(av *ancestorVariant) {
 		e.textLabel.Style().Foreground = color
 		e.textLabel.Paragraph.Decoration = dec
 	}
-	if e.markerLabel != nil && !e.markerOwnColor {
-		e.markerLabel.Style().Foreground = color
+	if e.gen().markerLabel != nil && !e.gen().markerOwnColor {
+		e.gen().markerLabel.Style().Foreground = color
 	}
-	if e.markerShape != nil && !e.markerOwnColor {
-		e.markerShape.color = color
+	if e.gen().markerShape != nil && !e.gen().markerOwnColor {
+		e.gen().markerShape.color = color
 	}
-	if e.iconImg != nil && !e.iconUntinted {
-		e.iconImg.tint = color
+	if e.media().iconImg != nil && !e.media().iconUntinted {
+		e.media().iconImg.tint = color
 	}
-	if si, ok := e.imgWidget.(*svgImage); ok {
+	if si, ok := e.media().imgWidget.(*svgImage); ok {
 		si.tint = color
-		if e.inlineSVG != nil {
-			e.inlineSVG.SetColor(color)
+		if e.media().inlineSVG != nil {
+			e.media().inlineSVG.SetColor(color)
 		}
 	}
 }
@@ -6821,22 +6687,22 @@ func (e *El) Layout(rect qui.Rect) {
 	if h, ok := e.zeroHeight(); ok {
 		rect.H = h
 	}
-	if e.overflowScroll && e.scrollView != nil {
+	if e.overflowScroll && e.scr().scrollView != nil {
 		ins := e.Style().ContentInsets()
 		e.updateScrollContentAt(rect.W-ins.Horizontal(), rect.H-ins.Vertical())
 	}
 	e.Box.Layout(rect)
 	e.fillBackingHeight()
-	if e.web() && e.markerWidget() != nil && e.liMarker != nil {
+	if e.web() && e.markerWidget() != nil && e.gen().liMarker != nil {
 		ins := e.Style().ContentInsets()
-		sz := qui.MeasureChild(e.liMarker, qui.Size{W: rect.W - ins.Horizontal()})
-		e.liMarker.Layout(qui.Rect{X: rect.X + ins.Left, Y: rect.Y + ins.Top, H: sz.H})
+		sz := qui.MeasureChild(e.gen().liMarker, qui.Size{W: rect.W - ins.Horizontal()})
+		e.gen().liMarker.Layout(qui.Rect{X: rect.X + ins.Left, Y: rect.Y + ins.Top, H: sz.H})
 	}
-	if e.onLayout != nil {
-		e.onLayout(e)
+	if e.ev().onLayout != nil {
+		e.ev().onLayout(e)
 	}
 	e.maybeAutofocus()
-	if e.onFileDrop != nil && e.fileDropRelease == nil {
+	if e.ev().onFileDrop != nil && e.ev().fileDropRelease == nil {
 		e.syncFileDropRetain()
 	}
 }
@@ -6848,12 +6714,12 @@ func (e *El) Layout(rect qui.Rect) {
 // centered in the taller box, as Chrome draws GitHub's branch filter (an
 // <input> stretched in an inline-flex wrapper).
 func (e *El) fillBackingHeight() {
-	switch e.backing.(type) {
+	switch e.ctl().backing.(type) {
 	case *widgets.Input, *widgets.Select, *widgets.TextArea:
 	default:
 		return
 	}
-	kb := e.backing.Bounds()
+	kb := e.ctl().backing.Bounds()
 	b := e.Bounds()
 	ins := e.Style().ContentInsets()
 	want := b.H - ins.Vertical()
@@ -6861,7 +6727,7 @@ func (e *El) fillBackingHeight() {
 		return
 	}
 	kb.H = want
-	e.backing.Layout(kb)
+	e.ctl().backing.Layout(kb)
 }
 
 // maybeAutofocus honors the `autofocus` attribute once: the first layout
@@ -6869,7 +6735,7 @@ func (e *El) fillBackingHeight() {
 // itself) posts the focus move, so it runs after the mount's own focus
 // handling instead of fighting it mid-layout.
 func (e *El) maybeAutofocus() {
-	if e.autofocused {
+	if e.ev().autofocused {
 		return
 	}
 	if _, ok := e.Attr("autofocus"); !ok {
@@ -6879,7 +6745,9 @@ func (e *El) maybeAutofocus() {
 	if win == nil {
 		return
 	}
-	e.autofocused = true
+	if e.ev().autofocused != true {
+		e.evMut().autofocused = true
+	}
 	win.PostJob(func() { e.RequestFocus() })
 }
 
@@ -6889,7 +6757,7 @@ func (e *El) maybeAutofocus() {
 // Normally the drag source itself; for a drag handle it's the handle's
 // parent row, so grabbing a small handle still lifts the whole row.
 func (e *El) dragGhost() *El {
-	if e.dragHandle {
+	if e.ev().dragHandle {
 		if p, ok := e.Parent().(*El); ok && p != nil {
 			return p
 		}
@@ -6898,9 +6766,11 @@ func (e *El) dragGhost() *El {
 }
 
 func (e *El) beginDrag(de qui.DragEvent) {
-	e.dragging = true
-	e.dragStart = qui.Point{X: de.X, Y: de.Y}
-	e.savedVisualTransform = e.dragGhost().VisualTransform
+	if e.ev().dragging != true {
+		e.evMut().dragging = true
+	}
+	e.evMut().dragStart = qui.Point{X: de.X, Y: de.Y}
+	e.evMut().savedVisualTransform = e.dragGhost().VisualTransform
 	e.liftAncestors(1)
 	if w := e.Window(); w != nil {
 		w.SetCursor(qui.CursorHand)
@@ -6916,7 +6786,7 @@ func (e *El) beginDrag(de qui.DragEvent) {
 func (e *El) liftAncestors(delta int) {
 	for p := e.dragGhost().Parent(); p != nil; p = p.Parent() {
 		if pe, ok := p.(*El); ok {
-			pe.dragLift += delta
+			pe.evMut().dragLift += delta
 		}
 	}
 }
@@ -6928,18 +6798,18 @@ func (e *El) liftAncestors(delta int) {
 // delta (tabs), the default vertical drag tracks Y (lists), and a free drag
 // tracks both (wrapped grids).
 func (e *El) updateDrag(de qui.DragEvent) {
-	if !e.dragging {
+	if !e.ev().dragging {
 		return
 	}
 	t := &widgets.BoxTransform{SX: 1, SY: 1}
-	switch e.dragAxis {
+	switch e.ev().dragAxis {
 	case DragAxisHorizontal:
-		t.TX = de.X - e.dragStart.X
+		t.TX = de.X - e.ev().dragStart.X
 	case DragAxisFree:
-		t.TX = de.X - e.dragStart.X
-		t.TY = de.Y - e.dragStart.Y
+		t.TX = de.X - e.ev().dragStart.X
+		t.TY = de.Y - e.ev().dragStart.Y
 	default:
-		t.TY = de.Y - e.dragStart.Y
+		t.TY = de.Y - e.ev().dragStart.Y
 	}
 	e.dragGhost().VisualTransform = t
 	if w := e.Window(); w != nil {
@@ -6951,26 +6821,30 @@ func (e *El) updateDrag(de qui.DragEvent) {
 // Fires before the drop is dispatched, so the source is back to normal by
 // the time the list reorders.
 func (e *El) endDrag() {
-	if !e.dragging {
+	if !e.ev().dragging {
 		return
 	}
-	e.dragging = false
-	e.dragGhost().VisualTransform = e.savedVisualTransform
-	e.savedVisualTransform = nil
+	if e.ev().dragging != false {
+		e.evMut().dragging = false
+	}
+	e.dragGhost().VisualTransform = e.ev().savedVisualTransform
+	if e.ev().savedVisualTransform != nil {
+		e.evMut().savedVisualTransform = nil
+	}
 	e.liftAncestors(-1)
 	if w := e.Window(); w != nil {
 		w.SetCursor(qui.CursorDefault)
 		w.Invalidate()
 	}
-	if e.onDragEnd != nil {
-		e.onDragEnd()
+	if e.ev().onDragEnd != nil {
+		e.ev().onDragEnd()
 	}
 }
 
 // dragSourceKey returns the DragKey of the element being dragged, or "".
 func dragSourceKey(de qui.DragEvent) string {
 	if src, ok := de.Source.(*El); ok {
-		return src.dragKey
+		return src.ev().dragKey
 	}
 	return ""
 }
@@ -6999,8 +6873,8 @@ func (e *El) appRegionFor(t qui.Widget) string {
 // Handle adds click + drop dispatch on top of Box's hover/press tracking.
 func (e *El) Handle(event qui.Event) bool {
 	if ge, ok := event.(qui.GestureEvent); ok {
-		if ge.Type() == qui.EventGesturePinch && e.onPinch != nil && ge.Phase() != qui.PhaseCapture && ge.DScale != 0 {
-			return e.onPinch(ge.DScale, ge.X, ge.Y)
+		if ge.Type() == qui.EventGesturePinch && e.ev().onPinch != nil && ge.Phase() != qui.PhaseCapture && ge.DScale != 0 {
+			return e.ev().onPinch(ge.DScale, ge.X, ge.Y)
 		}
 		return false
 	}
@@ -7013,17 +6887,17 @@ func (e *El) Handle(event qui.Event) bool {
 			e.updateDrag(de)
 			return true
 		case qui.EventDragOver:
-			if e.onDragOver != nil {
+			if e.ev().onDragOver != nil {
 				b := e.Bounds()
 				var after bool
-				if e.dragAxis == DragAxisVertical {
+				if e.ev().dragAxis == DragAxisVertical {
 					after = b.H > 0 && de.Y > b.Y+b.H/2
 				} else {
 					// Horizontal strips AND wrapped grids both insert in
 					// reading order, so the side is the horizontal midpoint.
 					after = b.W > 0 && de.X > b.X+b.W/2
 				}
-				e.onDragOver(dragSourceKey(de), after)
+				e.ev().onDragOver(dragSourceKey(de), after)
 				return true
 			}
 		case qui.EventDragEnd:
@@ -7031,14 +6905,14 @@ func (e *El) Handle(event qui.Event) bool {
 			return true
 		case qui.EventDrop:
 			if de.Data != nil && len(de.Data.Files) > 0 {
-				if e.onFileDrop != nil {
-					e.onFileDrop(append([]string(nil), de.Data.Files...))
+				if e.ev().onFileDrop != nil {
+					e.ev().onFileDrop(append([]string(nil), de.Data.Files...))
 					return true
 				}
 				return false
 			}
-			if e.onDrop != nil {
-				e.onDrop(dragSourceKey(de))
+			if e.ev().onDrop != nil {
+				e.ev().onDrop(dragSourceKey(de))
 				return true
 			}
 		}
@@ -7073,17 +6947,17 @@ func (e *El) Handle(event qui.Event) bool {
 		if ownControl && ke.Phase() == qui.PhaseCapture {
 			switch ke.Type() {
 			case qui.EventKeyDown:
-				if e.onKeyDown != nil && e.onKeyDown(ke) {
+				if e.ev().onKeyDown != nil && e.ev().onKeyDown(ke) {
 					return true
 				}
-				if e.bubbleFromControl(ke, func(a *El) bool { return a.onKeyDown != nil && a.onKeyDown(ke) }) {
+				if e.bubbleFromControl(ke, func(a *El) bool { return a.ev().onKeyDown != nil && a.ev().onKeyDown(ke) }) {
 					return true
 				}
 			case qui.EventKeyUp:
-				if e.onKeyUp != nil && e.onKeyUp(ke) {
+				if e.ev().onKeyUp != nil && e.ev().onKeyUp(ke) {
 					return true
 				}
-				if e.bubbleFromControl(ke, func(a *El) bool { return a.onKeyUp != nil && a.onKeyUp(ke) }) {
+				if e.bubbleFromControl(ke, func(a *El) bool { return a.ev().onKeyUp != nil && a.ev().onKeyUp(ke) }) {
 					return true
 				}
 			}
@@ -7102,7 +6976,7 @@ func (e *El) Handle(event qui.Event) bool {
 		}
 		switch ke.Type() {
 		case qui.EventKeyDown:
-			if !ownControl && e.onKeyDown != nil && e.onKeyDown(ke) {
+			if !ownControl && e.ev().onKeyDown != nil && e.ev().onKeyDown(ke) {
 				return true
 			}
 			// An editing host's default action (edit_input.go).
@@ -7111,7 +6985,7 @@ func (e *El) Handle(event qui.Event) bool {
 			}
 			// A focused tabindex scroll container scrolls with the arrow
 			// keys (its default action, after the author's handler).
-			if sv := e.scrollView; sv != nil && sv.FocusDelegated && e.overflowScroll &&
+			if sv := e.scr().scrollView; sv != nil && sv.FocusDelegated && e.overflowScroll &&
 				ke.Target() == qui.Widget(e) && sv.ScrollKey(ke) {
 				return true
 			}
@@ -7123,16 +6997,20 @@ func (e *El) Handle(event qui.Event) bool {
 				case qui.KeyEnter:
 					return e.pressFromKeyboard(ke.Mods)
 				case qui.KeySpace:
-					e.spaceArmed = true
+					if e.ev().spaceArmed != true {
+						e.evMut().spaceArmed = true
+					}
 					return true
 				}
 			}
 		case qui.EventKeyUp:
-			if !ownControl && e.onKeyUp != nil && e.onKeyUp(ke) {
+			if !ownControl && e.ev().onKeyUp != nil && e.ev().onKeyUp(ke) {
 				return true
 			}
-			if ke.Key == qui.KeySpace && e.spaceArmed && e.isPushButton() && ke.Target() == qui.Widget(e) {
-				e.spaceArmed = false
+			if ke.Key == qui.KeySpace && e.ev().spaceArmed && e.isPushButton() && ke.Target() == qui.Widget(e) {
+				if e.ev().spaceArmed != false {
+					e.evMut().spaceArmed = false
+				}
 				e.pressFromKeyboard(ke.Mods)
 				return true
 			}
@@ -7178,19 +7056,19 @@ func (e *El) Handle(event qui.Event) bool {
 	// they fire regardless of phase and never compete with a descendant.
 	switch me.Type() {
 	case qui.EventMouseEnter:
-		if e.onMouseEnter != nil {
-			e.onMouseEnter()
+		if e.ev().onMouseEnter != nil {
+			e.ev().onMouseEnter()
 		}
 	case qui.EventMouseLeave:
-		if e.onMouseLeave != nil {
-			e.onMouseLeave()
+		if e.ev().onMouseLeave != nil {
+			e.ev().onMouseLeave()
 		}
 	case qui.EventScroll:
 		// Wheel handlers run innermost-first (bubble phase) and only consume
 		// the event when they say so — otherwise the enclosing ScrollView
 		// keeps scrolling, matching a DOM handler that skips preventDefault.
-		if e.onWheel != nil && me.Phase() != qui.PhaseCapture && !e.heardEarly(me) {
-			if e.onWheel(me.WheelPixels()) {
+		if e.ev().onWheel != nil && me.Phase() != qui.PhaseCapture && !e.heardEarly(me) {
+			if e.ev().onWheel(me.WheelPixels()) {
 				return true
 			}
 		}
@@ -7211,10 +7089,12 @@ func (e *El) Handle(event qui.Event) bool {
 	}
 	switch me.Type() {
 	case qui.EventMouseDown:
-		if e.earlyPress.SameDispatch(me) {
-			e.earlyPress = qui.MouseEvent{}
+		if e.ev().earlyPress.SameDispatch(me) {
+			if v := e.evp; v != nil {
+				v.earlyPress = qui.MouseEvent{}
+			}
 		} else {
-			if e.onPointerDown != nil && e.onPointerDown(e.pointerEvent(me, nil)) {
+			if e.ev().onPointerDown != nil && e.ev().onPointerDown(e.pointerEvent(me, nil)) {
 				return true
 			}
 			// A right press: every pointerdown up the path, then every
@@ -7227,7 +7107,7 @@ func (e *El) Handle(event qui.Event) bool {
 			e.dispatchContextMenu(me)
 		}
 	case qui.EventMouseMove:
-		if e.onPointerMove != nil && e.onPointerMove(e.pointerEvent(me, nil)) {
+		if e.ev().onPointerMove != nil && e.ev().onPointerMove(e.pointerEvent(me, nil)) {
 			return true
 		}
 	case qui.EventMouseUp:
@@ -7273,18 +7153,18 @@ func (e *El) fireClick(me qui.MouseEvent, cs *clickDispatch) (acted, isDouble bo
 	if cs.stopped {
 		return false, isDouble
 	}
-	if e.onClickEvent != nil {
+	if e.ev().onClickEvent != nil {
 		pe := e.pointerEvent(me, &cs.prevented)
 		pe.stopped = &cs.stopped
-		e.onClickEvent(pe)
+		e.ev().onClickEvent(pe)
 		acted = true
 	}
-	if e.onClick != nil {
-		e.onClick()
+	if e.ev().onClick != nil {
+		e.ev().onClick()
 		acted = true
 	}
-	if e.onClickMods != nil {
-		e.onClickMods(me.Mods)
+	if e.ev().onClickMods != nil {
+		e.ev().onClickMods(me.Mods)
 		acted = true
 	}
 	return acted, isDouble
@@ -7293,11 +7173,11 @@ func (e *El) fireClick(me qui.MouseEvent, cs *clickDispatch) (acted, isDouble bo
 // ownsControlTarget reports whether t is this element's backing control or
 // inside it — an event the DOM would target at the element itself.
 func (e *El) ownsControlTarget(t qui.Widget) bool {
-	if e.backing == nil {
+	if e.ctl().backing == nil {
 		return false
 	}
 	for w := t; w != nil && w != qui.Widget(e); w = w.Parent() {
-		if w == e.backing {
+		if w == e.ctl().backing {
 			return true
 		}
 	}
@@ -7318,14 +7198,14 @@ func (e *El) ownsControlTarget(t qui.Widget) bool {
 func (e *El) handleControlPointer(me qui.MouseEvent, handled bool) bool {
 	switch me.Type() {
 	case qui.EventScroll:
-		if e.onWheel != nil && e.onWheel(me.WheelPixels()) {
+		if e.ev().onWheel != nil && e.ev().onWheel(me.WheelPixels()) {
 			return true
 		}
-		if e.bubbleFromControl(me, func(a *El) bool { return a.onWheel != nil && a.onWheel(me.WheelPixels()) }) {
+		if e.bubbleFromControl(me, func(a *El) bool { return a.ev().onWheel != nil && a.ev().onWheel(me.WheelPixels()) }) {
 			return true
 		}
 	case qui.EventMouseDown:
-		if e.onPointerDown != nil && e.onPointerDown(e.pointerEvent(me, nil)) {
+		if e.ev().onPointerDown != nil && e.ev().onPointerDown(e.pointerEvent(me, nil)) {
 			return true
 		}
 		if e.bubblePressFromControl(me) {
@@ -7337,7 +7217,7 @@ func (e *El) handleControlPointer(me qui.MouseEvent, handled bool) bool {
 			return true
 		}
 	case qui.EventMouseMove:
-		if e.onPointerMove != nil && e.onPointerMove(e.pointerEvent(me, nil)) {
+		if e.ev().onPointerMove != nil && e.ev().onPointerMove(e.pointerEvent(me, nil)) {
 			return true
 		}
 	case qui.EventMouseUp:
@@ -7363,14 +7243,14 @@ func (e *El) handleControlPointer(me qui.MouseEvent, handled bool) bool {
 func (e *El) bubblePressFromControl(me qui.MouseEvent) bool {
 	win := qui.LocalPointToWindow(e, qui.Point{X: me.X, Y: me.Y})
 	for a := e.elParent; a != nil; a = a.elParent {
-		if a.onPointerDown == nil || !a.Enabled() {
+		if a.ev().onPointerDown == nil || !a.Enabled() {
 			continue
 		}
 		local := me
 		p := qui.WindowPointToLocal(a, win)
 		local.X, local.Y = p.X, p.Y
-		a.earlyPress = me
-		if a.onPointerDown(a.pointerEvent(local, nil)) {
+		a.evMut().earlyPress = me
+		if a.ev().onPointerDown(a.pointerEvent(local, nil)) {
 			return true
 		}
 	}
@@ -7390,7 +7270,7 @@ func (e *El) bubbleFromControl(ev qui.Event, run func(a *El) bool) bool {
 		if !a.Enabled() {
 			continue
 		}
-		a.earlyEvent = ev
+		a.evMut().earlyEvent = ev
 		if run(a) {
 			return true
 		}
@@ -7401,14 +7281,16 @@ func (e *El) bubbleFromControl(ev qui.Event, run func(a *El) bool) bool {
 // heardEarly reports (and forgets) whether this element's listener already
 // ran for ev ahead of its bubble phase.
 func (e *El) heardEarly(ev qui.Event) bool {
-	if e.earlyEvent == nil {
+	if e.ev().earlyEvent == nil {
 		return false
 	}
 	d, ok := ev.(interface{ SameDispatch(qui.Event) bool })
-	if !ok || !d.SameDispatch(e.earlyEvent) {
+	if !ok || !d.SameDispatch(e.ev().earlyEvent) {
 		return false
 	}
-	e.earlyEvent = nil
+	if e.ev().earlyEvent != nil {
+		e.evMut().earlyEvent = nil
+	}
 	return true
 }
 
@@ -7424,8 +7306,8 @@ const (
 // and records the release either way so the next one can be compared. A
 // release outside the time or distance window starts a fresh gesture.
 func (e *El) isDoubleClick(me qui.MouseEvent) bool {
-	prevAt, prevX, prevY := e.lastClickAt, e.lastClickX, e.lastClickY
-	e.lastClickAt, e.lastClickX, e.lastClickY = me.When, me.X, me.Y
+	prevAt, prevX, prevY := e.ev().lastClickAt, e.ev().lastClickX, e.ev().lastClickY
+	e.evMut().lastClickAt, e.evMut().lastClickX, e.evMut().lastClickY = me.When, me.X, me.Y
 	if prevAt.IsZero() || me.When.Sub(prevAt) > doubleClickWindow {
 		return false
 	}
@@ -7434,7 +7316,9 @@ func (e *El) isDoubleClick(me qui.MouseEvent) bool {
 	}
 	// Consume the pair so a third click starts over rather than reading as
 	// a second double click.
-	e.lastClickAt = time.Time{}
+	if v := e.evp; v != nil {
+		v.lastClickAt = time.Time{}
+	}
 	return true
 }
 
@@ -7447,7 +7331,7 @@ func (e *El) isDoubleClick(me qui.MouseEvent) bool {
 // baseline (correct for image / block-ish boxes). Satisfies
 // qui.InlineBaselineProvider.
 func (e *El) InlineBaseline() float32 {
-	if b, ok := e.backing.(qui.InlineBaselineProvider); ok {
+	if b, ok := e.ctl().backing.(qui.InlineBaselineProvider); ok {
 		if baseline := b.InlineBaseline(); baseline > 0 {
 			return baseline
 		}
@@ -7458,7 +7342,7 @@ func (e *El) InlineBaseline() float32 {
 	}
 	// A checkbox / radio / switch sits with its border-box bottom on the
 	// baseline (its bottom margin hangs into the descent), as in Chrome.
-	switch e.backing.(type) {
+	switch e.ctl().backing.(type) {
 	case *widgets.CheckBox, *widgets.RadioButton, *widgets.Switch:
 		return qui.MeasureChild(e, qui.Size{}).H
 	}
@@ -7506,7 +7390,7 @@ func (e *El) gridInlineBaseline(cs *ComputedStyle) (float32, bool) {
 	}
 	sz := qui.MeasureConstrained(e, qui.Size{})
 	b := e.Bounds()
-	if b.W != sz.W || b.H != sz.H || e.baseItems[0] == nil {
+	if b.W != sz.W || b.H != sz.H || e.lay().baseItems[0] == nil {
 		e.Layout(qui.Rect{X: b.X, Y: b.Y, W: sz.W, H: sz.H})
 		b = e.Bounds()
 	}
@@ -7643,7 +7527,7 @@ func (e *El) ClipboardTableCell() (table interface{}, row, col, colSpan, rowSpan
 	}
 	// A top <caption> occupies grid row 0 and shifts data cells down; report
 	// the data-relative row so clipboard table reconstruction stays correct.
-	row = gi.Row - t.captionRowOffset
+	row = gi.Row - t.lay().captionRowOffset
 	if row < 0 {
 		row = 0
 	}
@@ -7659,7 +7543,7 @@ const dragZIndex = 1 << 30
 // merely CONTAINS one — it reports dragZIndex so the lifted element paints on
 // top of its siblings and of the subtrees it is dragged over. 0 when unset.
 func (e *El) ZIndex() int {
-	if e.dragging || e.dragLift > 0 {
+	if e.ev().dragging || e.ev().dragLift > 0 {
 		return dragZIndex
 	}
 	if e.lastCS == nil {
@@ -7701,12 +7585,12 @@ func (e *El) findByID(id string) *El {
 // what a mouse click on it runs. Reports whether anything acted.
 func (e *El) pressFromKeyboard(mods qui.Modifiers) bool {
 	acted := false
-	if e.onClick != nil {
-		e.onClick()
+	if e.ev().onClick != nil {
+		e.ev().onClick()
 		acted = true
 	}
-	if e.onClickMods != nil {
-		e.onClickMods(mods)
+	if e.ev().onClickMods != nil {
+		e.ev().onClickMods(mods)
 		acted = true
 	}
 	// The synthetic click bubbles to the ancestors' handlers, as a
@@ -7722,11 +7606,11 @@ func (e *El) pressFromKeyboard(mods qui.Modifiers) bool {
 // its backing checkable already performed (Space on a checkbox / radio /
 // switch) — the browser's synthetic click after the control changed.
 func (e *El) keyClick() {
-	if e.onClick != nil {
-		e.onClick()
+	if e.ev().onClick != nil {
+		e.ev().onClick()
 	}
-	if e.onClickMods != nil {
-		e.onClickMods(0)
+	if e.ev().onClickMods != nil {
+		e.ev().onClickMods(0)
 	}
 	e.bubbleSyntheticClick(0, syntheticClick(e))
 }
@@ -7831,7 +7715,7 @@ func (e *El) labeledControl() *El {
 
 func (e *El) activateFromLabel() {
 	e.ensureBacking()
-	switch w := e.backing.(type) {
+	switch w := e.ctl().backing.(type) {
 	case *widgets.CheckBox:
 		w.Checked = !w.Checked
 		if w.OnChange != nil {
@@ -7839,8 +7723,8 @@ func (e *El) activateFromLabel() {
 		}
 		w.Invalidate()
 	case *widgets.RadioButton:
-		if e.radioGrp != nil {
-			e.radioGrp.Select(w)
+		if e.ctl().radioGrp != nil {
+			e.ctl().radioGrp.Select(w)
 		}
 		w.Invalidate()
 	case interface{ SetFocused(bool) }:
@@ -7862,8 +7746,8 @@ func (e *El) enclosingTable() *El {
 // copy path can rebuild a real <ol>/<ul> (qui.ClipboardListItem). Only a
 // marked <li> qualifies; everything else returns an empty list tag.
 func (e *El) ClipboardListItem() (listTag, marker string) {
-	if e.tag == "li" && e.marker != "" {
-		return e.listTag, e.marker
+	if e.tag == "li" && e.gen().marker != "" {
+		return e.gen().listTag, e.gen().marker
 	}
 	return "", ""
 }
@@ -8183,7 +8067,7 @@ type ControlStyleTarget interface {
 // applyHostedControlStyle runs the ControlStyleTarget hook for a hosted
 // widget (see there).
 func (e *El) applyHostedControlStyle(cs *ComputedStyle) {
-	host, ok := e.canvasWidget.(ControlStyleTarget)
+	host, ok := e.ctl().canvasWidget.(ControlStyleTarget)
 	if !ok {
 		return
 	}
@@ -8221,7 +8105,7 @@ func (e *El) applyHostedControlStyle(cs *ComputedStyle) {
 			st.LineHeight = cs.LineHeight
 		}
 	})
-	applyControlColors(target, cs, &e.nativeStates)
+	applyControlColors(target, cs, &e.ctlMut().nativeStates)
 	// The chrome now lives on the control; the element is its frame only.
 	qui.UpdateStyle(e, func(st *qui.Style) {
 		st.Padding = qui.Insets{}
@@ -8254,7 +8138,7 @@ func (e *El) MarginsCollapseWithChildren() bool {
 	if cs == nil || (cs.Display != "block" && !e.blockInInline) || cs.newFormattingContext() || cs.ZIndexItem || e.overflowScroll {
 		return false
 	}
-	if e.backing != nil || e.isImg() || e.tag == "button" || e.isButtonInput() {
+	if e.ctl().backing != nil || e.isImg() || e.tag == "button" || e.isButtonInput() {
 		return false
 	}
 	return true
@@ -8284,10 +8168,10 @@ func (m *staticMarker) HitTest(qui.Point) qui.Widget {
 // StaticAnchor is the widget whose origin is this out-of-flow element's
 // static position (an inline-level one inside a line), or nil.
 func (e *El) StaticAnchor() qui.Widget {
-	if e.staticMarker == nil || e.staticMarker.Parent() == nil {
+	if e.gen().staticMarker == nil || e.gen().staticMarker.Parent() == nil {
 		return nil
 	}
-	return e.staticMarker
+	return e.gen().staticMarker
 }
 
 // aspectSize applies CSS aspect-ratio to a measured size: an auto height
@@ -8410,7 +8294,7 @@ func (a *inlinePseudoAnchor) PaintBounds() qui.Rect { return qui.PaintBoundsOf(a
 // floating label standing in for it). No rule leaves the control's own.
 func (e *El) applyPlaceholderStyle(cs *ComputedStyle) {
 	var rest, focus **qui.Color
-	switch c := e.backing.(type) {
+	switch c := e.ctl().backing.(type) {
 	case *widgets.Input:
 		rest, focus = &c.PlaceholderColor, &c.PlaceholderFocusColor
 	case *widgets.TextArea:
@@ -8452,13 +8336,13 @@ func (e *El) applyPlaceholderStyle(cs *ComputedStyle) {
 // restoreNativeDecorations resets the backing control's box decorations
 // to what it had before CSS (see nativeDeco), recording that on first use.
 func (e *El) restoreNativeDecorations() {
-	if e.nativeFor != e.backing || e.nativeDeco == nil {
-		snap := *e.backing.Style()
-		e.nativeDeco, e.nativeFor = &snap, e.backing
+	if e.ctl().nativeFor != e.ctl().backing || e.ctl().nativeDeco == nil {
+		snap := *e.ctl().backing.Style()
+		e.ctlMut().nativeDeco, e.ctlMut().nativeFor = &snap, e.ctl().backing
 		return
 	}
-	n := e.nativeDeco
-	qui.UpdateStyle(e.backing, func(st *qui.Style) {
+	n := e.ctl().nativeDeco
+	qui.UpdateStyle(e.ctl().backing, func(st *qui.Style) {
 		st.Background = n.Background
 		st.Border, st.BorderSize, st.BorderStyle = n.Border, n.BorderSize, n.BorderStyle
 		st.BorderWidths, st.BorderColors = n.BorderWidths, n.BorderColors

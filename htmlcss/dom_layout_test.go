@@ -471,7 +471,7 @@ func domInlineBoxFrags(ib *widgets.InlineBox) []domTextFrag {
 // descent, as Blink sizes a text fragment) on its CSS baseline.
 func domLabelFrags(l *widgets.Label) []domTextFrag {
 	owner := domOwnerEl(l.Parent())
-	if owner == nil || owner.displayNone || l == owner.markerLabel || len(l.Spans()) > 0 {
+	if owner == nil || owner.displayNone || l == owner.gen().markerLabel || len(l.Spans()) > 0 {
 		return nil
 	}
 	font := l.Style().Font
@@ -536,7 +536,7 @@ func domLayoutScrollExtent(el *El, frags []domTextFrag) ([2]float32, bool) {
 	if cs == nil || el.displayNone || !(cs.OverflowClip || cs.OverflowScroll || el.overflowScroll) {
 		return [2]float32{}, false
 	}
-	if sv := el.scrollView; sv != nil && el.overflowScroll {
+	if sv := el.scr().scrollView; sv != nil && el.overflowScroll {
 		vb := sv.Bounds()
 		return [2]float32{vb.W + sv.MaxScrollX(), vb.H + sv.MaxScroll()}, true
 	}

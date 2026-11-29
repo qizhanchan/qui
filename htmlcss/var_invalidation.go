@@ -329,8 +329,8 @@ func (eng *StyleEngine) varDependent(e *El, vc *varChange) bool {
 	if vc.off || n == nil || vc.sheet != eng.sheet || e.lastCS == nil {
 		return true
 	}
-	if e.onStyle != nil || e.inlineSVG != nil || e.stateBase != nil || e.anim != nil ||
-		e.shadowRoot != nil || e.shadowHost != nil || n.Tag == "slot" || n.Tag == "#shadow-root" {
+	if e.ev().onStyle != nil || e.media().inlineSVG != nil || e.lay().stateBase != nil || e.anim != nil ||
+		e.sdom().shadowRoot != nil || e.sdom().shadowHost != nil || n.Tag == "slot" || n.Tag == "#shadow-root" {
 		return true
 	}
 	for _, ri := range eng.sheet.candidateRules(n) {

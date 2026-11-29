@@ -434,8 +434,8 @@ func (w *counterWalk) visit(e *El) {
 		w.done = true
 		return
 	}
-	if e != w.target && e.pbCS != nil {
-		w.apply(e.pbCS.Counters, nil, false)
+	if e != w.target && e.gen().pbCS != nil {
+		w.apply(e.gen().pbCS.Counters, nil, false)
 	}
 	base := len(w.stack)
 	for _, k := range e.elementKids {
@@ -455,13 +455,13 @@ func (w *counterWalk) visit(e *El) {
 		w.done = true
 		return
 	}
-	if e.paCS != nil {
-		w.apply(e.paCS.Counters, nil, false)
+	if e.gen().paCS != nil {
+		w.apply(e.gen().paCS.Counters, nil, false)
 	}
 }
 
 // targetCS is the target's style: the one being applied right now.
-func (w *counterWalk) targetCS(e *El) *ComputedStyle { return e.counterCS }
+func (w *counterWalk) targetCS(e *El) *ComputedStyle { return e.gen().counterCS }
 
 // counterValues returns the values of every in-scope counter name, outermost
 // first, at e's `which` pseudo-element ("marker", "before", "after"). cs is
@@ -471,8 +471,12 @@ func (e *El) counterValues(name, which string, cs, pcs *ComputedStyle) []int {
 	for root.elParent != nil {
 		root = root.elParent
 	}
-	e.counterCS = cs
-	defer func() { e.counterCS = nil }()
+	e.genMut().counterCS = cs
+	defer func() {
+		if e.gen().counterCS != nil {
+			e.genMut().counterCS = nil
+		}
+	}()
 	w := &counterWalk{target: e, which: which, pcs: pcs}
 	w.visit(root)
 	var out []int

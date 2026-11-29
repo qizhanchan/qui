@@ -1040,14 +1040,17 @@ func (e *El) applyMasking(cs *ComputedStyle) {
 	}
 	ms := cs.Mask
 	if ms == nil {
-		e.Box.Mask, e.maskSrcURL, e.maskSrc = nil, "", maskSource{}
+		e.Box.Mask = nil
+		if m := e.mediap; m != nil {
+			m.maskSrcURL, m.maskSrc = "", maskSource{}
+		}
 		return
 	}
-	if ms.url != "" && (ms.url != e.maskSrcURL || (e.maskSrc.raster == nil && e.maskSrc.vector == nil)) {
-		e.maskSrc = e.loadMaskSource(ms.url)
-		e.maskSrcURL = ms.url
+	if ms.url != "" && (ms.url != e.media().maskSrcURL || (e.media().maskSrc.raster == nil && e.media().maskSrc.vector == nil)) {
+		e.mediaMut().maskSrc = e.loadMaskSource(ms.url)
+		e.mediaMut().maskSrcURL = ms.url
 	}
-	src := e.maskSrc
+	src := e.media().maskSrc
 	if ms.url == "" {
 		src = maskSource{}
 	}

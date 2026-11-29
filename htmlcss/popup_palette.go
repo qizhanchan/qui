@@ -88,7 +88,7 @@ func (p popupPalette) menuColors() widgets.MenuColors {
 
 // applyPopupColors pushes the palette onto a <select> backing's dropdown.
 func (e *El) applyPopupColors() {
-	sel, ok := e.backing.(*widgets.Select)
+	sel, ok := e.ctl().backing.(*widgets.Select)
 	if !ok {
 		return
 	}
@@ -102,13 +102,13 @@ func (e *El) applyPopupColors() {
 // applyScrollbarColors maps `scrollbar-color` onto the element's scroll
 // view.
 func (e *El) applyScrollbarColors(cs *ComputedStyle) {
-	if e.scrollView == nil {
+	if e.scr().scrollView == nil {
 		return
 	}
-	e.scrollView.BarColors = qui.ScrollbarColors{}
-	e.scrollView.HideBar = cs.ScrollbarNone
+	e.scr().scrollView.BarColors = qui.ScrollbarColors{}
+	e.scr().scrollView.HideBar = cs.ScrollbarNone
 	if cs.HasScrollbarColor {
-		e.scrollView.BarColors = qui.ScrollbarColors{
+		e.scr().scrollView.BarColors = qui.ScrollbarColors{
 			Thumb: cs.ScrollbarThumb, ThumbActive: cs.ScrollbarThumb, Track: cs.ScrollbarTrack,
 		}
 	}

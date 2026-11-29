@@ -31,6 +31,10 @@ type PageRetainedDraw struct {
 	// Under: composited under the frame, through a hole the page cleared
 	// (a video); otherwise an overlay over it.
 	Under bool
+	// Scene is the draw as data, for a host in another process
+	// (PageHostConfig.OverlayScenes): what Draw would draw, by
+	// OverlayScene.Draw.
+	Scene *OverlayScene
 }
 
 // retainedState is the page thread's side of the sink.
@@ -116,6 +120,7 @@ func (h *PageHost) syncRetainedSink() {
 	// draws every refresh on its own (Window.driveCompositorOverlays).
 	w.hostDrivesOverlays = want
 	if want {
+		cr.SetDescribedOverlays(h.overlayScenes)
 		cr.SetRetainedSink(pageSink{h})
 	} else {
 		cr.SetRetainedSink(nil)
@@ -130,6 +135,21 @@ func (h *PageHost) syncRetainedSink() {
 // thread, frameMu held.
 func (h *PageHost) takeRetainedLocked() {
 	st := &h.retained
+	if h.overlayScenes {
+		// The draws as they are now: a bitmap that landed or a new curve
+		// republishes the description without queueing the draw again.
+		for k, d := range st.live {
+			var sc *OverlayScene
+			if od, ok := k.(OverlayDescriber); ok {
+				sc = od.DescribeOverlay()
+			}
+			if sc != d.Scene {
+				d.Scene = sc
+				st.live[k] = d
+				st.changed = true
+			}
+		}
+	}
 	if st.changed {
 		draws := make([]PageRetainedDraw, 0, len(st.live))
 		for _, d := range st.live {
@@ -150,14 +170,16 @@ func (h *PageHost) takeRetainedLocked() {
 // SetHostCompositing tells the page whether the host canvas composites
 // overlay draws (PageView sets it from what its canvas offers).
 func (h *PageHost) SetHostCompositing(on bool) {
-	if h.link != nil {
-		// A remote page draws its overlays into its frame: nothing but
-		// tiles crosses the process boundary.
+	if h.retained.hostOK.Swap(on) == on {
 		return
 	}
-	if h.retained.hostOK.Swap(on) != on {
-		h.thread.wake()
+	if h.link != nil {
+		// The page's process describes its overlay draws as data when the
+		// host can composite them (OverlayScene).
+		h.link.SetHostCompositing(on)
+		return
 	}
+	h.thread.wake()
 }
 
 // pageDrawKey keys a page's draw on the host renderer.

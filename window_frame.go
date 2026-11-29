@@ -24,6 +24,10 @@ func (w *Window) Invalidate() {
 		return
 	}
 	w.assertUIThread("Window.Invalidate")
+	if debugDamage {
+		// The whole window, content caches included: name who asked.
+		w.noteDamage("window:"+damageCallerAt(1), Rect{W: w.lastSize.W, H: w.lastSize.H})
+	}
 	w.dirtyRegion = Rect{W: w.lastSize.W, H: w.lastSize.H}
 	w.contentDirtyAll = true
 }
@@ -95,26 +99,25 @@ func (w *Window) noteBoundsChange(self Widget, oldPaint, newPaint Rect) {
 		// after the pass its final extent is compared with it (a box laid
 		// out twice in one pass — a fixed box placed by its container,
 		// then against the viewport — may end where it started). Kept as
-		// a list while it is short; past it the frame repaints whole.
-		if !w.boundsChanged {
-			if w.movedFirst == nil {
-				w.movedFirst = map[Widget]int{}
-			}
-			if _, seen := w.movedFirst[self]; seen {
-				return
-			}
-			if len(w.movedRects) < maxMovedRects {
-				w.movedFirst[self] = len(w.movedRects)
-				w.movedRects = append(w.movedRects, oldPaint)
-				w.movedWidgets = append(w.movedWidgets, self)
-				return
-			}
-			if paintDebugEnabled.Load() {
-				log.Printf("qui: paint promoted to full repaint; %d moved boxes, last: %+v -> %+v", len(w.movedRects), oldPaint, newPaint)
-			}
+		// a list while it is short; past it the rest are one rectangle
+		// around their extents (boundsChanged, movedUnion).
+		if w.movedFirst == nil {
+			w.movedFirst = map[Widget]int{}
+		}
+		if _, seen := w.movedFirst[self]; seen {
+			return
+		}
+		if len(w.movedRects) < maxMovedRects {
+			w.movedFirst[self] = len(w.movedRects)
+			w.movedRects = append(w.movedRects, oldPaint)
+			w.movedWidgets = append(w.movedWidgets, self)
+			return
+		}
+		if !w.boundsChanged && paintDebugEnabled.Load() {
+			log.Printf("qui: more than %d moved boxes: the rest repaint as one rectangle; first of them: %+v -> %+v", len(w.movedRects), oldPaint, newPaint)
 		}
 		w.boundsChanged = true
-		w.resetMoved()
+		w.movedUnion = w.movedUnion.Union(oldPaint).Union(newPaint)
 		return
 	}
 	w.InvalidateRect(oldPaint)
@@ -128,32 +131,39 @@ func (w *Window) noteBoundsChange(self Widget, oldPaint, newPaint Rect) {
 const boundsEpsilon = 0.25
 
 // maxMovedRects bounds the moved extents a layout pass repaints one by
-// one before it repaints the whole window.
+// one; the moves past it repaint as one rectangle around them.
+//
+// (They used to repaint the whole window, which is also "all content
+// changed" to every content cache: a page whose late images push a column
+// of boxes down — a news front page while it scrolls — had every tile it
+// held rasterized again, several times a second, where only the tiles the
+// moved boxes touch had changed: the ones above them, and to their sides,
+// had not.)
 const maxMovedRects = 128
 
 // flushMovedRects repaints what the layout pass moved: each moved
 // widget's extent before the pass and after it, when they differ.
 func (w *Window) flushMovedRects() {
-	if w.boundsChanged {
-		w.Invalidate()
-	} else {
-		for i, wd := range w.movedWidgets {
-			old := w.movedRects[i]
-			now := Rect{}
-			if o, ok := wd.(interface{ Window() *Window }); ok && o.Window() == w {
-				now = DamageBoundsInWindow(wd)
-			}
-			if rectsNearlyEqual(old, now, boundsEpsilon) {
-				continue
-			}
-			w.InvalidateRect(old)
-			w.InvalidateRect(now)
+	for i, wd := range w.movedWidgets {
+		old := w.movedRects[i]
+		now := Rect{}
+		if o, ok := wd.(interface{ Window() *Window }); ok && o.Window() == w {
+			now = DamageBoundsInWindow(wd)
 		}
+		if rectsNearlyEqual(old, now, boundsEpsilon) {
+			continue
+		}
+		w.InvalidateRect(old)
+		w.InvalidateRect(now)
+	}
+	if w.boundsChanged {
+		w.InvalidateRect(w.movedUnion)
 	}
 	w.resetMoved()
 }
 
 func (w *Window) resetMoved() {
+	w.movedUnion = Rect{}
 	w.movedRects = w.movedRects[:0]
 	clear(w.movedWidgets)
 	w.movedWidgets = w.movedWidgets[:0]
@@ -502,13 +512,12 @@ func (w *Window) Step() {
 	// pixels need refreshing.
 	//
 	// Layout runs BEFORE the paint decision so the repaint can be
-	// scoped: InvalidateLayout dirty-rects only its caller's extent; if
-	// the relayout then MOVES any widget (boundsChanged), the frame is
-	// promoted to a full repaint — moved widgets need their old and new
-	// pixels (plus shadows/halos) refreshed and the single-rect dirty
-	// region can't represent that precisely. A relayout that moves
-	// nothing (text tick measuring to the same size) keeps the paint
-	// clipped to the mutated widget's rect.
+	// scoped: InvalidateLayout dirty-rects only its caller's extent; a
+	// widget the relayout then MOVES has its extents before and after
+	// repainted as well (flushMovedRects) — its old and new pixels, with
+	// their shadows and halos. A relayout that moves nothing (text tick
+	// measuring to the same size) keeps the paint clipped to the mutated
+	// widget's rect.
 	w.lastSize = viewport
 	tLayout := time.Now()
 	w.layoutPass()
@@ -577,6 +586,7 @@ func (w *Window) Step() {
 	// Pixels a ScrollPixels moved go first: the paint below fills what the
 	// move exposed. A move the renderer declines leaves stale pixels, so
 	// the frame repaints everything instead.
+	w.restoreReleasedFrame()
 	moved := w.applyPixelScrolls()
 	clip := w.dirtyRegion.Intersect(Rect{W: w.lastSize.W, H: w.lastSize.H})
 	if clip.IsEmpty() {
@@ -689,6 +699,7 @@ func (w *Window) Step() {
 	}
 	w.resetDirty()
 	w.framePainted, w.frameRasterized = true, true
+	w.noteRestActivity()
 	w.retryDroppedFrame()
 	if w.onFramePainted.len() > 0 {
 		for _, fn := range w.onFramePainted.snapshot() {
