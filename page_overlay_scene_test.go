@@ -5,6 +5,7 @@ import (
 	"math"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // A motion sampled from a curve gives the curve back: two samples for a
@@ -74,7 +75,7 @@ func TestRemoteOverlayDrawsValidated(t *testing.T) {
 			Motion: SceneMotion{Start: time.Now(), Period: time.Second, Samples: [][2]float32{{0, 0}, {x, 0}}}}}}
 	}
 	pix := image.NewRGBA(image.Rect(0, 0, 64, 64))
-	got := remoteDraws([]PageRetainedDraw{
+	got := (&PageHost{}).remoteDraws([]PageRetainedDraw{
 		{Key: 1, Scene: scene(image.Rect(100, 100, 2000, 300), pix, -50)},                                           // clipped to the frame
 		{Key: 2, Scene: scene(image.Rect(900, 100, 1000, 300), pix, -50)},                                           // outside it
 		{Key: 3, Scene: scene(image.Rect(0, 0, 100, 100), nil, -50)},                                                // no pixels
@@ -121,4 +122,87 @@ func TestRemoteOverlayDrawsValidated(t *testing.T) {
 		t.Fatalf("an empty draw list: %d draws, seq %d (was %d)", len(f.Draws), f.DrawsSeq, seq)
 	}
 	f.Release()
+}
+
+// effectRecorder is a Compositor that records what a scene draws.
+type effectRecorder struct {
+	plain   []Rect
+	effects []PixelEffects
+	dsts    []Rect
+}
+
+func (e *effectRecorder) DrawPixelBuffer(unsafe.Pointer, Rect, Rect) bool { return false }
+func (e *effectRecorder) DrawPixels(_ any, _ uint64, _ unsafe.Pointer, _, _, _ int, _ bool, _, dst Rect) bool {
+	e.plain = append(e.plain, dst)
+	return true
+}
+func (e *effectRecorder) DrawYUV420(any, uint64, [3]YUVPlane, [9]float32, [3]float32, [3]float32, Rect, Rect) bool {
+	return false
+}
+func (e *effectRecorder) FramebufferSize() Size { return Size{W: 1000, H: 1000} }
+func (e *effectRecorder) DrawPixelsEffect(_ any, _ uint64, _ unsafe.Pointer, _, _, _ int, _ bool, _, dst Rect, fx PixelEffects) bool {
+	e.effects = append(e.effects, fx)
+	e.dsts = append(e.dsts, dst)
+	return true
+}
+
+// plainOnly hides the effects capability of an effectRecorder.
+type plainOnly struct{ Compositor }
+
+// A scene's layer is drawn with its opacity and through its mask as
+// effects of the compositor (RFC 0010): clipped to the mask's rectangle,
+// and not at all where the compositor cannot apply the mask.
+func TestOverlaySceneDrawsEffects(t *testing.T) {
+	tile := func(key string) SceneTile {
+		return SceneTile{Key: key, Ver: 1, Pix: image.NewRGBA(image.Rect(0, 0, 40, 20)), At: image.Pt(100, 100)}
+	}
+	still := SceneMotion{Samples: [][2]float32{{0, 0}}}
+	sc := &OverlayScene{
+		Masks: []SceneMask{{Key: "m", Ver: 7, Pix: image.NewAlpha(image.Rect(0, 0, 30, 30)), Rect: image.Rect(90, 90, 120, 120)}},
+		Layers: []SceneLayer{
+			{Clip: image.Rect(0, 0, 500, 500), Tiles: []SceneTile{tile("plain")}, Motion: still},
+			{Clip: image.Rect(0, 0, 500, 500), Tiles: []SceneTile{tile("faded")}, Motion: still, Opacity: 0.8},
+			{Clip: image.Rect(0, 0, 500, 500), Tiles: []SceneTile{tile("masked")}, Motion: still, Opacity: 0.5, Mask: 1},
+		},
+	}
+	if !sc.valid() {
+		t.Fatal("the scene should be valid")
+	}
+	rec := &effectRecorder{}
+	sc.Draw(rec)
+	if len(rec.plain) != 1 || len(rec.effects) != 2 {
+		t.Fatalf("drew %d plain and %d effect bitmaps, want 1 and 2", len(rec.plain), len(rec.effects))
+	}
+	if fx := rec.effects[0]; fx.Opacity != 0.8 || fx.MaskPix != nil {
+		t.Errorf("the faded layer's effects = %+v, want opacity 0.8 and no mask", fx)
+	}
+	fx := rec.effects[1]
+	if fx.Opacity != 0.5 || fx.MaskPix == nil || fx.MaskKey != "m" || fx.MaskVer != 7 || fx.MaskW != 30 || fx.MaskH != 30 ||
+		fx.MaskRect != (Rect{X: 90, Y: 90, W: 30, H: 30}) {
+		t.Errorf("the masked layer's effects = %+v", fx)
+	}
+	// The tile is at 100,100 40×20; inside the mask only 20×20 of it.
+	if d := rec.dsts[1]; d != (Rect{X: 100, Y: 100, W: 20, H: 20}) {
+		t.Errorf("the masked layer drew at %+v, want its part inside the mask", d)
+	}
+
+	// Without the capability: opacity is lost (the bitmap shows), a masked
+	// layer is not drawn — it shows only through its mask.
+	rec = &effectRecorder{}
+	sc.Draw(plainOnly{rec})
+	if len(rec.plain) != 2 || len(rec.effects) != 0 {
+		t.Errorf("without effects: %d plain draws, %d effect draws; want 2 and 0", len(rec.plain), len(rec.effects))
+	}
+
+	bad := *sc
+	bad.Layers = append([]SceneLayer(nil), sc.Layers...)
+	bad.Layers[2].Mask = 2
+	if bad.valid() {
+		t.Error("a layer naming a mask that is not there should not be valid")
+	}
+	bad = *sc
+	bad.Masks = []SceneMask{{Key: "m", Ver: 1, Pix: image.NewAlpha(image.Rect(0, 0, 4, 4))}}
+	if bad.valid() {
+		t.Error("a mask with no rectangle should not be valid")
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"github.com/qizhanchan/qui/htmlcss/internal/cssprops"
 	"strings"
 	"sync"
+	"unsafe"
 
 	"github.com/qizhanchan/qui"
 )
@@ -263,11 +264,89 @@ func (e *El) ComputedStyleForState(hover, focus *El) *ComputedStyle {
 		if cs, ok := eng.stateMemo[el]; ok {
 			return cs
 		}
-		cs := resolveState(el, hover, focus, resolve)
+		// A new task, the same styles: the answer of an earlier task holds
+		// when the interaction state the cascade would see is the same and
+		// the parent resolves to the same style (stateKept). A player's
+		// timers ask for the computed style of the same elements task after
+		// task; each answer used to run the cascade for the element and
+		// every ancestor — 65 MB of declarations parsed per second on
+		// Bilibili's bullet comments.
+		var parent *ComputedStyle
+		if p := el.inheritParent(); p != nil {
+			parent = resolve(p)
+		}
+		sig := stateSig(el, hover, focus)
+		if eng.stateKeptGen != eng.styleGen || len(eng.stateKept) > 4096 {
+			eng.stateKept, eng.stateKeptGen = map[*El]keptStateStyle{}, eng.styleGen
+		}
+		var cs *ComputedStyle
+		if k, ok := eng.stateKept[el]; ok && k.sig == sig && k.parent == parent {
+			cs = k.cs
+		} else {
+			cs = resolveState(el, hover, focus, resolve)
+			eng.stateKept[el] = keptStateStyle{sig: sig, parent: parent, cs: cs}
+		}
 		eng.stateMemo[el] = cs
 		return cs
 	}
 	return resolve(e)
+}
+
+// keptStateStyle is an element's ComputedStyleForState answer within one
+// style generation: valid for the same interaction state (sig) under the
+// same resolved parent style.
+type keptStateStyle struct {
+	sig    uint64
+	parent *ComputedStyle
+	cs     *ComputedStyle
+}
+
+// stateSig hashes the interaction state resolveState would hand the
+// cascade for el: the hover and focus chains, and the hovered / focused /
+// pressed flags of el, its ancestors and its state triggers — in the order
+// resolveState collects them.
+func stateSig(el *El, hover, focus *El) uint64 {
+	h := uint64(14695981039346656037)
+	mix := func(v uint64) { h = (h ^ v) * 1099511628211 }
+	ptr := func(n *Node) { mix(uint64(uintptr(unsafe.Pointer(n)))) }
+	for p := hover; p != nil; p = p.inheritParent() {
+		ptr(p.node)
+	}
+	mix(1)
+	for p := focus; p != nil; p = p.inheritParent() {
+		ptr(p.node)
+	}
+	mix(2)
+	flags := func(p *El) {
+		var f uint64
+		if p.Hovering() {
+			f |= 1
+		}
+		if p.focusWithin() {
+			f |= 2
+		}
+		if p.Focused() {
+			f |= 4
+		}
+		if p.Pressed() {
+			f |= 8
+		}
+		if f != 0 {
+			ptr(p.node)
+			mix(f)
+		}
+	}
+	for p := el; p != nil; p = p.inheritParent() {
+		flags(p)
+	}
+	mix(3)
+	for _, trigger := range el.lay().stateTriggers {
+		flags(trigger.el)
+	}
+	if el.FocusVisibleNow() {
+		mix(4)
+	}
+	return h
 }
 
 // InvalidateStateStyles starts a new epoch for ComputedStyleForState's

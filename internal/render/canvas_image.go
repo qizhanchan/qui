@@ -107,6 +107,7 @@ func (c imageCanvas) SaveLayer(bounds gfx.Rect, paint gfx.Paint) int {
 	physAlloc := top.Clip.Intersect(physBounds)
 	if paint.ImageFilter != nil {
 		physAlloc = physBounds.Intersect(c.CanvasState.SurfaceBounds())
+		physAlloc = filterLayerCrop(physAlloc, top.Clip, paint.ImageFilter)
 	}
 	physRect := rectToPixelRectOut(physAlloc)
 	depth := c.CanvasState.Save()
@@ -1904,4 +1905,45 @@ func maxFloat(a, b float32) float32 {
 		return a
 	}
 	return b
+}
+
+// filterLayerCrop is the part of a filtered layer (full, device pixels) a
+// paint under clip has to render: all of it for a filter of unknown reach,
+// otherwise the clip grown by the filter's reach (gfx.InputMargined) and cut
+// on the layer's FilterGrid, so that the pixels inside the clip come out as
+// in a render of the whole layer. YouTube's watch page has a 1280×490
+// blur(15px) backdrop under its player; a repaint of the progress bar over
+// it rendered and blurred all 2.5 M device pixels of it, every frame.
+func filterLayerCrop(full, clip gfx.Rect, f gfx.ImageFilter) gfx.Rect {
+	im, ok := f.(gfx.InputMargined)
+	if !ok {
+		return full
+	}
+	m := im.InputMargin()
+	if m < 0 || full.IsEmpty() {
+		return full
+	}
+	fr := rectToPixelRectOut(full)
+	cr := rectToPixelRectOut(clip).Inset(-m)
+	g := gfx.FilterGrid
+	down := func(v, org int) int { return org + floorDivInt(v-org, g)*g }
+	up := func(v, org int) int { return org + -floorDivInt(-(v-org), g)*g }
+	cr = image.Rect(down(cr.Min.X, fr.Min.X), down(cr.Min.Y, fr.Min.Y), up(cr.Max.X, fr.Min.X), up(cr.Max.Y, fr.Min.Y)).Intersect(fr)
+	if cr.Empty() {
+		// Nothing of the layer shows: keep a sliver so the stack stays
+		// balanced without rendering anything.
+		return gfx.Rect{X: float32(fr.Min.X), Y: float32(fr.Min.Y)}
+	}
+	if cr == fr {
+		return full
+	}
+	return gfx.Rect{X: float32(cr.Min.X), Y: float32(cr.Min.Y), W: float32(cr.Dx()), H: float32(cr.Dy())}
+}
+
+func floorDivInt(a, b int) int {
+	q := a / b
+	if a%b != 0 && (a < 0) != (b < 0) {
+		q--
+	}
+	return q
 }

@@ -39,7 +39,7 @@
 // keep the document's authored colors.
 //
 // Scope: shapes, fills, strokes, transforms, gradients, single-line
-// <text> (text.go) and luminance <mask>s. Clip-paths, filters and SMIL
+// <text> (text.go) and luminance <mask>s, <clipPath>s (clip.go). Filters and SMIL
 // animation are deferred — they parse-and-skip without error, but render
 // as if they weren't there.
 package svg

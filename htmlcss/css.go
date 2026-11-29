@@ -633,6 +633,8 @@ func (sheet *Stylesheet) addRule(rule Rule) {
 					addHasSubject(&en.subject, &en.ctx, sel.parts, i)
 					var ignore bool
 					sel.addHasArgKeys(&en.args, &en.siblingArg, &ignore)
+					en.setChildReqs(part.sel)
+					en.subjectReq, en.hasSubjectReq = reqOf(part.sel)
 					if i != len(sel.parts)-1 {
 						sheet.hasNonSubject = true
 						en.nonSubject = true
@@ -716,6 +718,122 @@ type hasEntry struct {
 	siblingArg         bool // the argument starts with + / ~
 	nonSubject         bool // a compound follows: the anchor's subtree
 	thenSibling        bool // + / ~ follows: the anchor's following siblings
+	// childOnly: every argument starts with > (`:has(> .x …)`), and
+	// childReqs are what the first compound of each requires of an
+	// element. An anchor then flips only when its child on the path to the
+	// change can match one — Blink's :has() invalidation never walks past
+	// such anchors either. YouTube's `:has(>[role=dialog] .host) [dialog]`
+	// anchors on any element: without this every change under a
+	// [role] attribute restyled <html> and the whole page (~5,000
+	// elements, 100+ ms, hundreds of times while loading).
+	childOnly bool
+	childReqs []compoundReq
+	// subjectReq is what the anchor itself must carry to match the
+	// :has() compound — attribute names included, which the subject keys
+	// leave out: YouTube's `[dialog]:not(:has(.host))` otherwise anchored
+	// on <html> too.
+	subjectReq    compoundReq
+	hasSubjectReq bool
+}
+
+// compoundReq is what an element must carry to match a compound: its tag,
+// id, every class and every attribute clause. Pseudo-classes are left out,
+// so the test is conservative and does not depend on state.
+type compoundReq struct {
+	tag, id string
+	classes []string
+	attrs   []attrSelector
+}
+
+// reqOf is ss's requirements; false when it requires nothing checkable.
+func reqOf(ss simpleSelector) (compoundReq, bool) {
+	var r compoundReq
+	if ss.tag != "" && ss.tag != "*" {
+		r.tag = ss.tag
+	}
+	r.id = ss.id
+	r.classes = ss.classes
+	r.attrs = ss.attrs
+	return r, r.tag != "" || r.id != "" || len(r.classes) > 0 || len(r.attrs) > 0
+}
+
+// satisfiedBy reports whether n carries everything r requires.
+func (r compoundReq) satisfiedBy(n *Node) bool {
+	if n == nil || n.Type != ElementNode {
+		return false
+	}
+	if r.tag != "" && !strings.EqualFold(n.Tag, r.tag) {
+		return false
+	}
+	if r.id != "" {
+		if id, ok := n.Attr("id"); !ok || id != r.id {
+			return false
+		}
+	}
+	if len(r.classes) > 0 {
+		have := n.classFields()
+		for _, c := range r.classes {
+			found := false
+			for _, h := range have {
+				if h == c {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+	}
+	for _, a := range r.attrs {
+		if !a.matches(n) {
+			return false
+		}
+	}
+	return true
+}
+
+// setChildReqs fills en.childOnly / childReqs from the :has() pseudos of
+// the compound ss.
+func (en *hasEntry) setChildReqs(ss simpleSelector) {
+	en.childOnly = false
+	var reqs []compoundReq
+	for _, ps := range ss.pseudos {
+		if ps.kind != pseudoHas {
+			continue
+		}
+		for _, a := range ps.args {
+			if len(a.parts) == 0 || a.parts[0].comb != combChild {
+				return
+			}
+			r, ok := reqOf(a.parts[0].sel)
+			if !ok {
+				return
+			}
+			reqs = append(reqs, r)
+		}
+	}
+	if len(reqs) > 0 {
+		en.childOnly, en.childReqs = true, reqs
+	}
+}
+
+// childMayMatch: child, the anchor's child on the path to a change, can
+// match the first compound of one of en's arguments (always true when en
+// is not childOnly).
+func (en *hasEntry) childMayMatch(child *El) bool {
+	if !en.childOnly {
+		return true
+	}
+	if child == nil || child.node == nil {
+		return true
+	}
+	for _, r := range en.childReqs {
+		if r.satisfiedBy(child.node) {
+			return true
+		}
+	}
+	return false
 }
 
 type structKeys struct {

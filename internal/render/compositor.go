@@ -46,6 +46,38 @@ type Compositor interface {
 	FramebufferSize() gfx.Size
 }
 
+// PixelEffects are effects a compositor applies to a bitmap as it draws
+// it, instead of their being part of the bitmap: what a browser's
+// compositor keeps on its effect tree (Chromium cc: opacity and mask are
+// effect nodes; a layer's tiles hold neither). A layer whose opacity
+// animates, or whose mask changes every frame, then needs no new raster
+// of its content.
+type PixelEffects struct {
+	// Opacity multiplies the bitmap; 0 means 1.
+	Opacity float32
+	// Mask, when MaskPix is non-nil, is a MaskW×MaskH bitmap of coverage
+	// (one byte per pixel) cached as a texture under MaskKey / MaskVer as
+	// DrawPixels caches its pixels. It lies over MaskRect of the target
+	// (physical pixels) and multiplies what is drawn there; the caller
+	// draws nothing outside MaskRect.
+	MaskKey    any
+	MaskVer    uint64
+	MaskPix    unsafe.Pointer
+	MaskStride int
+	MaskW      int
+	MaskH      int
+	MaskRect   gfx.Rect
+}
+
+// EffectCompositor is a Compositor that can draw DrawPixels' bitmap with
+// PixelEffects (RFC 0010). The mask multiplies each bitmap drawn through
+// it — viz's per-quad mask_filter_info, for any mask — not a group of
+// them: where two bitmaps overlap under a partly transparent mask pixel
+// the result differs slightly from masking the group as one surface.
+type EffectCompositor interface {
+	DrawPixelsEffect(key any, version uint64, pix unsafe.Pointer, stride, w, h int, bgra bool, src, dst gfx.Rect, fx PixelEffects) bool
+}
+
 // PartialPixelsCompositor is a Compositor that can update part of a
 // DrawPixels texture, the analogue of cc's partial raster (a tile whose
 // small part changed is not rastered — here, uploaded — whole). When the
@@ -79,6 +111,17 @@ type RetainedCompositorCanvas interface {
 // own thread. fn must therefore read only state it synchronizes itself (or
 // captured at queue time). Owners that can promise that (media.VideoView,
 // media.FrameView) prefer it over RetainedCompositorCanvas.
+// VideoSurfaceCanvas is the canvas of a page whose host is in another
+// process: a video punches its hole in the frame and names its video
+// surface (id); its decoded frames reach the host by a route of their
+// own, apart from the page's paints and commits — Chromium's
+// VideoFrameSubmitter, which submits video frames to viz as a surface of
+// their own. physBounds is the hole, src the frame's part shown at dst
+// (page device pixels).
+type VideoSurfaceCanvas interface {
+	QueueVideoSurface(key any, physBounds, src, dst gfx.Rect, id uint64)
+}
+
 type CrossThreadRetainedCanvas interface {
 	QueueCrossThreadRetainedDraw(key any, physBounds gfx.Rect, fn func(Compositor))
 }

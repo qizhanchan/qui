@@ -44,6 +44,13 @@ func tickWidget(w Widget, now time.Time) Rect {
 	}
 	if t, ok := w.(Tickable); ok {
 		r := t.Tick(now)
+		if debugDamage && !r.IsEmpty() {
+			if _, isC := w.(*Container); !isC {
+				if ww, ok := w.(interface{ Window() *Window }); ok && ww.Window() != nil {
+					ww.Window().noteTickDamage("tick", nil, w, r)
+				}
+			}
+		}
 		if debugIdle && !r.IsEmpty() {
 			if _, isC := w.(*Container); !isC {
 				idleDebugTicker(w)
@@ -101,7 +108,12 @@ func (w *Window) tickSelfTickers(now time.Time) Rect {
 		if wd, ok := st.(Widget); ok && isCollapsed(wd) {
 			continue
 		}
-		dirty = dirty.Union(st.Tick(now))
+		r := st.Tick(now)
+		if debugDamage && !r.IsEmpty() {
+			wd, _ := st.(Widget)
+			w.noteTickDamage("selftick", st, wd, r)
+		}
+		dirty = dirty.Union(r)
 	}
 	return dirty
 }

@@ -31,6 +31,61 @@ type gpuLayerDebug struct {
 	gpuRasters    int           // child pictures rasterized on the GPU
 	gpuRasterTime time.Duration // spent encoding them
 	waitTime      time.Duration // spent waiting
+	// why child pictures were recorded again, and the layers of the last
+	// capture: over the content cache, inside fixed / sticky boxes, masks
+	// (and of those, masks the frame paints nothing through).
+	reasons                         map[string]int
+	content, boxed, masks, bareMask int
+	maskRenders                     int
+	under                           int
+}
+
+// noteChildRecord tallies why a layer's child was recorded again.
+func noteChildRecord(why string) {
+	gpuDbgMu.Lock()
+	defer gpuDbgMu.Unlock()
+	if gpuDbg.reasons == nil {
+		gpuDbg.reasons = map[string]int{}
+	}
+	gpuDbg.reasons[why]++
+}
+
+// noteGPULayerCapture logs the second's tallies for a set whose draw runs
+// in the host's process (noteGPULayerDraw never runs here).
+func noteGPULayerCapture(set *gpuLayerSet) {
+	gpuDbgMu.Lock()
+	defer gpuDbgMu.Unlock()
+	d := &gpuDbg
+	d.captures++
+	d.content, d.boxed, d.masks, d.bareMask = 0, 0, len(set.masks), 0
+	for _, gl := range set.layers {
+		if gl.inBox != nil {
+			d.boxed++
+		} else {
+			d.content++
+		}
+	}
+	for _, gm := range set.masks {
+		if gm.frameless || gm.parts != nil {
+			d.bareMask++
+		}
+	}
+	d.under = len(set.under)
+	if !set.described {
+		return
+	}
+	now := time.Now()
+	if d.start.IsZero() {
+		d.start = now
+	}
+	if now.Sub(d.start) < time.Second {
+		return
+	}
+	log.Printf("qui/gpu-layers: described set: layers content=%d boxed=%d masks=%d (not drawn whole by the frame: %d) under=%d | per %v: captures=%d mask-renders=%d records=%d in %v %v rasters=%d in %v (workers) waits=%d in %v",
+		d.content, d.boxed, d.masks, d.bareMask, d.under, now.Sub(d.start).Round(10*time.Millisecond), d.captures, d.maskRenders,
+		d.records, d.recordTime.Round(100*time.Microsecond), d.reasons, d.rasters, d.rasterTime.Round(100*time.Microsecond),
+		d.waits, d.waitTime.Round(100*time.Microsecond))
+	*d = gpuLayerDebug{steps: map[float32]int{}, start: now}
 }
 
 var gpuDbg = gpuLayerDebug{steps: map[float32]int{}}

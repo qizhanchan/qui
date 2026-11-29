@@ -758,13 +758,22 @@ type compositeOp struct {
 }
 
 // quadFloats is the per-instance stride: dst NDC rect, src UV rect,
-// params (opacity, straight, 0, 0).
-const quadFloats = 12
+// params (opacity, straight, 0, 0), mask UV rect (the masked pipeline).
+const quadFloats = 16
 
 // addQuad queues pipe drawing the src part (UV computed from a texW×texH
 // source) of a texture at dst (physical pixels).
 func (r *WebGPURenderer) addQuad(pipe *wgpu.RenderPipeline, bg *wgpu.BindGroup, dst, src, clip gfx.Rect,
 	texW, texH int, opacity float32, straight bool) {
+	r.addMaskedQuad(pipe, bg, dst, src, clip, texW, texH, opacity, straight, gfx.Rect{})
+}
+
+// addMaskedQuad is addQuad with the quad's place in a mask: maskRect is
+// where the whole mask texture lies in the target (physical pixels); the
+// instance carries the mask UVs of dst's corners. Empty for pipelines
+// without a mask.
+func (r *WebGPURenderer) addMaskedQuad(pipe *wgpu.RenderPipeline, bg *wgpu.BindGroup, dst, src, clip gfx.Rect,
+	texW, texH int, opacity float32, straight bool, maskRect gfx.Rect) {
 	fw, fh := float32(r.img.Rect.Dx()), float32(r.img.Rect.Dy())
 	if fw <= 0 || fh <= 0 || bg == nil {
 		return
@@ -778,11 +787,17 @@ func (r *WebGPURenderer) addQuad(pipe *wgpu.RenderPipeline, bg *wgpu.BindGroup, 
 	if straight {
 		st = 1
 	}
+	var mu0, mv0, mu1, mv1 float32
+	if maskRect.W > 0 && maskRect.H > 0 {
+		mu0, mv0 = (dst.X-maskRect.X)/maskRect.W, (dst.Y-maskRect.Y)/maskRect.H
+		mu1, mv1 = (dst.X+dst.W-maskRect.X)/maskRect.W, (dst.Y+dst.H-maskRect.Y)/maskRect.H
+	}
 	idx := len(r.inst) / quadFloats
 	r.inst = append(r.inst,
 		dst.X/fw*2-1, 1-dst.Y/fh*2, (dst.X+dst.W)/fw*2-1, 1-(dst.Y+dst.H)/fh*2,
 		u0, v0, u1, v1,
-		opacity, st, 0, 0)
+		opacity, st, 0, 0,
+		mu0, mv0, mu1, mv1)
 	op := compositeOp{pipe: pipe, bg: bg, inst: idx}
 	if clip.W > 0 && clip.H > 0 {
 		op.clip = image.Rect(int(math.Floor(float64(clip.X))), int(math.Floor(float64(clip.Y))),

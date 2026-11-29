@@ -16,7 +16,10 @@ import (
 // of Chrome DevTools' Paint flashing. A page that should be idle but keeps
 // the raster busy shows its culprit at the top. Widgets can name
 // themselves through DamageLabeler (htmlcss elements print tag.class#id);
-// bare Window.InvalidateRect calls are attributed to their caller.
+// bare Window.InvalidateRect calls are attributed to their caller, and the
+// rectangles animators and Tickables return from Tick — damage that never
+// passes through Invalidate — to the animated widget (anim:, tick:,
+// selftick:).
 var debugDamage = os.Getenv("QUI_DEBUG_DAMAGE") == "1"
 
 // DamageLabeler names a widget in QUI_DEBUG_DAMAGE output.
@@ -84,6 +87,20 @@ func (w *Window) noteDamage(label string, r Rect) {
 	}
 	log.Printf("qui/damage %.1fs: total=%.0fk px² from %d sources:%s", time.Since(d.start).Seconds(), total/1000, len(rows), b.String())
 	w.damageDbg = nil
+}
+
+// noteTickDamage records r, returned by a Tick of kind ("anim": an
+// Animator, "tick": a Tickable widget, "selftick": a SelfTicker), against
+// the widget it animates, or the ticker's type.
+func (w *Window) noteTickDamage(kind string, ticker any, wd Widget, r Rect) {
+	label := kind + ":"
+	switch {
+	case wd != nil:
+		label += damageLabel(wd)
+	case ticker != nil:
+		label += reflect.TypeOf(ticker).String()
+	}
+	w.noteDamage(label, r)
 }
 
 // damageCaller names the function that called Window.InvalidateRect.

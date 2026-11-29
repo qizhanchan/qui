@@ -21,6 +21,9 @@ type Document struct {
 	Height  float32
 	Root    Group
 	XMLNS   string
+	// Aspect is the root's preserveAspectRatio (the zero value: xMidYMid
+	// meet).
+	Aspect PreserveAspect
 
 	// viewportW/H size a document that has neither a viewBox nor a size
 	// (SetViewport).
@@ -95,7 +98,7 @@ func (d *Document) SetViewport(w, h float32) {
 // set its own root paints (SetColor, SetRootPaints): the root group is
 // copied, the elements below it are shared and must stay unmodified.
 func (d *Document) Instance() *Document {
-	n := &Document{ViewBox: d.ViewBox, Width: d.Width, Height: d.Height, Root: d.Root, XMLNS: d.XMLNS,
+	n := &Document{ViewBox: d.ViewBox, Width: d.Width, Height: d.Height, Root: d.Root, XMLNS: d.XMLNS, Aspect: d.Aspect,
 		viewportW: d.viewportW, viewportH: d.viewportH}
 	n.Root.Children = n.Root.Children[:len(n.Root.Children):len(n.Root.Children)] // Add reallocates
 	return n
@@ -107,6 +110,38 @@ func (d *Document) SetColor(c qui.Color) {
 	}
 	d.Root.Style.Color = SolidPaint(c)
 	d.invalidateCache()
+}
+
+// Once returns the document as a source that is drawn once and not kept
+// (gfx.OnceVectorSource): a canvas renders it through a pooled bitmap,
+// and the document keeps no raster of it. For a picture that is replaced
+// before it is drawn again — Rasterize would keep one bitmap per
+// picture, each the size of what it covers.
+func (d *Document) Once() qui.VectorSource {
+	if d == nil {
+		return nil
+	}
+	return onceDocument{d}
+}
+
+type onceDocument struct{ d *Document }
+
+func (o onceDocument) Rasterize(width, height int, tint qui.Color) image.Image {
+	if width <= 0 || height <= 0 {
+		return nil
+	}
+	img := rasterizeDocument(o.d, width, height)
+	if a := byteFrom(tint.A); a != 0 {
+		applyTint(img, color.RGBA{R: byteFrom(tint.R), G: byteFrom(tint.G), B: byteFrom(tint.B), A: a})
+	}
+	return img
+}
+
+func (o onceDocument) RasterizeInto(dst *image.RGBA, tint qui.Color) {
+	rasterizeDocumentInto(o.d, dst)
+	if a := byteFrom(tint.A); a != 0 {
+		applyTint(dst, color.RGBA{R: byteFrom(tint.R), G: byteFrom(tint.G), B: byteFrom(tint.B), A: a})
+	}
 }
 
 // Rasterize renders the document at the requested pixel size and tint.

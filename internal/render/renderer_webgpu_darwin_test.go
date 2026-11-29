@@ -423,3 +423,70 @@ func TestWebGPUUploadToSharedFrame(t *testing.T) {
 		t.Fatalf("presented %v after the switch, want green (the new frame)", p)
 	}
 }
+
+// DrawPixelsEffect draws a bitmap through a coverage mask and with an
+// opacity, on the GPU (RFC 0010): the bitmap's own pixels hold neither.
+func TestWebGPUDrawPixelsEffect(t *testing.T) {
+	r := newOffscreenWebGPU(t, 64, 32, true)
+	c := r.Begin(gfx.Size{W: 64, H: 32})
+	c.FillRect(gfx.Rect{W: 64, H: 32}, gfx.Color{G: 1, A: 1})
+	red := make([]byte, 4*4*4) // RGBA, premultiplied
+	for i := 0; i < len(red); i += 4 {
+		red[i], red[i+3] = 255, 255
+	}
+	// A 2×1 mask over the left quad's 16×16: left half covered, right not.
+	mask := []byte{255, 0}
+	c.(RetainedOverlayCanvas).QueueRetainedOverlayDraw("fx", gfx.Rect{W: 64, H: 32}, func(mc Compositor) {
+		ec, ok := mc.(EffectCompositor)
+		if !ok {
+			t.Fatal("the WebGPU compositor should draw with effects")
+		}
+		// Masked, full opacity.
+		ec.DrawPixelsEffect("a", 1, unsafe.Pointer(&red[0]), 16, 4, 4, false, gfx.Rect{W: 4, H: 4}, gfx.Rect{X: 8, Y: 8, W: 16, H: 16},
+			PixelEffects{MaskKey: "m", MaskVer: 1, MaskPix: unsafe.Pointer(&mask[0]), MaskStride: 2, MaskW: 2, MaskH: 1, MaskRect: gfx.Rect{X: 8, Y: 8, W: 16, H: 16}})
+		// Half opacity, no mask.
+		ec.DrawPixelsEffect("b", 1, unsafe.Pointer(&red[0]), 16, 4, 4, false, gfx.Rect{W: 4, H: 4}, gfx.Rect{X: 40, Y: 8, W: 16, H: 16},
+			PixelEffects{Opacity: 0.5})
+	})
+	r.End()
+	got := r.readShown()
+	if p := pixelAt(got, 10, 16); !(p[0] > 250 && p[1] < 5) {
+		t.Errorf("under the mask's covered half = %v, want red", p)
+	}
+	if p := pixelAt(got, 22, 16); !(p[0] < 5 && p[1] > 250) {
+		t.Errorf("under the mask's clear half = %v, want the green frame", p)
+	}
+	if p := pixelAt(got, 48, 16); !(near(p[0], 128) && near(p[1], 127)) {
+		t.Errorf("at half opacity = %v, want red and green half each", p)
+	}
+	if p := pixelAt(got, 4, 16); !(p[0] < 5 && p[1] > 250) {
+		t.Errorf("outside the quads = %v, want the green frame", p)
+	}
+	// A new mask version is an upload of the mask alone: the bitmap's
+	// texture stays.
+	tex := r.pixels["a"]
+	mask2 := []byte{0, 255}
+	c = r.Begin(gfx.Size{W: 64, H: 32})
+	c.FillRect(gfx.Rect{W: 64, H: 32}, gfx.Color{G: 1, A: 1})
+	c.(RetainedOverlayCanvas).QueueRetainedOverlayDraw("fx", gfx.Rect{W: 64, H: 32}, func(mc Compositor) {
+		mc.(EffectCompositor).DrawPixelsEffect("a", 1, unsafe.Pointer(&red[0]), 16, 4, 4, false, gfx.Rect{W: 4, H: 4}, gfx.Rect{X: 8, Y: 8, W: 16, H: 16},
+			PixelEffects{MaskKey: "m", MaskVer: 2, MaskPix: unsafe.Pointer(&mask2[0]), MaskStride: 2, MaskW: 2, MaskH: 1, MaskRect: gfx.Rect{X: 8, Y: 8, W: 16, H: 16}})
+	})
+	r.End()
+	got = r.readShown()
+	if p := pixelAt(got, 10, 16); !(p[0] < 5 && p[1] > 250) {
+		t.Errorf("after the mask changed, its now clear half = %v, want green", p)
+	}
+	if p := pixelAt(got, 22, 16); !(p[0] > 250 && p[1] < 5) {
+		t.Errorf("after the mask changed, its now covered half = %v, want red", p)
+	}
+	if r.pixels["a"] != tex {
+		t.Error("a new mask made a new texture for the bitmap")
+	}
+	r.ForgetRetainedDraw("a")
+	r.ForgetRetainedDraw("m")
+	r.ForgetRetainedDraw("b")
+	if len(r.pixels) != 0 {
+		t.Errorf("ForgetRetainedDraw kept %d textures", len(r.pixels))
+	}
+}

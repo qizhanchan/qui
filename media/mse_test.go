@@ -3,7 +3,10 @@
 package media
 
 import (
+	"context"
 	"encoding/binary"
+	"errors"
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -168,5 +171,118 @@ func TestMSETimestampOffsetAndDuration(t *testing.T) {
 	}
 	if _, ok := src.(BufferedSource); !ok {
 		t.Fatal("MSE source should report buffered ranges")
+	}
+}
+
+// endOfStream then more appends (the stream reopens, as YouTube does while
+// its page loads): the decoder that reached the end and flushed decodes
+// the new segments, and WaitVideoReopen (what VideoView's pump parked at
+// the end waits on) reports the reopening.
+func TestMSEReopenAfterEndOfStream(t *testing.T) {
+	init, segs := loadFrag(t)
+	b := NewMSEBuffer()
+	if err := b.AppendInit(init); err != nil {
+		t.Fatal(err)
+	}
+	const lead = -time.Second / 12
+	if err := b.AppendMedia(segs[0], lead); err != nil {
+		t.Fatal(err)
+	}
+	b.EndOfStream()
+	src, err := OpenMSE(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var last time.Duration
+	n := 0
+	for {
+		f, err := src.NextVideoFrame(ctx)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = f.PTS()
+		f.Release()
+		n++
+	}
+	if n == 0 {
+		t.Fatal("no frame from the first segment")
+	}
+	reopened := make(chan bool, 1)
+	go func() { reopened <- src.(reopenableSource).WaitVideoReopen(ctx) }()
+	select {
+	case <-reopened:
+		t.Fatal("WaitVideoReopen returned while the stream was still ended")
+	case <-time.After(50 * time.Millisecond):
+	}
+	for _, s := range segs[1:] {
+		if err := b.AppendMedia(s, lead); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !<-reopened {
+		t.Fatal("WaitVideoReopen did not report the reopening")
+	}
+	b.EndOfStream()
+	more, end := 0, time.Duration(0)
+	for {
+		f, err := src.NextVideoFrame(ctx)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		// B-frames whose decode order follows the first segment's end come
+		// out after the flush with earlier PTS; the rest moves on.
+		end = max(end, f.PTS())
+		f.Release()
+		more++
+	}
+	if more < 10 || end < last+time.Second/2 {
+		t.Fatalf("decoded %d frames up to %v after the reopen (first part ended at %v), want the rest of the clip", more, end, last)
+	}
+}
+
+// A suspended (idle) source does not resume on an append: only a seek
+// restarts it. WaitVideoReopen returning at once there spun VideoView's
+// pump between "reopened" and "end" millions of times.
+func TestMSEReopenWaitsWhileSuspended(t *testing.T) {
+	init, segs := loadFrag(t)
+	b := NewMSEBuffer()
+	if err := b.AppendInit(init); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AppendMedia(segs[0], 0); err != nil {
+		t.Fatal(err)
+	}
+	b.EndOfStream()
+	src, err := OpenMSE(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for {
+		f, err := src.NextVideoFrame(ctx)
+		if err != nil {
+			break
+		}
+		f.Release()
+	}
+	src.(interface{ Suspend() }).Suspend()
+	if err := b.AppendMedia(segs[1], 0); err != nil {
+		t.Fatal(err)
+	}
+	wctx, wcancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer wcancel()
+	if src.(reopenableSource).WaitVideoReopen(wctx) {
+		t.Fatal("a suspended source reported it could resume")
 	}
 }

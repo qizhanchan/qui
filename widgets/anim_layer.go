@@ -1,8 +1,10 @@
 package widgets
 
 import (
+	"fmt"
 	"image"
 	"math"
+	"os"
 	"slices"
 	"time"
 
@@ -98,6 +100,51 @@ func (b *Box) CompositeLayerActive() bool {
 	return win != nil && win.PaintSeq()-b.layerSeq <= 1
 }
 
+// Self layers. A box whose transform animates but which no ScrollView draws
+// over its content cache — it sits in a fixed or sticky box, which is
+// painted straight into the frame, or its page has no content cache — is
+// still painted as a layer when it is painted straight into the frame: its
+// children come from their bitmaps (drawChildRaster) and its movement is
+// composite-only damage. A frame of the animation then re-places bitmaps
+// instead of painting the subtree again, the half of a compositor layer
+// that matters most on the CPU: the layer is rasterized once (Chromium:
+// a layer's tiles stay while its transform node changes). What it does not
+// do is move without the page's thread — that takes an overlay draw
+// (anim_layer_gpu.go), which needs the box over a content cache.
+//
+// Bilibili's bullet comments are this case: forty boxes with four blurred
+// text-shadows each, sliding across a player that sits in a sticky column.
+// Painted as content they cost 1,600 blurred layers a second.
+
+// selfLayerWanted starts drawing b as a self layer on canvas when canvas is
+// the frame itself: a recording (a tile's picture, another layer's child)
+// keeps what is drawn into it, and a layer's composite-only damage would
+// never reach those pixels again.
+func (b *Box) selfLayerWanted(canvas Canvas) bool {
+	if selfLayersOff {
+		return false
+	}
+	ic, ok := canvas.(ImmediateCanvas)
+	if !ok || !ic.RastersImmediately() {
+		return false
+	}
+	win := b.Window()
+	if win == nil {
+		return false
+	}
+	b.layerSeq = win.PaintSeq()
+	b.layerDrawing = true
+	return true
+}
+
+func (b *Box) endSelfLayer() {
+	b.layerDrawing = false
+	b.evictChildRasters()
+}
+
+// selfLayersOff (QUI_SELF_LAYERS=0) paints such boxes as content, to bisect.
+var selfLayersOff = os.Getenv("QUI_SELF_LAYERS") == "0"
+
 // cacheLayer is one animated layer chosen for a frame.
 type cacheLayer struct {
 	box       *Box
@@ -108,6 +155,15 @@ type cacheLayer struct {
 	// stacked above an animated badge): they are kept out of the cache
 	// too and drawn over the layer, in paint order.
 	covers []layerCover
+	// inBox: the layer sits inside this fixed / sticky box, which the
+	// frame paints itself (RFC 0010): it is composited as an overlay
+	// layer or not at all — never drawn over the content cache.
+	inBox Widget
+	// mask is the ancestor whose CSS mask the layer shows through, applied
+	// by the compositor; maskOff moves that box's bounds into content
+	// space.
+	mask    *Box
+	maskOff Point
 }
 
 // layerCover is a widget drawn over a layer, placed like one.
@@ -186,18 +242,39 @@ type contentPathInfo struct {
 	toContent Matrix
 	clip      Rect // content space; empty = none
 	path      []int
+	// Set by boxPath only: the fixed / sticky box the path goes through,
+	// and the ancestor with a mask (maskOff: its bounds → content space).
+	inBox   Widget
+	mask    *Box
+	maskOff Point
 }
 
 // contentPath walks w's ancestors to the content: w can be drawn on its
 // own over the cache when nothing between transforms it (other than by a
 // translation), applies an effect or clips it to other than a rectangle.
 func (s *ScrollView) contentPath(w Widget) (contentPathInfo, bool) {
+	return s.pathToContent(w, false)
+}
+
+// boxPath is contentPath for a widget inside a fixed / sticky box that the
+// frame paints (RFC 0010): the path may go through one such box, and one
+// ancestor may have a mask — the compositor applies it.
+func (s *ScrollView) boxPath(w Widget) (contentPathInfo, bool) {
+	p, ok := s.pathToContent(w, true)
+	return p, ok && p.inBox != nil
+}
+
+func (s *ScrollView) pathToContent(w Widget, box bool) (contentPathInfo, bool) {
 	p := contentPathInfo{toContent: IdentityMatrix()}
 	var clip Rect // in the current level's child space
+	var maskAt Matrix
 	child := w
 	for cur := w.Parent(); cur != nil; child, cur = cur, cur.Parent() {
 		if slices.Contains(s.vpBoxes, cur) {
-			return p, false // drawn with its fixed / sticky ancestor
+			if !box || p.inBox != nil || s.inTiles(cur) {
+				return p, false // drawn with its fixed / sticky ancestor
+			}
+			p.inBox = cur
 		}
 		idx := -1
 		if cl, ok := cur.(ChildLister); ok {
@@ -221,9 +298,19 @@ func (s *ScrollView) contentPath(w Widget) (contentPathInfo, bool) {
 		}
 		if pb := asStackBox(cur); pb != nil {
 			op := pb.Style().Opacity
-			if (op > 0 && op < 1) || pb.Filter != nil || pb.ClipPath != nil || pb.Mask != nil || pb.BackdropFilter != nil ||
+			if (op > 0 && op < 1) || pb.Filter != nil || pb.ClipPath != nil || pb.BackdropFilter != nil ||
 				pb.BlendMode != BlendSrcOver {
 				return p, false
+			}
+			if pb.Mask != nil {
+				if !box || p.mask != nil {
+					return p, false
+				}
+				// The mask shows nothing outside the box (mask-clip).
+				// (cur's own child transform is already in toContent: it moves
+				// the layer, not the box.)
+				p.mask, maskAt = pb, p.toContent
+				clip = intersectClip(clip, pb.Bounds())
 			}
 			if pb.ClipChildren {
 				st := pb.Style()
@@ -253,6 +340,11 @@ func (s *ScrollView) contentPath(w Widget) (contentPathInfo, bool) {
 		if cur == s.Content {
 			slices.Reverse(p.path)
 			p.clip = clip
+			if p.mask != nil {
+				// maskAt took the layer's parent space to the mask box's
+				// level; the rest of the path is what moves that level.
+				p.maskOff = Point{X: p.toContent.TX - maskAt.TX, Y: p.toContent.TY - maskAt.TY}
+			}
 			return p, true
 		}
 	}
@@ -565,6 +657,28 @@ func (b *Box) drawChildRaster(canvas Canvas, child Widget) {
 	// Drawn into the 2D frame, a GPU texture is no use: raster on the CPU.
 	cpuNeeded := b.gpuCapture == nil && cr.gpu && cr.img == nil && cr.pending == nil
 	if (cr.img == nil && !cr.gpu && cr.pending == nil) || cpuNeeded || current != key || b.layerDirty[child] || childContentDamaged(win, child, pb) {
+		if debugGPULayers {
+			switch {
+			case cr.img == nil && !cr.gpu && cr.pending == nil:
+				noteChildRecord("new")
+			case cpuNeeded:
+				noteChildRecord("cpu")
+			case current != key:
+				noteChildRecord(fmt.Sprintf("key fx=%.2f/%.2f fy=%.2f/%.2f size=%v", current.fx, key.fx, current.fy, key.fy, current.w != key.w || current.h != key.h || current.pb != key.pb))
+			case b.layerDirty[child]:
+				noteChildRecord("dirty")
+			default:
+				src, _ := win.ContentDirtySourceWithin(b.Self(), RectInWindow(child, pb))
+				why := "damaged, source unknown"
+				if src != nil {
+					why = "damaged by " + describeForDebug(src)
+					if len(why) > 150 {
+						why = why[:150]
+					}
+				}
+				noteChildRecord(why)
+			}
+		}
 		delete(b.layerDirty, child)
 		var cc Canvas
 		cc, rec := NewPictureCanvas(image.Rect(0, 0, w, h))
@@ -575,6 +689,8 @@ func (b *Box) drawChildRaster(canvas Canvas, child Widget) {
 			cc = retainedProbeCanvas{Canvas: cc, probe: probe}
 		} else if _, isPage := probeBase.(CrossThreadRetainedCanvas); isPage {
 			cc = crossThreadProbeCanvas{Canvas: cc, probe: probe}
+		} else if _, isVideo := probeBase.(VideoSurfaceCanvas); isVideo {
+			cc = videoProbeCanvas{Canvas: cc, probe: probe}
 		}
 		cc.Translate(-float32(x0), -float32(y0))
 		cc.Concat(m)
@@ -595,7 +711,7 @@ func (b *Box) drawChildRaster(canvas Canvas, child Widget) {
 		cr.pending = nil
 		// Composited on the GPU, the child is rasterized there, now: a few
 		// GPU commands instead of a CPU raster and an upload.
-		if b.gpuCapture != nil {
+		if b.gpuCapture != nil && !b.gpuCapture.fx { // an effect is applied to pixels the compositor is handed
 			if gr := win.GPURasterizer(); gr != nil {
 				t0 := time.Now()
 				if gr.RasterizePicture(cr, cr.ver+1, pic, image.Rect(0, 0, w, h)) {
@@ -719,20 +835,16 @@ func (b *Box) InvalidateLayerDescendant(w Widget) bool {
 // childContentDamaged reports whether this frame's content damage touches
 // child (a hover restyle, an image that finished loading).
 func childContentDamaged(win *Window, child Widget, pb Rect) bool {
-	rects, all := win.ContentDirty()
-	if all {
-		return true
+	// Damage from outside the layer is not the child's: an ancestor that
+	// repaints for a change of its own (a mask image replaced every video
+	// frame over a player's scrolling comments) left what the child draws
+	// as it was. The layer box itself counts: it may hold the state its
+	// anonymous children draw from.
+	root := child
+	if p := child.Parent(); p != nil {
+		root = p
 	}
-	if len(rects) == 0 {
-		return false
-	}
-	r := RectInWindow(child, pb)
-	for _, d := range rects {
-		if d.Intersects(r) {
-			return true
-		}
-	}
-	return false
+	return win.ContentDirtyWithin(root, RectInWindow(child, pb))
 }
 
 // A layer cycles through its children (a marquee shows the same photos
@@ -823,3 +935,17 @@ func (b *Box) ChildRasterCountForTest() []Widget {
 	}
 	return out
 }
+
+// ChildRastersForTest counts the bitmaps b keeps of its children.
+func (b *Box) ChildRastersForTest() int {
+	n := 0
+	for _, cr := range b.childRasters {
+		if cr.img != nil || cr.gpu || cr.pending != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// SetSelfLayersForTest switches self layers on or off.
+func SetSelfLayersForTest(on bool) { selfLayersOff = !on }

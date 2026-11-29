@@ -5,6 +5,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"slices"
 
 	. "github.com/qizhanchan/qui"
 )
@@ -120,14 +121,14 @@ func (s *ScrollView) ScrollLayer() (ScrollLayerFrame, bool) {
 			}
 		}
 	}
-	if c == nil || !c.committed || c.disabled || c.content != s.Content || c.commitScroll != f.Offset ||
+	if c == nil || !c.committed || c.content != s.Content || c.commitScroll != f.Offset ||
 		!nearRect(phys, f.Viewport, 1) {
 		if debugScrollLayers {
 			if c == nil {
 				log.Printf("qui/scroll-layer: %p not composited: no cache", s)
 			} else {
-				log.Printf("qui/scroll-layer: %p not composited: committed=%v disabled=%v content=%v scroll=%v/%v phys=%v/%v",
-					s, c.committed, c.disabled, c.content == s.Content, c.commitScroll, f.Offset, c.commitPhys, f.Viewport)
+				log.Printf("qui/scroll-layer: %p not composited: committed=%v content=%v scroll=%v/%v phys=%v/%v",
+					s, c.committed, c.content == s.Content, c.commitScroll, f.Offset, c.commitPhys, f.Viewport)
 			}
 		}
 		return f, true
@@ -160,6 +161,11 @@ func (s *ScrollView) ScrollLayer() (ScrollLayerFrame, bool) {
 	// Fixed / sticky boxes: layers with pixels of their own where they can
 	// be drawn alone (scroll_cover.go).
 	s.coverLayers(&f, scale, c.commitPhys.Min.Sub(phys.Min))
+	if set := s.gpuSet; set != nil && slices.ContainsFunc(set.layers, func(gl *gpuLayer) bool { return gl.inBox != nil }) {
+		// Layers inside the fixed / sticky boxes are in the overlay draw:
+		// the host draws those boxes' pixels again above it.
+		f.OverlayKeys = []any{s}
+	}
 	for _, l := range s.paintedLayers() {
 		if gl := l.box.gpuLayer; gl != nil && s.gpuSet != nil && gl.set == s.gpuSet {
 			// Composited on the GPU: nothing of it is in the frame. Its

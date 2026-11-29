@@ -100,6 +100,46 @@ type ImageFilter interface {
 	ApplyImage(src *image.RGBA) *image.RGBA
 }
 
+// InputMargined is an ImageFilter that knows its reach: a pixel of its
+// output depends on input pixels at most InputMargin() device pixels away
+// (in either axis); negative when it cannot tell. A canvas then renders a
+// filtered layer only around what its clip shows — the clip grown by the
+// margin — instead of the whole layer: a small repaint over a large
+// blurred backdrop costs what it covers, as in Chromium, where a filter
+// effect maps its damage through the filter's bounds (cc's
+// FilterOperations::MapRect) instead of re-rendering the render surface.
+type InputMargined interface {
+	InputMargin() int
+}
+
+// FilterGrid is the grid, anchored at a filtered layer's origin, that a
+// partial render of the layer is aligned to: filters that work at reduced
+// resolution (BlurImageFilter) average blocks of up to this size, and a
+// partial render must cut the layer on the same block boundaries as a
+// whole one to produce the same pixels.
+const FilterGrid = 8
+
+// InputMargin implements InputMargined.
+func (f DropShadowImageFilter) InputMargin() int {
+	if f.Color.A <= 0 {
+		return 0
+	}
+	halo := int(math.Ceil(float64(max(f.Blur, 0) * 3)))
+	dx := int(math.Ceil(math.Abs(float64(f.Offset.X))))
+	dy := int(math.Ceil(math.Abs(float64(f.Offset.Y))))
+	return halo + max(dx, dy) + 2*FilterGrid
+}
+
+// InputMargin implements InputMargined: three box passes of the radius,
+// plus the blocks a reduced-resolution blur averages and interpolates.
+func (f BlurImageFilter) InputMargin() int {
+	if f.Radius < 0.5 {
+		return 0
+	}
+	r := int(f.Radius + 0.5)
+	return 3*r + 3*FilterGrid
+}
+
 // DropShadowImageFilter renders a Gaussian-ish drop shadow of the
 // layer's alpha silhouette behind the original content. The shadow
 // follows the layer's shape (not just a rect), so a rounded-rect

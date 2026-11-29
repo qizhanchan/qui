@@ -28,15 +28,33 @@ struct VOut {
     @builtin(position) pos: vec4f,
     @location(0) uv: vec2f,
     @location(1) @interpolate(flat) params: vec4f,
+    @location(2) muv: vec2f,
 };
 @vertex fn vs_main(@builtin(vertex_index) vi: u32, @location(0) dst: vec4f,
-                   @location(1) src: vec4f, @location(2) params: vec4f) -> VOut {
+                   @location(1) src: vec4f, @location(2) params: vec4f,
+                   @location(3) mask: vec4f) -> VOut {
     let c = vec2f(f32(vi & 1u), f32(vi >> 1u));
     var o: VOut;
     o.pos = vec4f(mix(dst.x, dst.z, c.x), mix(dst.y, dst.w, c.y), 0.0, 1.0);
     o.uv = vec2f(mix(src.x, src.z, c.x), mix(src.y, src.w, c.y));
     o.params = params;
+    o.muv = vec2f(mix(mask.x, mask.z, c.x), mix(mask.y, mask.w, c.y));
     return o;
+}
+`
+
+// maskedWGSL is fs_tex times a mask: a second texture of coverage (its
+// red channel), sampled at the quad's place in the mask (RFC 0010).
+const maskedWGSL = quadVertexWGSL + `
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var smp: sampler;
+@group(0) @binding(2) var mtex: texture_2d<f32>;
+
+@fragment fn fs_masked(in: VOut) -> @location(0) vec4f {
+    var c = textureSample(tex, smp, in.uv);
+    if (in.params.y > 0.5) { c = vec4f(c.rgb * c.a, c.a); }
+    let m = textureSample(mtex, smp, in.muv).r;
+    return c * (in.params.x * m);
 }
 `
 
@@ -78,8 +96,10 @@ struct Conv { c0: vec4f, c1: vec4f, c2: vec4f, off: vec4f, scale: vec4f };
 type webgpuPipes struct {
 	dev                    *wgpu.Device
 	layer, tex, yuv        *wgpu.RenderPipeline
+	masked                 *wgpu.RenderPipeline
 	layerLayout, texLayout *wgpu.BindGroupLayout
 	yuvLayout              *wgpu.BindGroupLayout
+	maskedLayout           *wgpu.BindGroupLayout
 	linear, nearest        *wgpu.Sampler
 }
 
@@ -101,12 +121,18 @@ func webgpuPipesFor(dev *wgpu.Device) (*webgpuPipes, error) {
 		return nil, err
 	}
 	defer ymod.Release()
+	mmod, err := dev.CreateShaderModule("qui masked", maskedWGSL)
+	if err != nil {
+		return nil, err
+	}
+	defer mmod.Release()
 	quads := []wgpu.VertexBufferLayout{{
 		Stride: quadFloats * 4, StepMode: wgpu.StepInstance,
 		Attributes: []wgpu.VertexAttribute{
 			{Format: wgpu.VertexFloat32x4, Offset: 0, Location: 0},
 			{Format: wgpu.VertexFloat32x4, Offset: 16, Location: 1},
 			{Format: wgpu.VertexFloat32x4, Offset: 32, Location: 2},
+			{Format: wgpu.VertexFloat32x4, Offset: 48, Location: 3},
 		},
 	}}
 	mk := func(label string, m *wgpu.ShaderModule, fs string) (*wgpu.RenderPipeline, error) {
@@ -126,6 +152,10 @@ func webgpuPipesFor(dev *wgpu.Device) (*webgpuPipes, error) {
 	if p.yuv, err = mk("qui yuv", ymod, "fs_yuv"); err != nil {
 		return nil, err
 	}
+	if p.masked, err = mk("qui masked", mmod, "fs_masked"); err != nil {
+		return nil, err
+	}
+	p.maskedLayout = p.masked.BindGroupLayout(0)
 	p.layerLayout = p.layer.BindGroupLayout(0)
 	p.texLayout = p.tex.BindGroupLayout(0)
 	p.yuvLayout = p.yuv.BindGroupLayout(0)
@@ -152,13 +182,22 @@ type pixelTex struct {
 	view    *wgpu.TextureView
 	bg      *wgpu.BindGroup
 	version uint64 // content last uploaded (0: unknown)
+	// maskBG binds this texture with the mask texture maskOf for the
+	// masked pipeline (DrawPixelsEffect); kept while the pair stands.
+	maskBG *wgpu.BindGroup
+	maskOf *wgpu.TextureView
 	// gpuRaster: the texture was rasterized on the GPU (RasterizePicture);
 	// DrawPixels replaces it with an uploadable one.
 	gpuRaster bool
 }
 
 func (t *pixelTex) release() {
-	t.bg.Release()
+	if t.maskBG != nil {
+		t.maskBG.Release()
+	}
+	if t.bg != nil {
+		t.bg.Release()
+	}
 	t.view.Release()
 	t.tex.Destroy()
 }
@@ -237,6 +276,83 @@ func (c webgpuCompositor) DrawPixels(key any, version uint64, pix unsafe.Pointer
 		t.version = version
 	}
 	r.addQuad(r.pipes.tex, t.bg, dst, src, gfx.Rect{}, w, h, 1, false)
+	return true
+}
+
+// maskTexture returns the coverage texture cached under key, uploaded when
+// its version is new: R8, one byte per pixel.
+func (r *WebGPURenderer) maskTexture(key any, version uint64, pix unsafe.Pointer, stride, w, h int) *pixelTex {
+	if key == nil || pix == nil || w <= 0 || h <= 0 {
+		return nil
+	}
+	t := r.pixels[key]
+	if t == nil || t.gpuRaster || t.tex.Width() != w || t.tex.Height() != h || t.tex.Format() != wgpu.FormatR8Unorm {
+		if t != nil {
+			t.release()
+		}
+		tex := r.dev.CreateTexture(wgpu.TextureDescriptor{Label: "qui mask", Width: w, Height: h,
+			Format: wgpu.FormatR8Unorm, Usage: wgpu.UsageTextureBinding | wgpu.UsageCopyDst})
+		if tex == nil {
+			delete(r.pixels, key)
+			return nil
+		}
+		t = &pixelTex{tex: tex, view: tex.CreateView()}
+		if r.pixels == nil {
+			r.pixels = map[any]*pixelTex{}
+		}
+		r.pixels[key] = t
+	}
+	if version == 0 || t.version != version {
+		noteKeyUpload(key, w*h)
+		r.dev.WriteTexture(t.tex, 0, 0, w, h, pix, stride)
+		t.version = version
+	}
+	return t
+}
+
+// DrawPixelsEffect implements EffectCompositor.
+func (c webgpuCompositor) DrawPixelsEffect(key any, version uint64, pix unsafe.Pointer, stride, w, h int, bgra bool, src, dst gfx.Rect, fx PixelEffects) bool {
+	r := c.r
+	op := fx.Opacity
+	if op <= 0 || op > 1 {
+		op = 1
+	}
+	if fx.MaskPix == nil {
+		nInst := len(r.inst)
+		if !c.DrawPixels(key, version, pix, stride, w, h, bgra, src, dst) {
+			return false
+		}
+		if op != 1 && len(r.inst) == nInst+quadFloats {
+			r.inst[nInst+8] = op // the quad's opacity (params.x)
+		}
+		return true
+	}
+	if fx.MaskRect.W <= 0 || fx.MaskRect.H <= 0 {
+		return false
+	}
+	// The bitmap's texture, uploaded as DrawPixels does (the quad it
+	// queues is taken back: this one goes through the masked pipeline).
+	nOps, nInst := len(r.ops), len(r.inst)
+	if !c.DrawPixels(key, version, pix, stride, w, h, bgra, src, dst) {
+		return false
+	}
+	r.ops, r.inst = r.ops[:nOps], r.inst[:nInst]
+	t := r.pixels[key]
+	m := r.maskTexture(fx.MaskKey, fx.MaskVer, fx.MaskPix, fx.MaskStride, fx.MaskW, fx.MaskH)
+	if t == nil || m == nil {
+		return false
+	}
+	if t.maskBG == nil || t.maskOf != m.view {
+		if t.maskBG != nil {
+			r.later = append(r.later, t.maskBG.Release)
+		}
+		t.maskBG = r.pipes.dev.CreateBindGroup(r.pipes.maskedLayout,
+			wgpu.BindGroupEntry{Binding: 0, TextureView: t.view},
+			wgpu.BindGroupEntry{Binding: 1, Sampler: r.pipes.linear},
+			wgpu.BindGroupEntry{Binding: 2, TextureView: m.view})
+		t.maskOf = m.view
+	}
+	r.addMaskedQuad(r.pipes.masked, t.maskBG, dst, src, gfx.Rect{}, w, h, op, false, fx.MaskRect)
 	return true
 }
 

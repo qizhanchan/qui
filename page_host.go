@@ -331,6 +331,10 @@ type PageHost struct {
 	// view is the PageView showing the page (one per host), for the agent's
 	// target tree (Window.EmbeddingWindow).
 	view atomic.Pointer[PageView]
+	// videos: the latest frame of each video surface of a remote page
+	// (page_video.go).
+	videoMu sync.Mutex
+	videos  map[uint64]*remoteVideo
 
 	// The committed frame (page_frame.go): the page window's last
 	// presented frame as tiles. presentCPU replaces the tiles whose pixels
@@ -975,6 +979,7 @@ func (h *PageHost) Close() {
 	}
 	if h.link != nil {
 		h.link.Close()
+		h.endRemoteVideos()
 		h.frameMu.Lock()
 		releaseTiles(h.tiles)
 		h.tiles = nil

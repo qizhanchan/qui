@@ -269,6 +269,55 @@ func (eng *StyleEngine) newVarChange(old *ComputedStyle, names []string) *varCha
 	return vc
 }
 
+// propTablesEqualMemo is propTablesEqual remembered for the pass, and
+// layer by layer: a restyle compares an element's old table chain with
+// its new one, built the same way over the parent's new chain, so when
+// the parents' tables are equal only the keys the two top layers set can
+// differ. Without it every element under a restyled root compared the
+// root's whole table (YouTube: ~1,500 custom properties per element,
+// a quarter of its load). Tables are never written once built.
+func (eng *StyleEngine) propTablesEqualMemo(a, b *propTable) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	key := [2]*propTable{a, b}
+	if eq, ok := eng.propEqMemo[key]; ok {
+		return eq
+	}
+	var eq bool
+	if a.parent != nil && b.parent != nil && eng.propTablesEqualMemo(a.parent, b.parent) {
+		eq = topLayersSame(a, b)
+	} else {
+		eq = propTablesEqual(a, b)
+	}
+	if eng.propEqMemo == nil {
+		eng.propEqMemo = map[[2]*propTable]bool{}
+	}
+	eng.propEqMemo[key] = eq
+	return eq
+}
+
+// topLayersSame: a and b, whose parents' tables are equal, agree on every
+// key their own layers set or remove.
+func topLayersSame(a, b *propTable) bool {
+	for _, t := range [2]*propTable{a, b} {
+		for k := range t.own {
+			if !propSame(a, b, k) {
+				return false
+			}
+		}
+		for k := range t.gone {
+			if !propSame(a, b, k) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // noteVarChange records cs — e's style just computed in place of prev —
 // when its children see nothing new but custom property values: what e
 // inherits stands (or changed in custom properties only), and e's own
@@ -295,7 +344,7 @@ func (eng *StyleEngine) noteVarChange(e *El, oldParent, parent, prev, cs *Comput
 			return // the same properties
 		}
 	}
-	if !known && propTablesEqual(prev.customProps, cs.customProps) {
+	if !known && eng.propTablesEqualMemo(prev.customProps, cs.customProps) {
 		return
 	}
 	if oldParent != parent {

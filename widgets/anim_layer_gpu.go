@@ -77,6 +77,17 @@ type gpuLayerSet struct {
 	described bool
 	scene     *OverlayScene
 	sceneOf   *layerCommit
+	// content: the layers drawn over the content cache are in the set (not
+	// only layers inside fixed / sticky boxes, anim_layer_box.go).
+	content bool
+	// masks the compositor applies to layers inside fixed / sticky boxes.
+	masks []*gpuMask
+	// under: where a fixed / sticky box paints something before its layers
+	// (physical pixels, disjoint; underWin: window coordinates). They are
+	// among covers — the overlay is cut there — and the frame paints the
+	// layers there itself (Box.frameCut).
+	under    []image.Rectangle
+	underWin []Rect
 }
 
 type gpuLayer struct {
@@ -87,6 +98,12 @@ type gpuLayer struct {
 	clip     image.Rectangle // physical: where the layer shows
 	interest image.Rectangle // physical: what the tiles cover, at the capture offset
 	tiles    []gpuTile
+	// A layer inside a fixed / sticky box (anim_layer_box.go): the box, the
+	// layer's own opacity (0: none) and its ancestor's mask, both applied
+	// by the compositor.
+	inBox   Widget
+	opacity float32
+	mask    *gpuMask
 }
 
 type gpuTile struct {
@@ -114,6 +131,9 @@ func (cr *childRaster) tile(at image.Point) gpuTile {
 type gpuCapture struct {
 	real  Canvas
 	tiles []gpuTile
+	// fx: the compositor applies the box's opacity; it is left out of the
+	// capture, and the bitmaps are pixels it can be applied to.
+	fx bool
 }
 
 // GPULayerFollows reports whether b is composited on the GPU and its
@@ -132,7 +152,11 @@ func (b *Box) GPULayerFollows() bool {
 	}
 	// The textures hold the children as captured: an effect of the box's
 	// own (opacity, a filter) must be painted.
-	if op := b.Style().Opacity; op > 0 && op < 1 || b.Filter != nil || b.ClipPath != nil || b.Mask != nil {
+	op := b.Style().Opacity
+	if op <= 0 || op >= 1 {
+		op = 0
+	}
+	if op != gl.opacity || b.Filter != nil || b.ClipPath != nil || b.Mask != nil {
 		return false
 	}
 	dx, dy, ok := gl.offset()
@@ -224,21 +248,27 @@ func (gl *gpuLayer) offset() (float32, float32, bool) {
 }
 
 // drawGPULayers composites the frame's layers on the GPU when it can and
-// reports whether it did; false leaves them to drawLayers.
-func (s *ScrollView) drawGPULayers(canvas Canvas, effClip, vp Rect, layers []cacheLayer, seq uint64) bool {
+// reports whether it did so for layers, the ones drawn over the content
+// cache; false leaves those to drawLayers. hole: the frame leaves the
+// content to its host, and layers inside fixed / sticky boxes are
+// composited too (anim_layer_box.go) — those are either in the set or
+// painted by their box, whatever is returned.
+func (s *ScrollView) drawGPULayers(canvas Canvas, effClip, vp Rect, layers []cacheLayer, seq uint64, hole bool) bool {
 	oc, ok := canvas.(RetainedOverlayCanvas)
 	win := s.Window()
-	if !ok || gpuLayersOff || win == nil || len(layers) == 0 {
+	if !ok || gpuLayersOff || win == nil {
+		if debugGPULayers && !ok && len(s.vpBoxes) > 0 {
+			gpuLayerFallback(fmt.Sprintf("the canvas %T takes no overlay draws", canvas))
+		}
 		s.dropGPULayers()
 		return false
 	}
-	// The overlay draw would sit over what paints above a layer.
-	for _, l := range layers {
-		if len(l.covers) > 0 {
-			gpuLayerFallback("covered by later-painted content")
-			s.dropGPULayers()
-			return false
+	if set := s.gpuSet; set != nil && set.seq == seq {
+		// An earlier clip rectangle of this frame captured and queued it.
+		if set.content {
+			s.drawCoveredLayers(canvas, effClip, vp, layers, set)
 		}
+		return set.content
 	}
 	// A page window's canvas takes only draws its host may run on another
 	// thread (RFC 0005 P3): every layer must move by a curve of time.
@@ -248,40 +278,102 @@ func (s *ScrollView) drawGPULayers(canvas Canvas, effClip, vp Rect, layers []cac
 	}
 	if co, ok := canvas.(interface{ CompositorOnly() bool }); ok && co.CompositorOnly() {
 		compOnly = true
-		for _, l := range layers {
-			if l.box.compCurve == nil {
-				s.dropGPULayers()
-				return false
-			}
+	}
+	content := len(layers) > 0
+	for _, l := range layers {
+		// The overlay draw would sit over what paints above a layer.
+		if len(l.covers) > 0 {
+			gpuLayerFallback("covered by later-painted content")
+			content = false
+			break
+		}
+		if compOnly && l.box.compCurve == nil {
+			content = false
+			break
 		}
 	}
-	if set := s.gpuSet; set != nil && set.seq == seq {
-		// An earlier clip rectangle of this frame captured and queued it.
-		s.drawCoveredLayers(canvas, effClip, vp, layers, set)
-		return true
+	var boxed []cacheLayer
+	var under []Rect
+	if hole && !boxLayersOff {
+		boxed, under = s.boxLayers(canvas)
+	} else if debugGPULayers && !hole && len(s.vpBoxes) > 0 {
+		gpuLayerFallback("the frame holds the content (no hole): layers inside fixed / sticky boxes are painted by their boxes")
 	}
 	m := canvas.CurrentMatrix()
 	devVP := m.TransformRect(vp)
 	winVP := RectInWindow(s, vp)
-	if devVP.W <= 0 || winVP.W <= 0 {
+	if !content && len(boxed) == 0 || devVP.W <= 0 || winVP.W <= 0 {
 		s.dropGPULayers()
 		return false
 	}
-	set := &gpuLayerSet{
-		s: s, win: win, seq: seq, k: devVP.W / winVP.W,
-		devOrigin: Point{X: devVP.X, Y: devVP.Y}, winOrigin: Point{X: winVP.X, Y: winVP.Y},
-	}
-	for _, l := range layers {
-		gl, ok := s.captureGPULayer(canvas, vp, l, set)
-		if !ok {
-			gpuLayerFallback("capture")
+	var set *gpuLayerSet
+	for {
+		set = &gpuLayerSet{
+			s: s, win: win, seq: seq, k: devVP.W / winVP.W, content: content,
+			devOrigin: Point{X: devVP.X, Y: devVP.Y}, winOrigin: Point{X: winVP.X, Y: winVP.Y},
+		}
+		if content {
+			for _, l := range layers {
+				gl, ok := s.captureGPULayer(canvas, vp, l, set)
+				if !ok {
+					gpuLayerFallback("capture")
+					set.layers, set.content, content = nil, false, false
+					break
+				}
+				set.layers = append(set.layers, gl)
+			}
+		}
+		// The layers inside boxes go together: one that cannot be captured
+		// is painted by its box, under the box's mask — which the frame
+		// then still paints, for all of them.
+		n := len(set.layers)
+		for _, l := range boxed {
+			gl, ok := s.captureGPULayer(canvas, vp, l, set)
+			if !ok {
+				gpuLayerFallback("capture of a layer inside a fixed / sticky box")
+				set.layers, set.masks, boxed = set.layers[:n], nil, nil
+				break
+			}
+			set.layers = append(set.layers, gl)
+		}
+		if len(set.layers) == 0 {
 			s.dropGPULayers()
 			return false
 		}
-		set.layers = append(set.layers, gl)
-		set.bounds = set.bounds.Union(gl.clip)
+		for _, gl := range set.layers {
+			set.bounds = set.bounds.Union(gl.clip)
+		}
+		s.collectCovers(set)
+		if len(set.covers) > 0 && len(boxed) > 0 {
+			// Something paints over the scroller there (a window overlay):
+			// the frame cannot paint such a layer under it by itself.
+			gpuLayerFallback("layers inside a fixed / sticky box are covered")
+			boxed = nil
+			continue
+		}
+		break
 	}
-	s.collectCovers(set)
+	if len(boxed) > 0 && len(under) > 0 {
+		geo := &RecordingCanvas{}
+		geo.Concat(m)
+		s.applyContentTransform(geo)
+		cm := geo.CurrentMatrix()
+		for _, r := range under {
+			d := cm.TransformRect(r)
+			p := image.Rect(int(math.Floor(float64(d.X))), int(math.Floor(float64(d.Y))),
+				int(math.Ceil(float64(d.X+d.W))), int(math.Ceil(float64(d.Y+d.H)))).Intersect(set.bounds)
+			if !p.Empty() {
+				set.under = append(set.under, p)
+			}
+		}
+		set.under = disjoint(set.under)
+		for _, p := range set.under {
+			set.underWin = append(set.underWin, set.toWindow(p))
+		}
+		set.covers = append(set.covers, set.under...)
+		set.coversWin = append(set.coversWin, set.underWin...)
+	}
+	set.finishCuts()
 	// With every layer's motion a curve of time, the draw reads nothing
 	// but its commit: another thread may run it.
 	curved := set.publish()
@@ -296,20 +388,19 @@ func (s *ScrollView) drawGPULayers(canvas Canvas, effClip, vp Rect, layers []cac
 		}
 	}
 	if old := s.gpuSet; old != nil {
-		for _, gl := range old.layers {
-			if gl.box.gpuLayer == gl {
-				gl.box.gpuLayer = nil
-			}
-		}
+		old.unbind(set)
 	}
 	s.gpuSet = set
 	set.ranAt.Store(time.Now().UnixNano())
 	if debugGPULayers {
-		gpuDbg.captures++
+		noteGPULayerCapture(set)
 	}
 	for _, gl := range set.layers {
 		gl.box.gpuLayer = gl
 		gl.box.layerSeq = seq
+	}
+	for _, gm := range set.masks {
+		gm.box.maskComp.gm = gm
 	}
 	b := set.bounds
 	area := Rect{X: float32(b.Min.X), Y: float32(b.Min.Y), W: float32(b.Dx()), H: float32(b.Dy())}
@@ -328,8 +419,34 @@ func (s *ScrollView) drawGPULayers(canvas Canvas, effClip, vp Rect, layers []cac
 	} else {
 		oc.QueueRetainedOverlayDraw(s, area, set.draw)
 	}
-	s.drawCoveredLayers(canvas, effClip, vp, layers, set)
-	return true
+	if set.content {
+		s.drawCoveredLayers(canvas, effClip, vp, layers, set)
+	}
+	return set.content
+}
+
+// unbind takes the set's layers and masks off their boxes; next is the set
+// replacing it (nil: none), whose masks keep their textures.
+func (set *gpuLayerSet) unbind(next *gpuLayerSet) {
+	for _, gl := range set.layers {
+		if gl.box.gpuLayer == gl {
+			gl.box.gpuLayer = nil
+		}
+	}
+	for _, gm := range set.masks {
+		if gm.box.maskComp.gm == gm {
+			gm.box.maskComp.gm = nil
+		}
+		kept := false
+		if next != nil {
+			for _, n := range next.masks {
+				kept = kept || n.box == gm.box
+			}
+		}
+		if !kept && set.win != nil {
+			set.win.ForgetRetainedDraw(&gm.box.maskComp.key) // its texture
+		}
+	}
 }
 
 // drawCoveredLayers draws the layers into the 2D frame where something
@@ -376,6 +493,7 @@ func (s *ScrollView) captureGPULayer(canvas Canvas, vp Rect, l cacheLayer, set *
 	geo.Concat(canvas.CurrentMatrix())
 	geo.ClipRect(vp)
 	s.applyContentTransform(geo)
+	contentDev := geo.CurrentMatrix()
 	if !l.clip.IsEmpty() {
 		geo.ClipRect(l.clip)
 	}
@@ -387,7 +505,17 @@ func (s *ScrollView) captureGPULayer(canvas Canvas, vp Rect, l cacheLayer, set *
 	if parent.B != 0 || parent.C != 0 || m0.B != 0 || m0.C != 0 || m0.A <= 0 || m0.D <= 0 {
 		return nil, false
 	}
-	gl := &gpuLayer{box: b, set: set, parent: parent, m0: m0}
+	gl := &gpuLayer{box: b, set: set, parent: parent, m0: m0, inBox: l.inBox}
+	if l.inBox != nil {
+		if op := b.Style().Opacity; op > 0 && op < 1 {
+			gl.opacity = op
+		}
+		if l.mask != nil {
+			if gl.mask = set.maskFor(l, contentDev); gl.mask == nil {
+				return nil, false
+			}
+		}
+	}
 	gl.clip = image.Rect(int(math.Floor(float64(vis.X))), int(math.Floor(float64(vis.Y))),
 		int(math.Ceil(float64(vis.X+vis.W))), int(math.Ceil(float64(vis.Y+vis.H))))
 	if gl.clip.Empty() {
@@ -405,7 +533,7 @@ func (s *ScrollView) captureGPULayer(canvas Canvas, vp Rect, l cacheLayer, set *
 	rc.ClipRect(Rect{X: float32(gl.interest.Min.X), Y: float32(gl.interest.Min.Y),
 		W: float32(gl.interest.Dx()), H: float32(gl.interest.Dy())})
 	rc.Concat(parent)
-	capt := &gpuCapture{real: canvas}
+	capt := &gpuCapture{real: canvas, fx: l.inBox != nil}
 	b.gpuCapture = capt
 	b.layerDrawing = true
 	b.Self().Draw(rc)
@@ -526,6 +654,7 @@ func (set *gpuLayerSet) draw(c Compositor) {
 	if cm == nil {
 		return
 	}
+	ec, _ := c.(EffectCompositor)
 	set.ranAt.Store(time.Now().UnixNano())
 	var t time.Time
 	if ft, ok := c.(FrameTimer); ok {
@@ -555,6 +684,27 @@ func (set *gpuLayerSet) draw(c Compositor) {
 		}
 		clip := Rect{X: float32(gl.clip.Min.X), Y: float32(gl.clip.Min.Y), W: float32(gl.clip.Dx()), H: float32(gl.clip.Dy())}
 		tc, _ := c.(TextureCompositor)
+		var fx PixelEffects
+		effects := false
+		if cl.opacity > 0 || cl.mask > 0 {
+			if ec == nil {
+				continue // nothing here can apply them: not shown
+			}
+			effects = true
+			fx.Opacity = cl.opacity
+			if cl.mask > 0 {
+				mk := &cm.masks[cl.mask-1]
+				if mk.img == nil || len(mk.img.Pix) == 0 {
+					continue
+				}
+				r := mk.rect
+				fx.MaskKey, fx.MaskVer = mk.key, mk.ver
+				fx.MaskPix, fx.MaskStride = unsafe.Pointer(&mk.img.Pix[0]), mk.img.Stride
+				fx.MaskW, fx.MaskH = r.Dx(), r.Dy()
+				fx.MaskRect = Rect{X: float32(r.Min.X), Y: float32(r.Min.Y), W: float32(r.Dx()), H: float32(r.Dy())}
+				clip = clip.Intersect(fx.MaskRect)
+			}
+		}
 		for _, tl := range cl.tiles {
 			w, h := tl.w, tl.h
 			switch {
@@ -571,7 +721,13 @@ func (set *gpuLayerSet) draw(c Compositor) {
 			for _, part := range subtractRects(vis, set.covers) {
 				src := Rect{X: part.X - r.X, Y: part.Y - r.Y, W: part.W, H: part.H}
 				if tl.img == nil {
-					tc.DrawTexture(tl.cr, tl.ver, src, part)
+					if !effects {
+						tc.DrawTexture(tl.cr, tl.ver, src, part)
+					}
+					continue
+				}
+				if effects {
+					ec.DrawPixelsEffect(tl.cr, tl.ver, unsafe.Pointer(&tl.img.Pix[0]), tl.img.Stride, w, h, false, src, part, fx)
 					continue
 				}
 				c.DrawPixels(tl.cr, tl.ver, unsafe.Pointer(&tl.img.Pix[0]), tl.img.Stride, w, h, false, src, part)
@@ -606,6 +762,9 @@ func (set *gpuLayerSet) describe() *OverlayScene {
 	}
 	set.sceneOf, set.scene = cm, nil
 	sc := &OverlayScene{Covers: slices.Clone(set.covers)}
+	for _, mk := range cm.masks {
+		sc.Masks = append(sc.Masks, SceneMask{Key: mk.key, Ver: mk.ver, Pix: mk.img, Rect: mk.rect})
+	}
 	for i := range cm.layers {
 		cl := &cm.layers[i]
 		gl := cl.gl
@@ -618,7 +777,7 @@ func (set *gpuLayerSet) describe() *OverlayScene {
 		if !ok {
 			return nil
 		}
-		l := SceneLayer{Clip: gl.clip, Interest: gl.interest, Motion: m}
+		l := SceneLayer{Clip: gl.clip, Interest: gl.interest, Motion: m, Opacity: cl.opacity, Mask: cl.mask}
 		for _, tl := range cl.tiles {
 			if tl.img == nil || len(tl.img.Pix) == 0 {
 				continue // not rasterized yet: the next publish brings it
@@ -634,6 +793,15 @@ func (set *gpuLayerSet) describe() *OverlayScene {
 // layerCommit is a published snapshot of a gpuLayerSet's layers.
 type layerCommit struct {
 	layers []committedLayer
+	masks  []committedMask
+}
+
+// committedMask is a mask bitmap as of a publish.
+type committedMask struct {
+	key  any
+	ver  uint64
+	img  *image.Alpha
+	rect image.Rectangle // device pixels
 }
 
 type committedLayer struct {
@@ -650,16 +818,26 @@ type committedLayer struct {
 	// repaint that hands it back to the UI thread): never live state.
 	fdx, fdy float32
 	fok      bool
+	// Applied by the compositor: the layer's opacity (0: none) and its
+	// mask, an index into the commit's masks plus one (0: none).
+	opacity float32
+	mask    int
 }
 
 // publish snapshots the layers for draw; true when every layer moves by a
 // curve of time, so the draw reads nothing but the snapshot. UI thread.
 func (set *gpuLayerSet) publish() bool {
 	cm := &layerCommit{layers: make([]committedLayer, len(set.layers))}
+	for _, gm := range set.masks {
+		cm.masks = append(cm.masks, committedMask{key: &gm.box.maskComp.key, ver: gm.ver, img: gm.img, rect: gm.rect})
+	}
 	safe := len(set.layers) > 0
 	for i, gl := range set.layers {
 		b := gl.box
-		cl := committedLayer{gl: gl, tiles: slices.Clone(gl.tiles), curve: b.compCurve, timing: b.compTiming, bounds: b.Bounds(), visual: IdentityMatrix()}
+		cl := committedLayer{gl: gl, tiles: slices.Clone(gl.tiles), curve: b.compCurve, timing: b.compTiming, bounds: b.Bounds(), visual: IdentityMatrix(), opacity: gl.opacity}
+		if gl.mask != nil {
+			cl.mask = 1 + slices.Index(set.masks, gl.mask)
+		}
 		if b.VisualTransform != nil {
 			cl.visual = boxTransformMatrix(cl.bounds, b.VisualTransform)
 		}
@@ -746,11 +924,7 @@ func (s *ScrollView) dropGPULayers() {
 		return
 	}
 	s.gpuSet = nil
-	for _, gl := range set.layers {
-		if gl.box.gpuLayer == gl {
-			gl.box.gpuLayer = nil
-		}
-	}
+	set.unbind(nil)
 	if win := s.Window(); win != nil {
 		win.ForgetRetainedDraw(s)
 		if !set.bounds.Empty() {

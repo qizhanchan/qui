@@ -34,6 +34,14 @@
 //	          *output* behind a thin cgo seam (internal/audioout).
 //	auto    — native when one is registered, otherwise golang (the default).
 //
+// The golang pipeline (files and MSE) hands H.264, HEVC and AV1 samples to
+// a hardware decoder where there is one (backend_hw.go: VideoToolbox via
+// internal/vtdec on macOS, pictures reordered to the stream's bumping
+// depth) and keeps its own decoders as the fallback. An embedder whose
+// process cannot reach VideoToolbox (a sandboxed renderer) supplies a
+// decoder that runs elsewhere with SetHWVideoDecoderFactory.
+// QUI_MEDIA_HWDECODE=0 keeps every stream on the pure-Go decoders.
+//
 // An unrecognized value resolves to no backend and logs a warning listing
 // the registered names; on a platform with no backend registered, every entry
 // point returns ErrNotSupported. Call Available / Supported to check before

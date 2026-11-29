@@ -106,30 +106,58 @@ func (r *Reader) appendFragment(moofOffset uint64, bips []*mp4.BoxInfoWithPayloa
 			if tfhd == nil || track == nil {
 				continue
 			}
-			runStart, nextDTS = appendRun(track, tfhd, b, base, runStart, nextDTS)
+			runStart, nextDTS = appendRun(track, fragDefaultsOf(tfhd, track.trex), b, base, runStart, nextDTS)
 		}
 	}
+}
+
+// fragDefaults are a track fragment's per-sample defaults: the tfhd's
+// where it gives them, else the track's trex (moov/mvex) — as Chromium's
+// TrackRunIterator (media/formats/mp4/track_run_iterator.cc): a size or
+// duration from tfhd only when non-zero, flags when tfhd carries them.
+// Bilibili's audio fragments leave the duration to trex; read as zero,
+// every sample of a fragment after the first sat at one instant.
+type fragDefaults struct {
+	size, dur, flags uint32
+}
+
+func fragDefaultsOf(tfhd *mp4.Tfhd, trex *mp4.Trex) fragDefaults {
+	var d fragDefaults
+	if trex != nil {
+		d = fragDefaults{size: trex.DefaultSampleSize, dur: trex.DefaultSampleDuration, flags: trex.DefaultSampleFlags}
+	}
+	f := tfhd.GetFlags()
+	if f&mp4.TfhdDefaultSampleSizePresent != 0 && tfhd.DefaultSampleSize > 0 {
+		d.size = tfhd.DefaultSampleSize
+	}
+	if f&mp4.TfhdDefaultSampleDurationPresent != 0 && tfhd.DefaultSampleDuration > 0 {
+		d.dur = tfhd.DefaultSampleDuration
+	}
+	if f&mp4.TfhdDefaultSampleFlagsPresent != 0 {
+		d.flags = tfhd.DefaultSampleFlags
+	}
+	return d
 }
 
 // appendRun appends the samples of one trun and returns the offset just past
 // its data (the start of the next run when data_offset is absent) and the
 // advanced decode time.
-func appendRun(track *Track, tfhd *mp4.Tfhd, trun *mp4.Trun, base, runStart, nextDTS uint64) (uint64, uint64) {
+func appendRun(track *Track, def fragDefaults, trun *mp4.Trun, base, runStart, nextDTS uint64) (uint64, uint64) {
 	off := runStart
 	if trun.GetFlags()&trunDataOffsetPresent != 0 {
 		off = uint64(int64(base) + int64(trun.DataOffset))
 	}
 	for i := range trun.Entries {
 		e := &trun.Entries[i]
-		size := tfhd.DefaultSampleSize
+		size := def.size
 		if trun.GetFlags()&trunSampleSizePresent != 0 {
 			size = e.SampleSize
 		}
-		dur := tfhd.DefaultSampleDuration
+		dur := def.dur
 		if trun.GetFlags()&trunSampleDurationPresent != 0 {
 			dur = e.SampleDuration
 		}
-		flags := tfhd.DefaultSampleFlags
+		flags := def.flags
 		if trun.GetFlags()&trunSampleFlagsPresent != 0 {
 			flags = e.SampleFlags
 		}

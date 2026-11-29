@@ -18,6 +18,13 @@ import (
 // content of a scroll view, an atom inside an inline run) — every
 // positioned Box is reached by exactly one root.
 
+// stackOrdered is a box whose children's paint order for stacking differs
+// from ChildList (htmlcss moves out-of-flow children behind its inline
+// runs): StackChildren lists them in document order.
+type stackOrdered interface {
+	StackChildren() []Widget
+}
+
 // stackBox is implemented by Box and everything embedding it.
 type stackBox interface {
 	stackBox() *Box
@@ -69,7 +76,11 @@ func (b *Box) stackLayers() []Widget {
 	var out []Widget
 	var walk func(n *Box, mode int)
 	walk = func(n *Box, mode int) {
-		for _, c := range n.ChildList() {
+		kids := n.ChildList()
+		if so, ok := n.Self().(stackOrdered); ok {
+			kids = so.StackChildren()
+		}
+		for _, c := range kids {
 			cb := asStackBox(c)
 			if cb == nil || boxChildHidden(c) {
 				continue

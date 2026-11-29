@@ -183,6 +183,28 @@ func (c cssFilterChain) ScaledImageFilter(scale float32) qui.ImageFilter {
 	return out
 }
 
+// InputMargin implements qui.InputMarginedFilter: the reaches of the
+// chain's steps add up (a color matrix has none); unknown when a step
+// cannot tell.
+func (c cssFilterChain) InputMargin() int {
+	total := 0
+	for _, st := range c {
+		if st.image == nil {
+			continue
+		}
+		im, ok := st.image.(qui.InputMarginedFilter)
+		if !ok {
+			return -1
+		}
+		m := im.InputMargin()
+		if m < 0 {
+			return -1
+		}
+		total += m
+	}
+	return total
+}
+
 // ApplyImage implements qui.ImageFilter.
 func (c cssFilterChain) ApplyImage(src *image.RGBA) *image.RGBA {
 	img := src

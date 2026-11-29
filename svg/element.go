@@ -58,6 +58,10 @@ type elementBase struct {
 	// <mask> it resolved to after parsing.
 	MaskRef string
 	mask    *Mask
+	// ClipRef is the id a clip-path="url(#id)" names; clip is the
+	// <clipPath> it resolved to after parsing (clip.go).
+	ClipRef string
+	clip    *ClipPath
 }
 
 func (b *elementBase) base() *elementBase { return b }

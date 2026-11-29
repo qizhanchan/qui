@@ -50,6 +50,10 @@ type (
 	ImmediateCanvas = render.ImmediateCanvas
 	// PartialPixelsCompositor updates part of a DrawPixels texture.
 	PartialPixelsCompositor = render.PartialPixelsCompositor
+	// EffectCompositor draws a bitmap with PixelEffects: opacity and a
+	// mask applied as it is composited (RFC 0010).
+	EffectCompositor = render.EffectCompositor
+	PixelEffects     = render.PixelEffects
 
 	// RetainedCompositorCanvas is implemented by the canvases of the GPU-
 	// presenting renderer (WebGPU): retained draws that composite
@@ -62,6 +66,9 @@ type (
 	// CrossThreadRetainedCanvas takes retained draws a page window's host
 	// composites under the 2D layer on its own threads (RFC 0005).
 	CrossThreadRetainedCanvas = render.CrossThreadRetainedCanvas
+	// VideoSurfaceCanvas takes a video surface of a page whose host is in
+	// another process (page_video.go).
+	VideoSurfaceCanvas = render.VideoSurfaceCanvas
 	// CompositorOverlayCanvas queues overlay draws the compositor thread
 	// may also run (RFC 0004 R4).
 	CompositorOverlayCanvas = render.CompositorOverlayCanvas

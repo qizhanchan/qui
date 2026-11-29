@@ -105,6 +105,8 @@ type ScrollView struct {
 	NestedLayer     bool
 	LayerBackground func() (Color, bool)
 	cache           *scrollCache            // content cache, see scroll_cache.go
+	cacheOffFor     Widget                  // content that needs the window's compositor: no cache
+	cacheOffBy      Widget                  // the widget whose compositor draw it was, when known
 	gpuSet          *gpuLayerSet            // layers composited on the GPU (anim_layer_gpu.go)
 	coverRasters    map[Widget]*coverRaster // fixed / sticky boxes as layers (scroll_cover.go)
 	holed           bool                    // the frame leaves the viewport to the host (scroll_hole.go)
@@ -662,7 +664,7 @@ func (s *ScrollView) PaintClip() Rect { return s.viewportRect() }
 
 // KeepsOffscreenContent: the tile cache holds content beyond the viewport
 // (tiles prepared around it), so damage there must reach it unclipped.
-func (s *ScrollView) KeepsOffscreenContent() bool { return s.cache != nil && !s.cache.disabled }
+func (s *ScrollView) KeepsOffscreenContent() bool { return s.cache != nil }
 
 // viewportFill returns the color to paint behind the viewport and whether to
 // paint at all. A transparent Style().Background — the NewScrollView default —

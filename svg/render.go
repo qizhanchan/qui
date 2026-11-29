@@ -4,6 +4,8 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"sync"
+	"time"
 
 	"github.com/qizhanchan/qui"
 	"github.com/srwiley/rasterx"
@@ -14,37 +16,96 @@ import (
 // public Rasterize entry. It produces a *image.RGBA with the given
 // pixel dimensions; tinting / cache lookup happen one level up.
 //
-// preserveAspectRatio is implicit xMidYMid meet: scale = min(w/vw,
-// h/vh), then center-pad. This matches what every browser does with
-// the default attribute and is what svg.go's predecessor did via
-// SvgIcon.SetTarget.
+// The viewBox is fitted by the root's preserveAspectRatio
+// (Document.Aspect); the default is xMidYMid meet: scale = min(w/vw,
+// h/vh), then center-pad.
 func rasterizeDocument(d *Document, width, height int) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
-	if d == nil {
-		return img
+	rasterizeDocumentInto(d, img)
+	return img
+}
+
+// scanners keeps the rasterizers of large pictures for reuse: each owns
+// coverage buffers of a float and a word per pixel (8 MB for a 1300×750
+// picture), which a picture drawn anew every frame (Document.Once) would
+// otherwise allocate every frame. A sync.Pool does not do: it is emptied
+// by the collections that very garbage sets off. The kept ones are let go
+// after scannerIdle without a large picture.
+var scanners struct {
+	sync.Mutex
+	free  []*rasterx.ScannerGV
+	timer *time.Timer
+}
+
+const (
+	// pooledScannerPixels is the picture size from which a scanner is
+	// reused.
+	pooledScannerPixels = 128 * 128
+	// maxKeptScanners covers the page thread and a raster worker drawing
+	// large pictures at once.
+	maxKeptScanners = 2
+	scannerIdle     = 3 * time.Second
+)
+
+func getScanner() *rasterx.ScannerGV {
+	scanners.Lock()
+	defer scanners.Unlock()
+	if n := len(scanners.free); n > 0 {
+		s := scanners.free[n-1]
+		scanners.free[n-1] = nil
+		scanners.free = scanners.free[:n-1]
+		return s
+	}
+	return nil
+}
+
+func putScanner(s *rasterx.ScannerGV) {
+	s.Dest = nil
+	scanners.Lock()
+	defer scanners.Unlock()
+	if len(scanners.free) < maxKeptScanners {
+		scanners.free = append(scanners.free, s)
+	}
+	if scanners.timer == nil {
+		scanners.timer = time.AfterFunc(scannerIdle, func() {
+			scanners.Lock()
+			clear(scanners.free)
+			scanners.free = scanners.free[:0]
+			scanners.Unlock()
+		})
+	} else {
+		scanners.timer.Reset(scannerIdle)
+	}
+}
+
+// rasterizeDocumentInto renders d into img, which is zeroed and has its
+// origin at (0,0).
+func rasterizeDocumentInto(d *Document, img *image.RGBA) {
+	width, height := img.Bounds().Dx(), img.Bounds().Dy()
+	if d == nil || width <= 0 || height <= 0 {
+		return
 	}
 
 	vb := d.effectiveViewBox()
 	if vb.W <= 0 || vb.H <= 0 {
-		return img
+		return
 	}
 
-	sx := float32(width) / vb.W
-	sy := float32(height) / vb.H
-	s := sx
-	if sy < s {
-		s = sy
+	// The viewBox onto the image, by the root's preserveAspectRatio.
+	m := d.Aspect.viewBoxMatrix(vb, float32(width), float32(height))
+
+	var scanner *rasterx.ScannerGV
+	if width*height >= pooledScannerPixels {
+		if scanner = getScanner(); scanner != nil {
+			scanner.SetBounds(width, height)
+			scanner.Dest, scanner.Targ, scanner.Offset = img, img.Bounds(), image.Point{}
+			scanner.Clear()
+		}
+		defer func() { putScanner(scanner) }()
 	}
-
-	// xMidYMid meet: center the scaled viewBox inside the target image.
-	tx := (float32(width) - vb.W*s) / 2
-	ty := (float32(height) - vb.H*s) / 2
-
-	// Initial matrix: a point is moved by (-vb.X, -vb.Y), then scaled by s,
-	// then moved by (tx, ty) (Then applies its receiver first).
-	m := Translate(-vb.X, -vb.Y).Then(Scale(s, s)).Then(Translate(tx, ty))
-
-	scanner := rasterx.NewScannerGV(width, height, img, img.Bounds())
+	if scanner == nil {
+		scanner = rasterx.NewScannerGV(width, height, img, img.Bounds())
+	}
 	dasher := rasterx.NewDasher(width, height, scanner)
 
 	// Root group's own style + transform participate in the cascade
@@ -64,7 +125,6 @@ func rasterizeDocument(d *Document, width, height int) *image.RGBA {
 		drawElement(child, dasher, rootMatrix, rootStyle, rootOpacity)
 	}
 
-	return img
 }
 
 // effectiveViewBox returns the document's coordinate system: explicit

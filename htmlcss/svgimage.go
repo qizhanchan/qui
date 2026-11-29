@@ -49,7 +49,9 @@ func (s *svgImage) Draw(canvas qui.Canvas) {
 		// CSS) draws in CSS px, percentages of this box.
 		doc.SetViewport(b.W, b.H)
 	}
-	if doc, ok := s.src.(*svg.Document); ok && s.fit != qui.ImageStretch {
+	// A root with a preserveAspectRatio of its own (none: a chart stretched
+	// over a bar) fits its viewBox into the whole box itself.
+	if doc, ok := s.src.(*svg.Document); ok && s.fit != qui.ImageStretch && !doc.Aspect.FillsViewport() {
 		iw, ih := float32(doc.Width), float32(doc.Height)
 		if iw <= 0 || ih <= 0 {
 			iw, ih = doc.ViewBox.W, doc.ViewBox.H

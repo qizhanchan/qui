@@ -34,6 +34,20 @@ type OverlayScene struct {
 	// Covers are cut out of the layers: the frame draws them there, under
 	// what paints over them. Page device pixels, as everything here.
 	Covers []image.Rectangle
+	// Masks are the masks layers are drawn through (SceneLayer.Mask).
+	Masks []SceneMask
+}
+
+// SceneMask is a mask applied to layers as they are composited (RFC 0010):
+// Pix is its coverage over Rect, one byte per pixel. Key (comparable) and
+// Ver name the pixels for the host's texture cache, as a tile's do — a
+// mask that changes every frame is a new Ver and one small upload, with
+// nothing of the layers under it rasterized again.
+type SceneMask struct {
+	Key  any
+	Ver  uint64
+	Pix  *image.Alpha
+	Rect image.Rectangle
 }
 
 // SceneLayer is one animated layer: bitmaps placed at At plus the
@@ -43,6 +57,12 @@ type SceneLayer struct {
 	Clip, Interest image.Rectangle
 	Tiles          []SceneTile
 	Motion         SceneMotion
+	// Opacity multiplies the layer; 0 means 1 (RFC 0010: the layer's
+	// bitmaps hold its content without it).
+	Opacity float32
+	// Mask is 1 + the index in OverlayScene.Masks of the mask the layer
+	// is drawn through; 0 for none. The layer shows only inside it.
+	Mask int
 }
 
 // SceneTile is one bitmap of a layer. Key (comparable) and Ver name its
@@ -160,6 +180,26 @@ func (sc *OverlayScene) Draw(c Compositor) {
 		}
 		dx, dy := l.Motion.At(t)
 		clip := pixelRect(l.Clip)
+		var fx PixelEffects
+		ec, _ := c.(EffectCompositor)
+		if l.Opacity > 0 && l.Opacity < 1 {
+			fx.Opacity = l.Opacity
+		}
+		if l.Mask > 0 && l.Mask <= len(sc.Masks) {
+			m := &sc.Masks[l.Mask-1]
+			if ec == nil || m.Pix == nil || len(m.Pix.Pix) == 0 || m.Rect.Empty() {
+				continue // the layer shows only through its mask
+			}
+			fx.MaskKey, fx.MaskVer = m.Key, m.Ver
+			fx.MaskPix, fx.MaskStride = unsafe.Pointer(&m.Pix.Pix[0]), m.Pix.Stride
+			fx.MaskW, fx.MaskH = m.Pix.Rect.Dx(), m.Pix.Rect.Dy()
+			fx.MaskRect = pixelRect(m.Rect)
+			clip = clip.Intersect(fx.MaskRect)
+			if clip.W <= 0 || clip.H <= 0 {
+				continue
+			}
+		}
+		effects := ec != nil && (fx.Opacity != 0 || fx.MaskPix != nil)
 		for _, tl := range l.Tiles {
 			if tl.Pix == nil || len(tl.Pix.Pix) == 0 {
 				continue
@@ -176,6 +216,10 @@ func (sc *OverlayScene) Draw(c Compositor) {
 			}
 			for _, part := range parts {
 				src := gfx.Rect{X: part.X - r.X, Y: part.Y - r.Y, W: part.W, H: part.H}
+				if effects {
+					ec.DrawPixelsEffect(tl.Key, tl.Ver, unsafe.Pointer(&tl.Pix.Pix[0]), tl.Pix.Stride, w, h, false, src, part, fx)
+					continue
+				}
 				c.DrawPixels(tl.Key, tl.Ver, unsafe.Pointer(&tl.Pix.Pix[0]), tl.Pix.Stride, w, h, false, src, part)
 			}
 		}
@@ -192,7 +236,8 @@ type OverlayDescriber interface {
 
 // Limits on what a remote page may ask the host to draw as an overlay.
 const (
-	maxRemoteOverlayLayers  = 64
+	maxRemoteOverlayLayers  = 256
+	maxRemoteOverlayMasks   = 8
 	maxRemoteOverlayTiles   = 4096
 	maxRemoteOverlaySamples = 4096
 	maxRemoteOverlayEdge    = 1 << 14
@@ -202,14 +247,29 @@ const (
 // draw: bounded counts, bitmaps of a sane size with their own pixels,
 // finite offsets.
 func (sc *OverlayScene) valid() bool {
-	if sc == nil || len(sc.Layers) > maxRemoteOverlayLayers || len(sc.Covers) > 256 {
+	if sc == nil || len(sc.Layers) > maxRemoteOverlayLayers || len(sc.Covers) > 256 || len(sc.Masks) > maxRemoteOverlayMasks {
 		return false
+	}
+	for i := range sc.Masks {
+		m := &sc.Masks[i]
+		if m.Pix == nil || m.Key == nil {
+			return false
+		}
+		b := m.Pix.Bounds()
+		if b.Min != (image.Point{}) || b.Dx() <= 0 || b.Dy() <= 0 || b.Dx() > maxRemoteOverlayEdge || b.Dy() > maxRemoteOverlayEdge ||
+			m.Pix.Stride != b.Dx() || len(m.Pix.Pix) < b.Dx()*b.Dy() || m.Rect.Empty() ||
+			m.Rect.Dx() > maxRemoteOverlayEdge || m.Rect.Dy() > maxRemoteOverlayEdge {
+			return false
+		}
 	}
 	tiles := 0
 	for i := range sc.Layers {
 		l := &sc.Layers[i]
 		tiles += len(l.Tiles)
 		m := l.Motion
+		if l.Mask < 0 || l.Mask > len(sc.Masks) || l.Opacity < 0 || l.Opacity > 1 || math.IsNaN(float64(l.Opacity)) {
+			return false
+		}
 		if tiles > maxRemoteOverlayTiles || len(m.Samples) == 0 || len(m.Samples) > maxRemoteOverlaySamples || m.Period < 0 || m.Total < 0 {
 			return false
 		}

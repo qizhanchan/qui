@@ -39,6 +39,8 @@ type MSEBuffer struct {
 	audio  *mseTrack
 	ended  bool
 	closed bool
+	// ver counts changes (appends, removals, end of stream, close).
+	ver uint64
 	// duration is the MediaSource duration the page set (0 = unknown).
 	duration time.Duration
 }
@@ -140,7 +142,7 @@ func (b *MSEBuffer) AppendMedia(data []byte, offset time.Duration) error {
 		t.insert(add)
 	}
 	b.ended = false
-	b.cond.Broadcast()
+	b.changed()
 	return nil
 }
 
@@ -203,7 +205,7 @@ func (b *MSEBuffer) Remove(start, end time.Duration) {
 			t.g++
 		}
 	}
-	b.cond.Broadcast()
+	b.changed()
 }
 
 // EndOfStream marks the stream complete: decoders reaching the end of the
@@ -212,8 +214,39 @@ func (b *MSEBuffer) EndOfStream() {
 	b.flushWebM()
 	b.mu.Lock()
 	b.ended = true
-	b.cond.Broadcast()
+	b.changed()
 	b.mu.Unlock()
+}
+
+// changed records a change and wakes waiters. b.mu held.
+func (b *MSEBuffer) changed() {
+	b.ver++
+	b.cond.Broadcast()
+}
+
+// version is the buffer's change count.
+func (b *MSEBuffer) version() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.ver
+}
+
+// waitChange blocks until the buffer changes after version ver (an
+// append, a removal, endOfStream) and reports whether it did; false when
+// ctx ends or the buffer is closed.
+func (b *MSEBuffer) waitChange(ctx context.Context, ver uint64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	stop := context.AfterFunc(ctx, func() {
+		b.mu.Lock()
+		b.cond.Broadcast()
+		b.mu.Unlock()
+	})
+	defer stop()
+	for b.ver == ver && !b.closed && ctx.Err() == nil {
+		b.cond.Wait()
+	}
+	return b.ver != ver && !b.closed && ctx.Err() == nil
 }
 
 // SetDuration records the MediaSource duration.
@@ -227,7 +260,7 @@ func (b *MSEBuffer) SetDuration(d time.Duration) {
 func (b *MSEBuffer) Close() {
 	b.mu.Lock()
 	b.closed = true
-	b.cond.Broadcast()
+	b.changed()
 	b.mu.Unlock()
 }
 
@@ -403,6 +436,33 @@ func (s *mseSource) CurrentDuration() time.Duration {
 		return time.Duration(math.MaxInt64 / 2) // unknown: play what comes
 	}
 	return d
+}
+
+// WaitVideoReopen blocks until NextVideoFrame, which reported the end of
+// the stream, has frames to give again: the page appended after
+// endOfStream (the stream reopened) and the decoder can go on. A
+// suspended source (idle) or a closed one never resumes here — a seek
+// restarts those. False when ctx ends or the buffer closes.
+func (s *mseSource) WaitVideoReopen(ctx context.Context) bool {
+	var vb *MSEBuffer
+	for _, b := range s.bufs {
+		if b != nil && b.HasVideo() {
+			vb = b
+			break
+		}
+	}
+	if vb == nil {
+		return false
+	}
+	for {
+		ver := vb.version()
+		if s.videoResumable() {
+			return true
+		}
+		if !vb.waitChange(ctx, ver) {
+			return false
+		}
+	}
 }
 
 // Buffered is the intersection of the buffers' ranges.

@@ -105,6 +105,9 @@ type (
 	// effects that need multi-pixel neighborhood access live here (a
 	// ColorFilter would only see one pixel at a time).
 	ImageFilter = gfx.ImageFilter
+	// InputMarginedFilter is an ImageFilter that reports its reach
+	// (gfx.InputMargined).
+	InputMarginedFilter = gfx.InputMargined
 
 	// ImageFit selects how an image maps onto a box (CSS background-size /
 	// object-fit).

@@ -27,8 +27,11 @@ var pixPoolIdle = 2 * time.Second // var for tests
 
 var pixPool struct {
 	sync.Mutex
-	free    [bits.UintSize][][]uint8
-	bytes   int
+	free  [bits.UintSize][][]uint8
+	bytes int
+	// lastGet is when a buffer of each bucket was last asked for: what
+	// PutPix makes room for (pixMakeRoomLocked).
+	lastGet [bits.UintSize]time.Time
 	lastUse time.Time
 	timer   *time.Timer
 	armed   bool
@@ -93,6 +96,7 @@ func GetPix(n int, zero bool) []uint8 {
 		k := pixBucket(n)
 		pixPool.Lock()
 		pixTouch()
+		pixPool.lastGet[k] = pixPool.lastUse
 		if l := len(pixPool.free[k]); l > 0 {
 			b := pixPool.free[k][l-1]
 			pixPool.free[k][l-1] = nil
@@ -118,13 +122,48 @@ func PutPix(b []uint8) {
 		return // not one of ours (or not a power of two): let GC take it
 	}
 	pixPool.Lock()
+	k := pixBucket(c)
+	if pixPool.bytes+c > pixPoolBudget {
+		pixMakeRoomLocked(k, c)
+	}
 	if pixPool.bytes+c <= pixPoolBudget {
-		k := pixBucket(c)
 		pixPool.free[k] = append(pixPool.free[k], b[:c])
 		pixPool.bytes += c
 	}
 	pixTouch()
 	pixPool.Unlock()
+}
+
+// pixHot is how lately a bucket must have been asked for to keep its
+// buffers when another size wants the room.
+const pixHot = 100 * time.Millisecond
+
+// pixMakeRoomLocked drops pooled buffers of sizes nobody has asked for
+// lately until one of c bytes (bucket k) fits the budget. A full pool
+// otherwise keeps whatever filled it first — the large layers of a page's
+// first paints — and the sizes in use now (a filtered strip repainted every
+// frame of a video's progress bar) are allocated and dropped each time:
+// 40 MB/s of garbage and a collector running without pause.
+func pixMakeRoomLocked(k, c int) {
+	now := time.Now()
+	for pixPool.bytes+c > pixPoolBudget {
+		victim := -1
+		for j := range pixPool.free {
+			if j == k || len(pixPool.free[j]) == 0 || now.Sub(pixPool.lastGet[j]) < pixHot {
+				continue
+			}
+			if victim < 0 || pixPool.lastGet[j].Before(pixPool.lastGet[victim]) {
+				victim = j
+			}
+		}
+		if victim < 0 {
+			return
+		}
+		l := len(pixPool.free[victim])
+		pixPool.bytes -= cap(pixPool.free[victim][l-1])
+		pixPool.free[victim][l-1] = nil
+		pixPool.free[victim] = pixPool.free[victim][:l-1]
+	}
 }
 
 // GetRGBA returns an RGBA image over r backed by a pooled buffer;

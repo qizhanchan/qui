@@ -255,7 +255,16 @@ func drawElement(e Element, d *rasterx.Dasher, m rasterx.Matrix2D, s resolvedSty
 	if base.Style.Opacity.Set {
 		cop = op * float64(clampUnit(base.Style.Opacity.V))
 	}
-	if base.mask != nil && drawMasked(e, base.mask, d, cm, cs, cop) {
+	if base.clip != nil && drawClipped(e, base.clip, d, cm, cs, cop) {
+		return
+	}
+	drawUnclipped(e, d, cm, cs, cop)
+}
+
+// drawUnclipped draws e, its own matrix and style resolved, through its
+// mask when it has one.
+func drawUnclipped(e Element, d *rasterx.Dasher, cm rasterx.Matrix2D, cs resolvedStyle, cop float64) {
+	if m := e.base().mask; m != nil && drawMasked(e, m, d, cm, cs, cop) {
 		return
 	}
 	e.draw(d, cm, cs, cop)

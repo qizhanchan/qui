@@ -57,6 +57,7 @@ type StyleEngine struct {
 	// declarations (style_share.go); renewed with memo.
 	share         *styleShare
 	varChangeMemo map[string]*varChange
+	propEqMemo    map[[2]*propTable]bool // propTablesEqualMemo, per pass and flush
 	// inlineFlush: schedule is flushing inline (no window, or a headless
 	// one); inlineAgain: something was dirtied meanwhile.
 	inlineFlush, inlineAgain bool
@@ -188,6 +189,10 @@ type StyleEngine struct {
 	stateMemo    map[*El]*ComputedStyle
 	stateMemoKey stateMemoKey
 	stateEpoch   uint64
+	// stateKept holds the answers across epochs within style generation
+	// stateKeptGen (extend.go: keptStateStyle).
+	stateKept    map[*El]keptStateStyle
+	stateKeptGen uint64
 	fullGen      uint64 // styleGen of the last full Restyle
 	// QUI_DEBUG_STYLE bookkeeping (logFlush).
 	lastFlushScoped bool
@@ -704,7 +709,29 @@ func (eng *StyleEngine) reflowRunOwner(e *El) {
 // that element, not everything inside it.
 func (eng *StyleEngine) markStyleAttr(e *El) {
 	if eng.mentionsAttr("style") {
-		eng.markDirty(e)
+		// A selector reads the attribute (`[style*="display: none"]`): it
+		// is then a selector-relevant attribute like any other mentioned
+		// one (markAttributeDirty) — a known change, so the walk from the
+		// parent re-matches only what the [style] rules can reach, and
+		// below e only what inherits something that changed. One such
+		// rule anywhere in a site's sheets used to turn every inline
+		// style write into a restyle of the parent's whole subtree: a
+		// video player setting its comments' mask every frame restyled
+		// all the comments, and its progress bar the whole control bar.
+		if eng.recording == nil {
+			eng.recording, eng.recordingFeats = e, styleAttrFeats
+			defer func() { eng.recording, eng.recordingFeats = nil, nil }()
+		}
+		if eng.hasAttrInHas("style") {
+			eng.hasChangeKnown = true
+			eng.markDirty(e)
+			eng.hasChangeKnown = false
+			return
+		}
+		if p := e.elParent; p != nil && p.flowKids != nil {
+			eng.addReflow(p)
+		}
+		eng.markDirtyKind(e, dirtyLocalParent)
 		return
 	}
 	if p := e.elParent; p != nil && p.flowKids != nil {
@@ -1318,6 +1345,7 @@ func (eng *StyleEngine) flush() {
 		eng.starMemo, eng.listChanged = nil, nil
 		eng.styleInputs = nil
 		eng.varRebased, eng.varChangeMemo, eng.rebaseMemo = nil, nil, nil
+		eng.propEqMemo = nil
 		eng.walkPol, eng.walkRoot = nil, nil
 	}()
 	eng.countersChanged = false
@@ -1422,7 +1450,7 @@ func (eng *StyleEngine) computeMemo(n *Node, parent *ComputedStyle) *ComputedSty
 		eng.memo = map[cascadeMemoKey]*ComputedStyle{}
 		eng.sibMemo, eng.sibKeyedMemo = nil, nil
 		eng.memoPass = eng.pass
-		eng.customEqual = nil
+		eng.customEqual, eng.propEqMemo = nil, nil
 		if debugStyle && eng.share != nil && eng.share.hits+eng.share.misses > 50 {
 			fmt.Fprintf(os.Stderr, "style: share hits=%d misses=%d unshareable=%d classes=%d full=%d fullhits=%d\n",
 				eng.share.hits, eng.share.misses, eng.share.skipped, eng.share.nClasses, len(eng.share.full), eng.share.fullHits)
@@ -1473,16 +1501,18 @@ func (eng *StyleEngine) restyleAttrScope(e *El, parent *ComputedStyle) {
 	if eng.pointerEventsOnly(e, prev, cs) {
 		return
 	}
-	eng.applied++
-	eng.stats.Applied++
-	if eng.scoped && prev != nil && prev != cs && (!reflect.DeepEqual(prev.Counters, cs.Counters) ||
-		isListItemDisplay(prev.Display) != isListItemDisplay(cs.Display)) {
-		eng.countersChanged = true
-	}
-	eng.noteContentsFlip(e, prev, cs)
-	e.applyComputed(cs)
-	if prev != nil && prev != cs && !layoutEqual(prev, cs, true) {
-		e.invalidateStyledLayout()
+	if !eng.maskOnly(e, prev, cs) {
+		eng.applied++
+		eng.stats.Applied++
+		if eng.scoped && prev != nil && prev != cs && (!reflect.DeepEqual(prev.Counters, cs.Counters) ||
+			isListItemDisplay(prev.Display) != isListItemDisplay(cs.Display)) {
+			eng.countersChanged = true
+		}
+		eng.noteContentsFlip(e, prev, cs)
+		e.applyComputed(cs)
+		if prev != nil && prev != cs && !layoutEqual(prev, cs, true) {
+			e.invalidateStyledLayout()
+		}
 	}
 	if prev != nil && (eng.childrenUnaffected(prev, cs) || reflect.DeepEqual(inheritView(prev), inheritView(cs))) {
 		return
@@ -1745,7 +1775,7 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 	if eng.pointerEventsOnly(e, prev, cs) {
 		return
 	}
-	if eng.interactionOnly(e, prev, cs) {
+	if eng.interactionOnly(e, prev, cs) || eng.maskOnly(e, prev, cs) {
 		eng.walkKids(e, cs, eng.childPolicy(e, pol, e == eng.walkRoot))
 		return
 	}
@@ -1864,6 +1894,55 @@ func (eng *StyleEngine) pointerEventsOnly(e *El, prev, cs *ComputedStyle) bool {
 		eng.restyleWalk(k, cs)
 	}
 	return true
+}
+
+// maskOnly applies a style that differs from the element's only in its
+// mask image — a video site's player cuts the people in the picture out of
+// its scrolling comments with a new mask-image for every video frame —
+// without rebuilding the element's widgets. The box takes the new mask
+// (Box.MaskChanged): when the compositor applies it to layers and the
+// frame holds nothing painted through it, nothing is repainted either
+// (RFC 0010; cc: only the mask layer is invalidated). The mask does not
+// inherit: the caller goes on below as for any change.
+func (eng *StyleEngine) maskOnly(e *El, prev, cs *ComputedStyle) bool {
+	if !eng.scoped || prev == nil || prev == cs || prev.Mask == nil || cs.Mask == nil ||
+		e.ev().onStyle != nil || e.ctl().canvasUser != nil || reflect.DeepEqual(prev.Mask, cs.Mask) {
+		return false
+	}
+	va, vb := widgetStyleView(prev), widgetStyleView(cs)
+	stripMask(va)
+	stripMask(vb)
+	if !reflect.DeepEqual(va, vb) {
+		return false
+	}
+	e.lastCS = cs
+	if !e.applyMasking(cs) {
+		e.Invalidate()
+	}
+	return true
+}
+
+func stripMask(v *ComputedStyle) {
+	if v == nil {
+		return
+	}
+	v.Mask = nil
+	if len(v.raw) > 0 {
+		raw := make(map[string]string, len(v.raw))
+		for k, val := range v.raw {
+			if !strings.HasPrefix(k, "mask") && !strings.HasPrefix(k, "-webkit-mask") {
+				raw[k] = val
+			}
+		}
+		v.raw = raw
+	}
+	for _, st := range []**ComputedStyle{&v.Hover, &v.Focus, &v.Active, &v.FocusVisible, &v.AncestorHover, &v.AncestorFocus, &v.AncestorActive} {
+		if *st != nil {
+			c := **st
+			*st = &c
+			stripMask(*st)
+		}
+	}
 }
 
 // inheritPointerEvents updates a descendant of an element whose only change

@@ -827,6 +827,21 @@ func (e *Element) Error() *MediaError { return e.err }
 func (e *Element) CurrentSrc() string { return e.currentSrc }
 
 // VideoWidth / VideoHeight are the frame size (0 before metadata).
+// VideoFrameStats is the video's frame counts for
+// getVideoPlaybackQuality / requestVideoFrameCallback: frames shown,
+// frames dropped, and the shown frame's media time in seconds (-1 when
+// none). Zero without a video.
+func (e *Element) VideoFrameStats() (presented, dropped uint64, mediaTime float64) {
+	if e.vv == nil {
+		return 0, 0, -1
+	}
+	p, d, t := e.vv.FrameStats()
+	if t < 0 {
+		return p, d, -1
+	}
+	return p, d, t.Seconds()
+}
+
 func (e *Element) VideoWidth() int  { return e.vw }
 func (e *Element) VideoHeight() int { return e.vh }
 

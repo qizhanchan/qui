@@ -19,13 +19,18 @@ import (
 
 // RetainedSink receives the retained draws of a CPURenderer's frames.
 type RetainedSink interface {
-	// RetainedBegin starts a frame repainting damage (empty: all of it).
-	RetainedBegin(damage image.Rectangle)
+	// RetainedBegin starts a frame repainting damage (empty: all of it);
+	// rects, when known, are the separate rectangles within damage that
+	// the frame actually repaints.
+	RetainedBegin(damage image.Rectangle, rects []image.Rectangle)
 	// QueueOverlay takes a compositor-safe overlay draw for this frame.
 	QueueOverlay(key any, physBounds gfx.Rect, fn func(Compositor))
 	// QueueUnder takes a thread-safe retained draw composited under the
 	// 2D layer (CrossThreadRetainedCanvas).
 	QueueUnder(key any, physBounds gfx.Rect, fn func(Compositor))
+	// QueueVideo takes a video surface shown under the 2D layer through
+	// the hole the video punched (VideoSurfaceCanvas).
+	QueueVideo(key any, physBounds, src, dst gfx.Rect, id uint64)
 	// RetainedEnd ends the frame.
 	RetainedEnd()
 	// RetainedRedraw is a frame that only replays the retained draws.
@@ -60,8 +65,8 @@ func (c sinkImageCanvas) CompositorOnly() bool { return true }
 
 // describedSinkCanvas is the canvas of a page whose host is in another
 // process: only overlay draws that can be described as data cross
-// (DescribedOverlays), and nothing is composited under the frame — it has
-// no QueueCrossThreadRetainedDraw, so a video draws into the frame.
+// (DescribedOverlays), and nothing but a video surface (QueueVideoSurface)
+// is composited under the frame — it has no QueueCrossThreadRetainedDraw.
 type describedSinkCanvas struct {
 	imageCanvas
 	sink RetainedSink
@@ -75,6 +80,12 @@ func (c describedSinkCanvas) QueueRetainedOverlayDraw(key any, physBounds gfx.Re
 }
 
 func (c describedSinkCanvas) CompositorOnly() bool { return true }
+
+// QueueVideoSurface implements VideoSurfaceCanvas: the video's frames go
+// to the host on their own route; the frame only names the surface.
+func (c describedSinkCanvas) QueueVideoSurface(key any, physBounds, src, dst gfx.Rect, id uint64) {
+	c.sink.QueueVideo(key, physBounds, src, dst, id)
+}
 
 // DescribedOverlays reports that an overlay draw is taken only when its
 // key can describe it as data (qui.OverlayDescriber): the function itself

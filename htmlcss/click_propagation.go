@@ -479,3 +479,16 @@ func ReportClickNesting(root *El) {
 }
 
 var reportedNesting = map[string]bool{}
+
+// DebugLabel names the element in a diagnostic line: tag, id, classes, and
+// the start of its style attribute.
+func (e *El) DebugLabel() string {
+	s := "<" + e.tag + e.selectorHint()
+	if st := e.attrs["style"]; st != "" {
+		if len(st) > 120 {
+			st = st[:120] + "…"
+		}
+		s += " style=" + st
+	}
+	return s + ">"
+}

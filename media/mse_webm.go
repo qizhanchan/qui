@@ -206,7 +206,7 @@ func (b *MSEBuffer) addWebMFrames(frames []webm.Frame, offset time.Duration) {
 		t.insert(add)
 	}
 	b.ended = false
-	b.cond.Broadcast()
+	b.changed()
 }
 
 // newMSEWebMAudio is the renderer for a WebM SourceBuffer's audio track.

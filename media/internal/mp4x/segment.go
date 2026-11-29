@@ -82,7 +82,7 @@ func (r *Reader) ParseSegment(seg []byte) ([]SegSample, error) {
 					st = &Track{}
 					scratch[track] = st
 				}
-				runStart, nextDTS = appendRun(st, tfhd, b, base, runStart, nextDTS)
+				runStart, nextDTS = appendRun(st, fragDefaultsOf(tfhd, track.trex), b, base, runStart, nextDTS)
 			}
 		}
 		for t, st := range scratch {

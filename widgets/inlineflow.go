@@ -5,6 +5,7 @@ import (
 	"hash/fnv"
 	"math"
 	"strings"
+	"unsafe"
 
 	. "github.com/qizhanchan/qui"
 )
@@ -23,6 +24,10 @@ import (
 // text is painted by the box itself.
 type InlineBox struct {
 	Container
+
+	// shadowRasters are the blurred text-shadow passes kept as bitmaps
+	// (textshadow.go), by pass.
+	shadowRasters []*textShadowRaster
 
 	// Wrap enables soft-wrapping at the box's width (default true once set
 	// by callers). Align controls per-line horizontal alignment.
@@ -1328,6 +1333,7 @@ func (b *InlineBox) drawTextShadows(canvas Canvas, layout InlineLayout, origin R
 		}
 	}
 	if maxK == 0 {
+		b.shadowRasters = nil
 		return
 	}
 	partOf := func(f InlineFrag, prev int) int {
@@ -1340,6 +1346,7 @@ func (b *InlineBox) drawTextShadows(canvas Canvas, layout InlineLayout, origin R
 		pass := InlineLayout{Width: layout.Width, Height: layout.Height, Lines: make([]InlineLine, len(layout.Lines))}
 		var sh ShadowStyle
 		any := false
+		sig := uint64(14695981039346656037)
 		for li, ln := range layout.Lines {
 			ln.Frags = append([]InlineFrag(nil), ln.Frags...)
 			prev := -1
@@ -1361,6 +1368,7 @@ func (b *InlineBox) drawTextShadows(canvas Canvas, layout InlineLayout, origin R
 				}
 				f.Color = s.Color
 				f.DecorationPaint.Color = s.Color
+				sig = shadowSig(shadowSig(shadowSig(shadowSig(shadowSig(sig, s.Color.R), s.Color.G), s.Color.B), s.Color.A), float32(fi))
 			}
 			pass.Lines[li] = ln
 		}
@@ -1370,9 +1378,41 @@ func (b *InlineBox) drawTextShadows(canvas Canvas, layout InlineLayout, origin R
 		// One offset and blur per pass (runs in a box nearly always share
 		// an inherited text-shadow); colors are per fragment.
 		sh.Color.A = 1
-		drawTextShadowLayer(canvas, sh, Rect{X: origin.X, Y: origin.Y, W: max(origin.W, layout.Width), H: max(origin.H, layout.Height)}, false,
+		// Kept as a bitmap while the layout (its lines are new whenever the
+		// text, its fonts or its width change), the pass's colors and the
+		// canvas's scale stay the same: see drawTextShadowKept.
+		for len(b.shadowRasters) <= k {
+			b.shadowRasters = append(b.shadowRasters, nil)
+		}
+		drawTextShadowKept(canvas, &b.shadowRasters[k], unsafe.Pointer(unsafe.SliceData(layout.Lines)), len(layout.Lines), sig,
+			sh, textInkArea(layout, origin), false,
 			func(c Canvas) { DrawInlineText(c, pass, origin) })
 	}
+	if len(b.shadowRasters) > maxK {
+		clear(b.shadowRasters[maxK:])
+		b.shadowRasters = b.shadowRasters[:maxK]
+	}
+}
+
+// textInkArea is where a layout's text can leave ink when drawn at origin:
+// its lines' extent — to the right edge of the widest line, alignment
+// included — grown by half the tallest line for glyphs that reach past
+// their line box (accents under a tight line-height, an italic's overhang).
+// Not the box: a short text in a wide box (a bullet comment whose box
+// spans its player) made every shadow pass a layer the size of the box.
+func textInkArea(layout InlineLayout, origin Rect) Rect {
+	if len(layout.Lines) == 0 {
+		return Rect{X: origin.X, Y: origin.Y}
+	}
+	top, bottom := layout.Lines[0].Y, float32(0)
+	var tallest float32
+	for _, ln := range layout.Lines {
+		top = min(top, ln.Y)
+		bottom = max(bottom, ln.Y+ln.Height)
+		tallest = max(tallest, ln.Height)
+	}
+	pad := max(tallest/2, 4)
+	return Rect{X: origin.X - pad, Y: origin.Y + top - pad, W: layout.Width + 2*pad, H: bottom - top + 2*pad}
 }
 
 // PaintBounds covers the runs' text shadows and the atomic boxes riding in

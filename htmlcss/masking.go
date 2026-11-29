@@ -638,10 +638,15 @@ func arcToCubics(p *qui.Path, x1, y1, rx, ry, rotDeg float32, large, sweep bool,
 
 // --- mask-image ---
 
-// maskSpec is a parsed mask layer (the first layer of mask-image).
+// maskSpec is a parsed mask layer: the first layer of mask-image, with
+// the layers after it in more (CSS Masking 1 § 6: the layers composite
+// with mask-composite: add, the union of their coverage).
 type maskSpec struct {
 	url  string
 	grad *gradientSpec
+	// more is the layers after this one, in declaration order; only the
+	// first layer of a style carries it.
+	more []*maskSpec
 
 	size         string // "", auto, contain, cover; else explicit sizeW/sizeH
 	sizeW, sizeH *lenPct
@@ -653,7 +658,10 @@ type maskSpec struct {
 }
 
 // parseMask reads mask-image and its longhands (plus the -webkit- forms
-// and the mask / -webkit-mask shorthands) from the declarations.
+// and the mask / -webkit-mask shorthands) from the declarations. The
+// result is the first layer that has an image, with the later ones in
+// its more; a layer whose image is none (or does not parse) paints
+// nothing and is left out.
 func parseMask(m map[string]string, fs float32) (*maskSpec, bool) {
 	get := func(prop string) (string, bool) {
 		if v, ok := m[prop]; ok {
@@ -662,102 +670,148 @@ func parseMask(m map[string]string, fs float32) (*maskSpec, bool) {
 		v, ok := m["-webkit-"+prop]
 		return v, ok
 	}
-	ms := &maskSpec{repeatX: true, repeatY: true}
-	ms.posX, ms.posY = lenPct{}, lenPct{} // initial mask-position: 0% 0%
-	have := false
-	setImage := func(v string) bool {
+	newLayer := func() *maskSpec {
+		// initial mask-position: 0% 0%, mask-repeat: repeat
+		return &maskSpec{repeatX: true, repeatY: true}
+	}
+	setImage := func(ms *maskSpec, v string) bool {
 		v = strings.TrimSpace(v)
+		ms.grad, ms.url = nil, ""
 		if g, ok := parseGradient(v); ok {
-			ms.grad, ms.url = g, ""
+			ms.grad = g
 			return true
 		}
 		if u, ok := parseCSSURL(v); ok {
-			ms.url, ms.grad = u, nil
+			ms.url = u
 			return true
 		}
 		return false
 	}
+	var layers []*maskSpec
 	// Shorthand first; longhands declared with it win (they come later).
 	if v, ok := get("mask"); ok {
-		layer := strings.TrimSpace(splitTopLevel(v, ',')[0])
-		var posToks []string
-		afterSlash := false
-		var sizeToks []string
-		isColor := func(v string) bool { _, ok := parseColor(v); return ok }
-		// A slash separates position and size even without whitespace;
-		// splitting only at top level preserves URLs and math functions.
-		layer = strings.Join(splitTopLevel(layer, '/'), " / ")
-		for _, tok := range fieldsTopLevel(layer) {
-			lt := strings.ToLower(tok)
-			switch {
-			case strings.Contains(lt, "(") && setImage(tok):
-				have = true
-			case lt == "/":
-				afterSlash = true
-			case strings.HasPrefix(lt, "/"):
-				afterSlash = true
-				sizeToks = append(sizeToks, lt[1:])
-			case lt == "repeat" || lt == "no-repeat" || lt == "repeat-x" || lt == "repeat-y" || lt == "space" || lt == "round":
-				ms.setRepeat(lt)
-			case lt == "alpha" || lt == "luminance" || lt == "match-source":
-				ms.luminance = lt == "luminance"
-			case isGeometryBox(lt):
-				if ms.origin == "" {
-					ms.origin = lt
-				}
-			case lt == "add" || lt == "subtract" || lt == "intersect" || lt == "exclude" || lt == "no-clip" || lt == "none":
-			case isColor(tok):
-				// The background shorthand shares this geometry parser; its
-				// color is a separate paint layer, never a position token.
-			default:
-				if afterSlash {
-					sizeToks = append(sizeToks, lt)
-				} else {
-					posToks = append(posToks, lt)
-				}
-			}
-		}
-		if len(posToks) > 0 {
-			if x, y, ok := parsePosition(posToks, fs); ok {
-				ms.posX, ms.posY = x, y
-			}
-		}
-		if len(sizeToks) > 0 {
-			ms.setSize(strings.Join(sizeToks, " "), fs)
+		for _, layer := range splitTopLevel(v, ',') {
+			ms := newLayer()
+			parseMaskShorthandLayer(ms, strings.TrimSpace(layer), fs, setImage)
+			layers = append(layers, ms)
 		}
 	}
+	// mask-image sets the number of layers; the other lists repeat to
+	// match it (CSS Backgrounds 3 § 2.1, which Masking 1 follows).
 	if v, ok := get("mask-image"); ok {
-		have = setImage(strings.TrimSpace(splitTopLevel(v, ',')[0]))
+		imgs := splitTopLevel(v, ',')
+		for len(layers) < len(imgs) {
+			layers = append(layers, newLayer())
+		}
+		layers = layers[:len(imgs)]
+		for i, img := range imgs {
+			setImage(layers[i], img)
+		}
 	}
-	if !have {
-		return nil, false
+	// each calls set with layer i's entry of a comma-separated longhand.
+	each := func(prop string, set func(ms *maskSpec, v string)) {
+		v, ok := get(prop)
+		if !ok {
+			return
+		}
+		list := splitTopLevel(v, ',')
+		if len(list) == 0 {
+			return
+		}
+		for i, ms := range layers {
+			set(ms, strings.TrimSpace(list[i%len(list)]))
+		}
 	}
-	if v, ok := get("mask-size"); ok {
-		ms.setSize(strings.TrimSpace(splitTopLevel(v, ',')[0]), fs)
-	}
-	if v, ok := get("mask-position"); ok {
-		if x, y, ok := parsePosition(strings.Fields(strings.ToLower(strings.TrimSpace(splitTopLevel(v, ',')[0]))), fs); ok {
+	each("mask-size", func(ms *maskSpec, v string) { ms.setSize(v, fs) })
+	each("mask-position", func(ms *maskSpec, v string) {
+		if x, y, ok := parsePosition(strings.Fields(strings.ToLower(v)), fs); ok {
 			ms.posX, ms.posY = x, y
 		}
-	}
-	if v, ok := get("mask-repeat"); ok {
-		f := strings.Fields(strings.ToLower(strings.TrimSpace(splitTopLevel(v, ',')[0])))
+	})
+	each("mask-repeat", func(ms *maskSpec, v string) {
+		f := strings.Fields(strings.ToLower(v))
 		if len(f) == 2 {
 			ms.repeatX = f[0] == "repeat" || f[0] == "space" || f[0] == "round"
 			ms.repeatY = f[1] == "repeat" || f[1] == "space" || f[1] == "round"
 		} else if len(f) == 1 {
 			ms.setRepeat(f[0])
 		}
-	}
-	if v, ok := get("mask-origin"); ok {
-		if lt := strings.ToLower(strings.TrimSpace(v)); isGeometryBox(lt) {
+	})
+	each("mask-origin", func(ms *maskSpec, v string) {
+		if lt := strings.ToLower(v); isGeometryBox(lt) {
 			ms.origin = lt
 		}
+	})
+	each("mask-mode", func(ms *maskSpec, v string) { ms.luminance = strings.EqualFold(v, "luminance") })
+	var out []*maskSpec
+	for _, ms := range layers {
+		if ms.grad != nil || ms.url != "" {
+			out = append(out, ms)
+		}
 	}
-	if v, ok := get("mask-mode"); ok {
-		ms.luminance = strings.EqualFold(strings.TrimSpace(v), "luminance")
+	if len(out) == 0 {
+		return nil, false
 	}
-	return ms, true
+	if len(out) > 1 {
+		out[0].more = out[1:]
+	}
+	return out[0], true
+}
+
+// parseMaskShorthandLayer reads one layer of the mask shorthand into ms.
+func parseMaskShorthandLayer(ms *maskSpec, layer string, fs float32, setImage func(*maskSpec, string) bool) {
+	var posToks []string
+	afterSlash := false
+	var sizeToks []string
+	isColor := func(v string) bool { _, ok := parseColor(v); return ok }
+	// A slash separates position and size even without whitespace;
+	// splitting only at top level preserves URLs and math functions.
+	layer = strings.Join(splitTopLevel(layer, '/'), " / ")
+	for _, tok := range fieldsTopLevel(layer) {
+		lt := strings.ToLower(tok)
+		switch {
+		case strings.Contains(lt, "(") && setImage(ms, tok):
+		case lt == "/":
+			afterSlash = true
+		case strings.HasPrefix(lt, "/"):
+			afterSlash = true
+			sizeToks = append(sizeToks, lt[1:])
+		case lt == "repeat" || lt == "no-repeat" || lt == "repeat-x" || lt == "repeat-y" || lt == "space" || lt == "round":
+			ms.setRepeat(lt)
+		case lt == "alpha" || lt == "luminance" || lt == "match-source":
+			ms.luminance = lt == "luminance"
+		case isGeometryBox(lt):
+			if ms.origin == "" {
+				ms.origin = lt
+			}
+		case lt == "add" || lt == "subtract" || lt == "intersect" || lt == "exclude" || lt == "no-clip" || lt == "none":
+		case isColor(tok):
+			// The background shorthand shares this geometry parser; its
+			// color is a separate paint layer, never a position token.
+		default:
+			if afterSlash {
+				sizeToks = append(sizeToks, lt)
+			} else {
+				posToks = append(posToks, lt)
+			}
+		}
+	}
+	if len(posToks) > 0 {
+		if x, y, ok := parsePosition(posToks, fs); ok {
+			ms.posX, ms.posY = x, y
+		}
+	}
+	if len(sizeToks) > 0 {
+		ms.setSize(strings.Join(sizeToks, " "), fs)
+	}
+}
+
+// layers lists the style's mask layers: ms and the ones after it.
+func (ms *maskSpec) layers() []*maskSpec {
+	if len(ms.more) == 0 {
+		return []*maskSpec{ms}
+	}
+	return append([]*maskSpec{ms}, ms.more...)
 }
 
 func (ms *maskSpec) setRepeat(kw string) {
@@ -869,6 +923,12 @@ func fitRatio(area qui.Rect, ratio float32, cover bool) (float32, float32) {
 type maskSource struct {
 	raster image.Image
 	vector *svg.Document
+	// once marks an image that replaced another data: URL in the same
+	// layer — a mask a script animates by setting a new picture every
+	// frame. It is drawn without keeping a raster of it (svg
+	// Document.Once): kept, each frame's picture would hold a bitmap
+	// the size of the box.
+	once bool
 }
 
 // intrinsic returns the image's natural size (0 = none on that axis) and
@@ -937,13 +997,52 @@ func (ms *maskSpec) painter(src maskSource, border, padding, margin qui.Insets) 
 				r := qui.Rect{X: x, Y: y, W: tw, H: th}
 				switch {
 				case ms.grad != nil:
-					canvas.DrawShape(qui.ShapeRect(r), qui.Paint{Shader: ms.grad.shaderFor(r), AntiAlias: true})
+					paint := qui.Paint{Shader: ms.grad.shaderFor(r), AntiAlias: true}
+					var bands []qui.Rect
+					if maskGradientBands {
+						bands = ms.grad.paintedBands(r)
+					}
+					if bands == nil {
+						canvas.DrawShape(qui.ShapeRect(r), paint)
+						break
+					}
+					// Only where the gradient paints something: the same
+					// pixels, without shading the transparent rest.
+					for _, band := range bands {
+						d := canvas.Save()
+						canvas.ClipRect(band)
+						canvas.DrawShape(qui.ShapeRect(r), paint)
+						canvas.RestoreTo(d)
+					}
+				case src.vector != nil && src.once:
+					canvas.DrawVector(src.vector.Once(), r, qui.Color{})
 				case src.vector != nil:
 					canvas.DrawVector(src.vector, r, qui.Color{})
 				case src.raster != nil:
 					canvas.DrawImage(src.raster, r)
 				}
 			}
+		}
+	}
+}
+
+// maskPainter returns the Box.Mask callback for a style's mask layers:
+// each paints its coverage over the ones before it, so the content shows
+// where any layer covers it (mask-composite: add). srcs[i] is layer i's
+// loaded image.
+func maskPainter(layers []*maskSpec, srcs []maskSource, border, padding, margin qui.Insets) func(qui.Canvas, qui.Rect) {
+	if len(layers) == 1 {
+		return layers[0].painter(srcs[0], border, padding, margin)
+	}
+	paint := make([]func(qui.Canvas, qui.Rect), len(layers))
+	for i, ms := range layers {
+		paint[i] = ms.painter(srcs[i], border, padding, margin)
+	}
+	return func(canvas qui.Canvas, bounds qui.Rect) {
+		// The first layer is the topmost; with add the order only
+		// matters for how partial coverage sums, so keep CSS's.
+		for i := len(paint) - 1; i >= 0; i-- {
+			paint[i](canvas, bounds)
 		}
 	}
 }
@@ -1026,8 +1125,16 @@ func (e *El) loadMaskSource(src string) maskSource {
 	return maskSource{raster: loadRasterImage(src, baseDir)}
 }
 
-// applyMasking wires clip-path and mask-image onto the element's box.
-func (e *El) applyMasking(cs *ComputedStyle) {
+// maskGradientBands is off only in the test that compares a banded
+// gradient mask with the whole fill.
+var maskGradientBands = true
+
+func isDataURL(u string) bool { return len(u) > 5 && strings.EqualFold(u[:5], "data:") }
+
+// applyMasking wires clip-path and mask-image onto the element's box. True
+// when the box's compositor took the new mask and nothing painted through
+// it needs repainting (Box.MaskChanged).
+func (e *El) applyMasking(cs *ComputedStyle) bool {
 	e.Box.BorderPath, e.Box.BorderRadii = nil, nil
 	if r := cs.borderRadii; r != nil {
 		e.Box.BorderPath, e.Box.BorderRadii = r.path, r.used
@@ -1040,19 +1147,51 @@ func (e *El) applyMasking(cs *ComputedStyle) {
 	}
 	ms := cs.Mask
 	if ms == nil {
+		had := e.Box.Mask != nil
 		e.Box.Mask = nil
 		if m := e.mediap; m != nil {
-			m.maskSrcURL, m.maskSrc = "", maskSource{}
+			m.maskSrcURLs, m.maskSrcs = nil, nil
 		}
-		return
+		if had {
+			e.Box.MaskChanged()
+		}
+		return false
 	}
-	if ms.url != "" && (ms.url != e.media().maskSrcURL || (e.media().maskSrc.raster == nil && e.media().maskSrc.vector == nil)) {
-		e.mediaMut().maskSrc = e.loadMaskSource(ms.url)
-		e.mediaMut().maskSrcURL = ms.url
+	layers := ms.layers()
+	needSrc := false
+	for _, l := range layers {
+		needSrc = needSrc || l.url != ""
 	}
-	src := e.media().maskSrc
-	if ms.url == "" {
-		src = maskSource{}
+	srcs := make([]maskSource, len(layers))
+	if needSrc {
+		// Each layer's image is kept by URL, so a restyle that leaves a
+		// layer's url() alone does not load it again; one still loading
+		// (no image yet) is asked for again.
+		m := e.mediaMut()
+		old, oldURLs := m.maskSrcs, m.maskSrcURLs
+		urls := make([]string, len(layers))
+		for i, l := range layers {
+			if l.url == "" {
+				continue
+			}
+			urls[i] = l.url
+			for j, u := range oldURLs {
+				if u == l.url && (old[j].raster != nil || old[j].vector != nil) {
+					srcs[i] = old[j]
+					break
+				}
+			}
+			if srcs[i].raster == nil && srcs[i].vector == nil {
+				srcs[i] = e.loadMaskSource(l.url)
+				if i < len(oldURLs) && oldURLs[i] != "" && isDataURL(l.url) && isDataURL(oldURLs[i]) {
+					srcs[i].once = true
+				}
+			}
+		}
+		m.maskSrcs, m.maskSrcURLs = srcs, urls
+	} else if m := e.mediap; m != nil {
+		m.maskSrcURLs, m.maskSrcs = nil, nil
 	}
-	e.Box.Mask = ms.painter(src, border, padding, margin)
+	e.Box.Mask = maskPainter(layers, srcs, border, padding, margin)
+	return e.Box.MaskChanged()
 }

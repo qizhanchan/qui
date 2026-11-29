@@ -179,6 +179,9 @@ type Box struct {
 	compCurve  func(time.Time) (*BoxTransform, bool) // SetCompositorCurve
 	compTiming CurveTiming                           // how compCurve repeats
 	gpuCapture *gpuCapture                           // collecting child bitmaps right now
+	// maskComp: the box's Mask as the compositor applies it to layers
+	// under it (anim_layer_box.go); nil for nearly every box.
+	maskComp *boxMaskComp
 
 	// PosOffset shifts the box (and its whole subtree) from its normal
 	// laid-out position without disturbing siblings — CSS
@@ -609,12 +612,42 @@ func (b *Box) computePaintBounds() Rect {
 	return visual
 }
 
+// invisibleOpacity is Chromium's kMinimumVisibleOpacity: below 1/2048 no
+// channel of a 10-bit output changes. (CSS opacity: 0 is stored as 0.0001;
+// Style.Opacity 0 means unset.)
+const invisibleOpacity = 0.0004
+
 func (b *Box) Draw(canvas Canvas) {
 	if DrawSuppressed(b.Self()) {
 		return
 	}
 	if h, ok := b.projection(); ok && b.drawProjected(canvas, h) {
 		return
+	}
+	if b.gpuLayer != nil || b.maskComp != nil {
+		// The compositor shows it (anim_layer_box.go): the frame paints
+		// none of it, or only where something is painted under it.
+		skip, parts := b.frameCut(canvas)
+		if skip {
+			return
+		}
+		if len(parts) > 0 {
+			for _, r := range parts {
+				depth := canvas.Save()
+				canvas.ClipRect(r)
+				b.drawBox(canvas)
+				canvas.RestoreTo(depth)
+			}
+			return
+		}
+	}
+	b.drawBox(canvas)
+}
+
+// drawBox is Draw past the checks of who draws the box.
+func (b *Box) drawBox(canvas Canvas) {
+	if b.animLayer && !b.layerDrawing && b.gpuCapture == nil && b.selfLayerWanted(canvas) {
+		defer b.endSelfLayer()
 	}
 	bounds := b.Bounds()
 	// CSS opacity (< 1) composites the whole subtree through an offscreen
@@ -627,10 +660,26 @@ func (b *Box) Draw(canvas Canvas) {
 	// mask cut the filtered result (a drop shadow outside the clip is gone)
 	// and opacity fades what is left.
 	opacity := b.Style().Opacity
+	if opacity > 0 && opacity < invisibleOpacity && b.BackdropFilter == nil {
+		// Nothing of it reaches a pixel (a pool of elements parked at
+		// opacity: 0): no layer is set up to composite it to nothing.
+		// Chromium paints no such subtree either
+		// (PaintLayerPainter::PaintedOutputInvisible; it keeps painting
+		// one with will-change: opacity or an opacity animation only to
+		// have its display list ready when the opacity rises).
+		return
+	}
 	hasOpacity := opacity > 0 && opacity < 1
+	if b.gpuCapture != nil && b.gpuCapture.fx {
+		hasOpacity = false // the compositor applies it to the captured bitmaps
+	}
+	mask := b.Mask
+	if mc := b.maskComp; mc != nil && mc.probing {
+		mask = nil
+	}
 	blend := b.BlendMode != BlendSrcOver
 	if !hasOpacity && !blend && b.Transform == nil && b.VisualTransform == nil && b.Filter == nil &&
-		b.ClipPath == nil && b.Mask == nil && b.BackdropFilter == nil {
+		b.ClipPath == nil && mask == nil && b.BackdropFilter == nil {
 		b.drawContent(canvas, bounds)
 		b.drawOutline(canvas, bounds)
 		return
@@ -665,7 +714,7 @@ func (b *Box) Draw(canvas Canvas) {
 		canvas.ClipPath(clipPath)
 	}
 	layerBounds := b.untransformedPaintBounds()
-	if hasOpacity || b.Mask != nil || blend {
+	if hasOpacity || mask != nil || blend {
 		p := Paint{BlendMode: b.BlendMode}
 		if hasOpacity {
 			p.Alpha = opacity
@@ -678,7 +727,7 @@ func (b *Box) Draw(canvas Canvas) {
 	}
 	b.drawContent(canvas, bounds)
 	b.drawOutline(canvas, bounds)
-	if b.Mask != nil {
+	if mask != nil {
 		if filterDepth >= 0 {
 			canvas.RestoreTo(filterDepth) // composite the filtered content first
 		}
@@ -686,7 +735,7 @@ func (b *Box) Draw(canvas Canvas) {
 		// layer spans the whole content layer so the unmasked rest (outside
 		// the mask's painting area) is cleared too, as mask-clip does.
 		d := canvas.SaveLayer(layerBounds, Paint{BlendMode: BlendDstIn})
-		b.Mask(canvas, bounds)
+		mask(canvas, bounds)
 		canvas.RestoreTo(d)
 	}
 }

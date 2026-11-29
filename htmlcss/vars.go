@@ -115,37 +115,50 @@ func propTablesEqual(a, b *propTable) bool {
 	// parent's): only keys some layer above the closest common ancestor
 	// sets or removes can differ. Flattening both — hundreds of Tailwind
 	// variables per element, for every element a restyle compares — made
-	// this the hottest part of restyling.
-	inA := map[*propTable]bool{}
-	for t := a; t != nil; t = t.parent {
-		inA[t] = true
-	}
-	var common *propTable
-	for t := b; t != nil; t = t.parent {
-		if inA[t] {
-			common = t
-			break
-		}
-	}
-	keys := map[string]bool{}
+	// this the hottest part of restyling. No maps are built here: a key
+	// set by both sides is looked up twice instead (YouTube's restyles
+	// spent a third of their load in the key sets' map writes).
+	common := commonPropAncestor(a, b)
 	for _, t := range [2]*propTable{a, b} {
 		for ; t != nil && t != common; t = t.parent {
 			for k := range t.own {
-				keys[k] = true
+				if !propSame(a, b, k) {
+					return false
+				}
 			}
 			for k := range t.gone {
-				keys[k] = true
+				if !propSame(a, b, k) {
+					return false
+				}
 			}
-		}
-	}
-	for k := range keys {
-		va, oka := a.get(k)
-		vb, okb := b.get(k)
-		if oka != okb || va != vb {
-			return false
 		}
 	}
 	return true
+}
+
+// propSame: a and b give key k the same value (or both lack it).
+func propSame(a, b *propTable, k string) bool {
+	va, oka := a.get(k)
+	vb, okb := b.get(k)
+	return oka == okb && va == vb
+}
+
+// commonPropAncestor is the closest table both a and b are layered over
+// (nil when none). Chains are at most maxPropDepth+1 long.
+func commonPropAncestor(a, b *propTable) *propTable {
+	var buf [maxPropDepth + 2]*propTable
+	chain := buf[:0]
+	for t := a; t != nil; t = t.parent {
+		chain = append(chain, t)
+	}
+	for t := b; t != nil; t = t.parent {
+		for _, c := range chain {
+			if c == t {
+				return t
+			}
+		}
+	}
+	return nil
 }
 
 func buildCustomPropTable(parent *ComputedStyle, m map[string]string, reverts ...map[string]string) (*propTable, *byte) {

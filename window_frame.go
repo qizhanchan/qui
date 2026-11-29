@@ -79,18 +79,37 @@ func (w *Window) InvalidateRect(r Rect) {
 // overlays, programmatic Layout calls, tests) the widget's old and new
 // paint extents are invalidated directly so the move is visible without
 // a layout pass to promote it.
-func (w *Window) noteBoundsChange(self Widget, oldPaint, newPaint Rect) {
+func (w *Window) noteBoundsChange(self Widget, oldRect, oldPaint, newPaint Rect) {
 	if w == nil {
 		return
 	}
 	w.assertUIThread("Window.noteBoundsChange")
 	if w.inLayoutPass {
+		if _, seen := w.jitterSeen[self]; seen {
+			return
+		}
 		// Sub-pixel jitter (float text advances make flex hand a widget
 		// 581.95px one frame and 582px the next) must not promote the
 		// whole frame: both extents cover the same pixels, so repainting
 		// them in place is exact. Only a real move (≥ boundsEpsilon on
 		// some edge) needs the full repaint.
-		if rectsNearlyEqual(oldPaint, newPaint, boundsEpsilon) {
+		//
+		// The repaint waits for the end of the pass, like a real move's: a
+		// box laid out twice in one pass may end exactly where it started,
+		// and then nothing of it changed. A fixed box is — placed by its
+		// container, then against the viewport — and when both places show
+		// the same pixels (a box as large as the window: YouTube's hidden
+		// guide drawer and its scrim) each layout pass used to repaint the
+		// whole window twice.
+		if _, moved := w.movedFirst[self]; !moved && rectsNearlyEqual(oldPaint, newPaint, boundsEpsilon) {
+			if len(w.jitters) < maxJitterRects {
+				if w.jitterSeen == nil {
+					w.jitterSeen = map[Widget]struct{}{}
+				}
+				w.jitterSeen[self] = struct{}{}
+				w.jitters = append(w.jitters, jitterEntry{w: self, rect: oldRect, paint: oldPaint})
+				return
+			}
 			w.InvalidateRect(oldPaint)
 			w.InvalidateRect(newPaint)
 			return
@@ -144,6 +163,21 @@ const maxMovedRects = 128
 // flushMovedRects repaints what the layout pass moved: each moved
 // widget's extent before the pass and after it, when they differ.
 func (w *Window) flushMovedRects() {
+	for _, j := range w.jitters {
+		if j.w.Bounds() == j.rect {
+			continue // laid out again where it was: nothing changed
+		}
+		now := Rect{}
+		if o, ok := j.w.(interface{ Window() *Window }); ok && o.Window() == w {
+			now = DamageBoundsInWindow(j.w)
+		}
+		if debugDamage {
+			// Named here: InvalidateRect below would only say "caller".
+			w.noteDamage("jitter:"+damageLabel(j.w), now)
+		}
+		w.InvalidateRect(j.paint)
+		w.InvalidateRect(now)
+	}
 	for i, wd := range w.movedWidgets {
 		old := w.movedRects[i]
 		now := Rect{}
@@ -168,7 +202,21 @@ func (w *Window) resetMoved() {
 	clear(w.movedWidgets)
 	w.movedWidgets = w.movedWidgets[:0]
 	clear(w.movedFirst)
+	clear(w.jitters)
+	w.jitters = w.jitters[:0]
+	clear(w.jitterSeen)
 }
+
+// jitterEntry is a widget whose bounds changed by less than boundsEpsilon
+// during the layout pass: its rectangle and paint extent before the pass.
+type jitterEntry struct {
+	w           Widget
+	rect, paint Rect
+}
+
+// maxJitterRects bounds the jitters a layout pass settles at its end; past
+// it they repaint at once.
+const maxJitterRects = 256
 
 // rectsNearlyEqual reports whether every edge of a and b is within eps.
 func rectsNearlyEqual(a, b Rect, eps float32) bool {
@@ -283,6 +331,9 @@ func (w *Window) tickAnimators(now time.Time) {
 		dirty, done := a.Tick(now)
 		if aw, ok := a.(WidgetAnimator); ok {
 			w.damageSrc = aw.AnimatedWidget()
+		}
+		if debugDamage && !dirty.IsEmpty() {
+			w.noteTickDamage("anim", a, w.damageSrc, dirty)
 		}
 		if ca, ok := a.(CompositeAnimator); ok && ca.CompositeOnlyDamage() {
 			w.compositeOnlyInv++

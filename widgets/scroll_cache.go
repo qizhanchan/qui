@@ -110,11 +110,9 @@ type scrollCache struct {
 	phase   Point // sub-pixel phase the tiles are rasterized at
 	content Widget
 	valid   bool
-	// disabled: the content needed the window canvas (GPU draws).
-	disabled bool
-	seq      uint64 // window paint the damage was last applied for
-	seqSet   bool
-	layers   []Widget // animated layers and their covers, kept out of it (anim_layer.go)
+	seq     uint64 // window paint the damage was last applied for
+	seqSet  bool
+	layers  []Widget // animated layers and their covers, kept out of it (anim_layer.go)
 	// pic is the content recorded over picRect (content device space);
 	// nil once content damage made it stale.
 	pic     *Picture
@@ -323,8 +321,22 @@ func (s *ScrollView) cacheWanted(layers []cacheLayer) bool {
 	if !(s.PixelScroll && s.FixedViewport) && !s.nestedLayerWanted() {
 		return false
 	}
-	if s.cache != nil && s.cache.disabled && s.cache.content == s.Content {
-		return false
+	if s.cacheOffFor != nil && s.cacheOffFor == s.Content {
+		// The content queued a draw on the window's compositor (a
+		// video): the tiles cannot stand in for it. Remembered past
+		// dropCache: a fresh cache rasterized the video into a tile again
+		// through the probe, its retained draw went nowhere and the page
+		// lost the picture after its first second.
+		//
+		// Until what queued it is no longer part of the tiles: a player
+		// that painted once before its column became sticky (the column
+		// is then a box over the tiles, painted straight into the frame)
+		// otherwise kept the whole page out of the cache for good — no
+		// tiles, no hole for the host to scroll, no composited layers.
+		if !s.cacheOffReasonGone() {
+			return false
+		}
+		s.cacheOffFor, s.cacheOffBy = nil, nil
 	}
 	// A box that cannot be drawn on its own exactly as in place (an
 	// ancestor transforms, clips or applies an effect — a fixed box under a
@@ -344,6 +356,40 @@ func (s *ScrollView) cacheWanted(layers []cacheLayer) bool {
 
 // inTiles reports whether viewport box w is painted into the tiles.
 func (s *ScrollView) inTiles(w Widget) bool { return slices.Contains(s.tileBoxes, w) }
+
+// cacheOffReasonGone reports whether the widget whose compositor draw
+// turned the cache off (cacheOffBy) is no longer painted with the content:
+// it left the content, or it is now inside a fixed / sticky box that is
+// drawn over the tiles.
+func (s *ScrollView) cacheOffReasonGone() bool {
+	by := s.cacheOffBy
+	if by == nil {
+		return false
+	}
+	for cur := by; cur != nil; cur = cur.Parent() {
+		if cur == s.Content {
+			return false
+		}
+		if slices.Contains(s.vpBoxes, cur) && plainPathToContent(cur, s.Content) {
+			return true
+		}
+	}
+	return true // not under the content any more
+}
+
+// inCoverBox reports whether w is, or is inside, one of the fixed / sticky
+// boxes drawn over the tiles: nothing of it is in a tile.
+func (s *ScrollView) inCoverBox(w Widget) bool {
+	if len(s.vpBoxes) == 0 {
+		return false
+	}
+	for cur := w; cur != nil && cur != s.Content; cur = cur.Parent() {
+		if slices.Contains(s.vpBoxes, cur) {
+			return !s.inTiles(cur)
+		}
+	}
+	return false
+}
 
 // coverBoxes are the viewport boxes drawn over the tiles.
 func (s *ScrollView) coverBoxes() []Widget {
@@ -520,7 +566,10 @@ func (s *ScrollView) drawCached(canvas Canvas, effClip, vp Rect) bool {
 	// one, so apply it once.
 	if !c.seqSet || c.seq != seq {
 		c.seq, c.seqSet = seq, true
-		rects, all := win.ContentDirtyFor(s)
+		// What changed inside a box drawn over the tiles changed no tile: a
+		// player in a sticky column repaints for every video frame, and
+		// each such frame invalidated the tiles behind the column.
+		rects, all := win.ContentDirtyForExcept(s, s.inCoverBox)
 		if !c.valid || all {
 			if debugTiles {
 				noteTileInvalid(fmt.Sprintf("all(valid=%v)", c.valid))
@@ -542,8 +591,8 @@ func (s *ScrollView) drawCached(canvas Canvas, effClip, vp Rect) bool {
 				dev = append(dev, d)
 			}
 			if s.repaintDamage(canvas, m, off, need.Add(off), dev, layers) {
-				c.disabled = true
 				s.dropCache()
+				s.cacheOffFor = s.Content
 				s.dropGPULayers()
 				s.leaveHole()
 				return false
@@ -584,8 +633,8 @@ func (s *ScrollView) drawCached(canvas Canvas, effClip, vp Rect) bool {
 	}
 	late := !lateTilesOff && s.holed && time.Since(s.hostScrollAt) < hostScrollWindow && holeWanted
 	if s.prepareTiles(canvas, m, off, view, skew, ready, farOK, late, layers, seq) {
-		c.disabled = true
 		s.dropCache()
+		s.cacheOffFor = s.Content
 		s.dropGPULayers()
 		s.leaveHole()
 		return false
@@ -635,7 +684,7 @@ func (s *ScrollView) drawCached(canvas Canvas, effClip, vp Rect) bool {
 
 	// The animated layers, then the fixed / sticky boxes on top, as the
 	// content would paint them.
-	if !s.drawGPULayers(canvas, effClip, vp, layers, seq) {
+	if !s.drawGPULayers(canvas, effClip, vp, layers, seq, hole) {
 		s.drawLayers(canvas, effClip, layers, seq)
 	}
 	depth := canvas.Save()
@@ -1114,6 +1163,8 @@ func (s *ScrollView) drawContentInto(window, cc Canvas, m Matrix, off image.Poin
 		cc = retainedProbeCanvas{Canvas: cc, probe: probe}
 	} else if _, isPage := window.(CrossThreadRetainedCanvas); isPage {
 		cc = crossThreadProbeCanvas{Canvas: cc, probe: probe}
+	} else if _, isVideo := window.(VideoSurfaceCanvas); isVideo {
+		cc = videoProbeCanvas{Canvas: cc, probe: probe}
 	}
 	cc.Translate(float32(off.X), float32(off.Y))
 	cc.Concat(m)
@@ -1127,6 +1178,16 @@ func (s *ScrollView) drawContentInto(window, cc Canvas, m Matrix, off image.Poin
 		s.Content.Draw(cc)
 	}
 	restore()
+	if probe.used {
+		s.cacheOffBy, _ = probe.by.(Widget)
+		if debugTiles {
+			who := "something that named no widget"
+			if s.cacheOffBy != nil {
+				who = describeForDebug(s.cacheOffBy)
+			}
+			noteTileBypass("the content needs the compositor: " + who)
+		}
+	}
 	return probe.used
 }
 
@@ -1362,26 +1423,41 @@ func isWidgetHiddenOrCollapsed(w Widget) bool {
 
 // gpuProbe records that content tried to queue a GPU / retained draw
 // while rendering into the cache.
-type gpuProbe struct{ used bool }
+// gpuProbe notes that something drawn into a recording asked for the
+// window's compositor, and what: by, the key of the first draw queued
+// (the widget that draws it, for a video), when it gave one.
+type gpuProbe struct {
+	used bool
+	by   any
+}
+
+func (p *gpuProbe) note(key any) {
+	if !p.used {
+		p.by = key
+	}
+	p.used = true
+}
 
 type gpuProbeCanvas struct {
 	Canvas
 	probe *gpuProbe
 }
 
-func (p gpuProbeCanvas) QueueGPUDraw(func(*GPUFrame)) { p.probe.used = true }
-func (p gpuProbeCanvas) QueueRetainedGPUDraw(any, Rect, func(*GPUFrame)) {
-	p.probe.used = true
+func (p gpuProbeCanvas) QueueGPUDraw(func(*GPUFrame)) { p.probe.note(nil) }
+func (p gpuProbeCanvas) QueueRetainedGPUDraw(key any, _ Rect, _ func(*GPUFrame)) {
+	p.probe.note(key)
 }
-func (p gpuProbeCanvas) QueueRetainedDraw(any, Rect, func(Compositor)) { p.probe.used = true }
-func (p gpuProbeCanvas) ClipBounds() Rect                              { return p.Canvas.ClipBounds() }
+func (p gpuProbeCanvas) QueueRetainedDraw(key any, _ Rect, _ func(Compositor)) { p.probe.note(key) }
+func (p gpuProbeCanvas) ClipBounds() Rect                                      { return p.Canvas.ClipBounds() }
 
 type retainedProbeCanvas struct {
 	Canvas
 	probe *gpuProbe
 }
 
-func (p retainedProbeCanvas) QueueRetainedDraw(any, Rect, func(Compositor)) { p.probe.used = true }
+func (p retainedProbeCanvas) QueueRetainedDraw(key any, _ Rect, _ func(Compositor)) {
+	p.probe.note(key)
+}
 
 // crossThreadProbeCanvas: a page window's canvas (RFC 0005).
 type crossThreadProbeCanvas struct {
@@ -1389,14 +1465,28 @@ type crossThreadProbeCanvas struct {
 	probe *gpuProbe
 }
 
-func (p crossThreadProbeCanvas) QueueCrossThreadRetainedDraw(any, Rect, func(Compositor)) {
-	p.probe.used = true
+func (p crossThreadProbeCanvas) QueueCrossThreadRetainedDraw(key any, _ Rect, _ func(Compositor)) {
+	p.probe.note(key)
 }
+
+// videoProbeCanvas: the canvas of a page whose host is in another process
+// (a video surface names itself on the window's canvas, not the cache's).
+type videoProbeCanvas struct {
+	Canvas
+	probe *gpuProbe
+}
+
+func (p videoProbeCanvas) QueueVideoSurface(key any, _, _, _ Rect, _ uint64) { p.probe.note(key) }
+func (p videoProbeCanvas) BackdropFilter(b Rect, s *Path, f ImageFilter) {
+	probeBackdrop(p.Canvas, b, s, f)
+}
+func (p videoProbeCanvas) ClipBounds() Rect        { return probeClip(p.Canvas, false) }
+func (p videoProbeCanvas) ClipBoundsLogical() Rect { return probeClip(p.Canvas, true) }
 
 // ContentCached reports whether the last paint drew the content through
 // the content cache (diagnostics and tests).
 func (s *ScrollView) ContentCached() bool {
-	return s.cache != nil && s.cache.valid && !s.cache.disabled
+	return s.cache != nil && s.cache.valid
 }
 
 // TileBuffersForTest returns the content tiles' buffers by tile index and

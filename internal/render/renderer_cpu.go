@@ -83,7 +83,7 @@ func (r *CPURenderer) Begin(windowSize gfx.Size) gfx.Canvas {
 	ic := imageCanvas{CanvasState: state, Backend: r.backend, Layers: newFrontendLayerTracker()}
 	if r.sink != nil {
 		r.sinkActive = true
-		r.sink.RetainedBegin(r.damage)
+		r.sink.RetainedBegin(r.damage, r.damageRects)
 		if r.sinkDescribed {
 			return describedSinkCanvas{imageCanvas: ic, sink: r.sink}
 		}

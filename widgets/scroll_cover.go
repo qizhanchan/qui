@@ -3,6 +3,7 @@ package widgets
 import (
 	"image"
 	"math"
+	"time"
 
 	. "github.com/qizhanchan/qui"
 )
@@ -37,7 +38,12 @@ type coverRaster struct {
 	// bare: recorded for its rectangle and backdrop filters only, without
 	// pixels — the frame itself holds the box over a hole (scroll_hole.go).
 	bare bool
+	at   time.Time // when it was recorded
 }
+
+// bareCoverRecordEvery is how often a bare cover record whose box keeps
+// changing is made again.
+const bareCoverRecordEvery = 250 * time.Millisecond
 
 type coverKey struct {
 	a, d           float32
@@ -84,7 +90,18 @@ func (s *ScrollView) updateCoverRasters(canvas Canvas, win *Window, phys image.R
 			live[w] = cr
 			continue
 		}
-		cr = &coverRaster{rect: r, key: key, bare: bare}
+		// A bare record holds no pixels — only where the box is and what it
+		// filters behind it — and the frame draws the box itself: recording
+		// the box again for every change of its content is recording it for
+		// nothing. A large sticky box with content that changes every frame
+		// (a page's main column with a video player in it) was recorded
+		// whole, sixty times a second: 70 MB/s of display list thrown away.
+		// Its backdrop filters are looked at again a few times a second.
+		if cr != nil && cr.key == key && cr.bare && bare && time.Since(cr.at) < bareCoverRecordEvery {
+			live[w] = cr
+			continue
+		}
+		cr = &coverRaster{rect: r, key: key, bare: bare, at: time.Now()}
 		live[w] = cr
 		var cc Canvas
 		pc, rec := NewPictureCanvas(image.Rect(0, 0, r.Dx(), r.Dy()))

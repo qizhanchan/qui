@@ -104,7 +104,16 @@ func (w *Window) noteContentDirty(r Rect) { w.noteContentDirtyOwned(r, w.current
 type damageOwner struct {
 	keeper Widget
 	known  bool
+	// src is the widget whose change it is; nil when not known or when
+	// rectangles of several widgets were merged. A layer that keeps
+	// bitmaps of its own subtree (an animated layer's children) takes only
+	// damage from inside it (ContentDirtyWithin): the display item client
+	// of Chromium's raster invalidation.
+	src Widget
 }
+
+// sameLayer: a and b belong to the same retained layer.
+func (o damageOwner) sameLayer(b damageOwner) bool { return o.keeper == b.keeper && o.known == b.known }
 
 // currentDamageOwner is the owner of the damage being recorded now.
 func (w *Window) currentDamageOwner() damageOwner {
@@ -115,10 +124,10 @@ func (w *Window) currentDamageOwner() damageOwner {
 	// a style change) is its own content damage.
 	for p := w.damageSrc; p != nil; p = p.Parent() {
 		if keepsOffscreen(p) {
-			return damageOwner{keeper: p, known: true}
+			return damageOwner{keeper: p, known: true, src: w.damageSrc}
 		}
 	}
-	return damageOwner{known: true}
+	return damageOwner{known: true, src: w.damageSrc}
 }
 
 // withDamageSource records the damage fn adds as src's.
@@ -140,7 +149,15 @@ func (w *Window) noteContentDirtyOwned(r Rect, o damageOwner) {
 // maxContentDirty rectangles.
 func addContentDamage(rects []Rect, owners []damageOwner, r Rect, o damageOwner) ([]Rect, []damageOwner) {
 	for i, d := range rects {
-		if rectContains(d, r) && (owners[i] == o || !owners[i].known) {
+		// Covered already — by damage of the same source, or of no known
+		// one. A rectangle of another widget's is kept beside it while
+		// there is room: a large one would otherwise take in every small
+		// one inside it and stand for all their sources at once.
+		if rectContains(d, r) && (owners[i].sameLayer(o) || !owners[i].known) &&
+			(owners[i].src == o.src || owners[i].src == nil || len(rects) >= maxContentDirty) {
+			if owners[i].src != o.src {
+				owners[i].src = nil
+			}
 			return rects, owners
 		}
 	}
@@ -152,7 +169,7 @@ func addContentDamage(rects []Rect, owners []damageOwner, r Rect, o damageOwner)
 	// layer. The list still covers every damaged pixel.
 	best, bestGrow, same := 0, float32(-1), false
 	for i, d := range rects {
-		ownerMatch := owners[i] == o
+		ownerMatch := owners[i].sameLayer(o)
 		if same && !ownerMatch {
 			continue
 		}
@@ -165,6 +182,8 @@ func addContentDamage(rects []Rect, owners []damageOwner, r Rect, o damageOwner)
 	rects[best] = rects[best].Union(r)
 	if !same {
 		owners[best] = damageOwner{}
+	} else if owners[best].src != o.src {
+		owners[best].src = nil
 	}
 	return rects, owners
 }
@@ -264,6 +283,33 @@ func (w *Window) ContentDirty() (rects []Rect, all bool) {
 	return w.contentDirty, w.contentDirtyAll
 }
 
+// ContentDirtyWithin reports whether content damage that may come from
+// root's subtree (root included) touches r, in window coordinates: damage
+// whose source is not known counts, damage from a widget outside the
+// subtree — an ancestor repainting for a change of its own, something
+// that merely overlaps — does not.
+func (w *Window) ContentDirtyWithin(root Widget, r Rect) bool {
+	_, hit := w.ContentDirtySourceWithin(root, r)
+	return hit
+}
+
+// ContentDirtySourceWithin is ContentDirtyWithin with the widget the
+// damage came from (nil: not known), for diagnostics.
+func (w *Window) ContentDirtySourceWithin(root Widget, r Rect) (Widget, bool) {
+	if w == nil || w.contentDirtyAll {
+		return nil, true
+	}
+	for i, d := range w.contentDirty {
+		if !d.Intersects(r) {
+			continue
+		}
+		if src := w.contentOwners[i].src; src == nil || src == root || isAncestorWidget(root, src) {
+			return src, true
+		}
+	}
+	return nil, false
+}
+
 // ContentDirtyFor is ContentDirty restricted to what keeper's content
 // holds: damage from widgets inside it (or inside a keeper nested in it)
 // and damage of unknown origin. The slice is fresh.
@@ -278,6 +324,30 @@ func (w *Window) ContentDirtyFor(keeper Widget) (rects []Rect, all bool) {
 		if o := w.contentOwners[i]; !o.known || o.keeper != nil && (o.keeper == keeper || isAncestorWidget(keeper, o.keeper)) {
 			rects = append(rects, r)
 		}
+	}
+	return rects, false
+}
+
+// ContentDirtyForExcept is ContentDirtyFor without the damage whose source
+// widget is known and for which drop reports true: what the keeper does
+// not paint into its retained pixels although it is inside it (a box it
+// draws over them).
+func (w *Window) ContentDirtyForExcept(keeper Widget, drop func(src Widget) bool) (rects []Rect, all bool) {
+	if w == nil {
+		return nil, true
+	}
+	if w.contentDirtyAll {
+		return nil, true
+	}
+	for i, r := range w.contentDirty {
+		o := w.contentOwners[i]
+		if o.known && !(o.keeper != nil && (o.keeper == keeper || isAncestorWidget(keeper, o.keeper))) {
+			continue
+		}
+		if o.src != nil && drop != nil && drop(o.src) {
+			continue
+		}
+		rects = append(rects, r)
 	}
 	return rects, false
 }

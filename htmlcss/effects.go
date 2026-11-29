@@ -304,6 +304,15 @@ func (g *gradientSpec) shaderFor(bounds qui.Rect) qui.Shader {
 		}
 		return qui.ConicGradient{Center: qui.Point{X: cx, Y: cy}, Angle: g.angleDeg * float32(math.Pi) / 180, Stops: g.stops, LUT: g.conicLUT}
 	}
+	gradient := g.linearFor(bounds)
+	if g.repeating && len(gradient.Stops) >= 2 {
+		return repeatingLinearShader{gradient, gradient.Stops[0].Offset, gradient.Stops[len(gradient.Stops)-1].Offset}
+	}
+	return gradient
+}
+
+// linearFor resolves a linear gradient's line and stops in bounds.
+func (g *gradientSpec) linearFor(bounds qui.Rect) qui.LinearGradient {
 	angle := g.angleDeg
 	if g.cornerX != 0 && bounds.W > 0 && bounds.H > 0 {
 		// The gradient line is perpendicular to the diagonal joining the
@@ -321,15 +330,95 @@ func (g *gradientSpec) shaderFor(bounds qui.Rect) qui.Shader {
 	if len(g.stopTokens) > 0 {
 		stops = g.interpolateStops(gradientStopsAt(g.stopTokens, 2*half))
 	}
-	gradient := qui.LinearGradient{
+	return qui.LinearGradient{
 		Start: qui.Point{X: cx - dx*half, Y: cy - dy*half},
 		End:   qui.Point{X: cx + dx*half, Y: cy + dy*half},
 		Stops: stops,
 	}
-	if g.repeating && len(stops) >= 2 {
-		return repeatingLinearShader{gradient, stops[0].Offset, stops[len(stops)-1].Offset}
+}
+
+// paintedBands lists the parts of bounds where the gradient is not fully
+// transparent, each grown by a pixel so the shader still decides every
+// edge pixel: a fill clipped to them paints what a fill of all of bounds
+// would. nil means all of bounds (any gradient but a plain linear one
+// along an axis, or one with nothing transparent to skip). A mask that is
+// two hairlines at the box's edges — hard stops to transparent a fraction
+// of a pixel in — was shaded pixel by pixel over the whole box every time
+// it was drawn.
+func (g *gradientSpec) paintedBands(bounds qui.Rect) []qui.Rect {
+	if g == nil || g.radial || g.conic || g.repeating || g.cornerX != 0 || g.cornerY != 0 || bounds.W <= 0 || bounds.H <= 0 {
+		return nil
 	}
-	return gradient
+	lg := g.linearFor(bounds)
+	horizontal := lg.Start.Y == lg.End.Y
+	if !horizontal && lg.Start.X != lg.End.X {
+		return nil // not along an axis
+	}
+	stops := lg.Stops
+	if len(stops) == 0 {
+		return nil
+	}
+	clear := func(i int) bool { return stops[i].Color.A <= 0 }
+	// Opaque runs of the gradient's parameter t, over [0,1] of the line;
+	// before the first stop and after the last the end colors hold.
+	type run struct{ a, b float32 }
+	var runs []run
+	add := func(a, b float32) {
+		a, b = max(a, 0), min(b, 1)
+		if b < a {
+			return
+		}
+		if n := len(runs); n > 0 && a <= runs[n-1].b {
+			runs[n-1].b = max(runs[n-1].b, b)
+			return
+		}
+		runs = append(runs, run{a, b})
+	}
+	if !clear(0) {
+		add(0, stops[0].Offset)
+	}
+	for i := 0; i+1 < len(stops); i++ {
+		if stops[i+1].Offset < stops[i].Offset {
+			return nil // unsorted stops: leave it to the shader
+		}
+		if !clear(i) || !clear(i+1) {
+			add(stops[i].Offset, stops[i+1].Offset)
+		}
+	}
+	if last := len(stops) - 1; !clear(last) {
+		add(stops[last].Offset, 1)
+	}
+	if len(runs) == 1 && runs[0].a <= 0 && runs[0].b >= 1 {
+		return nil
+	}
+	out := make([]qui.Rect, 0, len(runs))
+	for _, r := range runs {
+		if horizontal {
+			x0 := lg.Start.X + (lg.End.X-lg.Start.X)*r.a
+			x1 := lg.Start.X + (lg.End.X-lg.Start.X)*r.b
+			if x1 < x0 {
+				x0, x1 = x1, x0
+			}
+			band := qui.Rect{X: x0 - 1, Y: bounds.Y, W: x1 - x0 + 2, H: bounds.H}.Intersect(bounds)
+			if band.W > 0 {
+				out = append(out, band)
+			}
+			continue
+		}
+		y0 := lg.Start.Y + (lg.End.Y-lg.Start.Y)*r.a
+		y1 := lg.Start.Y + (lg.End.Y-lg.Start.Y)*r.b
+		if y1 < y0 {
+			y0, y1 = y1, y0
+		}
+		band := qui.Rect{X: bounds.X, Y: y0 - 1, W: bounds.W, H: y1 - y0 + 2}.Intersect(bounds)
+		if band.H > 0 {
+			out = append(out, band)
+		}
+	}
+	if out == nil {
+		out = []qui.Rect{} // nothing to paint at all
+	}
+	return out
 }
 
 func absf(v float32) float32 {

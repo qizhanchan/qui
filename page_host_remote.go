@@ -2,6 +2,8 @@ package qui
 
 import (
 	"image"
+
+	"github.com/qizhanchan/qui/internal/gfx"
 	"log"
 	"os"
 )
@@ -258,7 +260,7 @@ func (h *PageHost) CommitRemoteFrame(f RemoteFrame) bool {
 		}
 	}
 	if f.DrawsSet {
-		h.draws = remoteDraws(f.Draws, bounds)
+		h.draws = h.remoteDraws(f.Draws, bounds)
 		h.drawsSeq++
 	}
 	if len(f.Forget) > 0 && len(h.forgetPending) < 1<<16 {
@@ -289,9 +291,35 @@ func (h *PageHost) CommitRemoteFrame(f RemoteFrame) bool {
 // remoteDraws keeps the overlay draws a remote page may ask the host to
 // run: described as data, bounded, and showing nowhere but inside the
 // page's frame — the host draws them over its own window.
-func remoteDraws(ds []PageRetainedDraw, bounds image.Rectangle) []PageRetainedDraw {
+func (h *PageHost) remoteDraws(ds []PageRetainedDraw, bounds image.Rectangle) []PageRetainedDraw {
 	var out []PageRetainedDraw
 	for _, d := range ds {
+		if d.Video != 0 && d.Key != nil && len(out) < 64 {
+			// A video surface: its frames come on their own route
+			// (SetRemoteVideoFrame); the draw shows the latest one, only
+			// inside the frame.
+			if !finiteRects(d.Bounds, d.VideoSrc, d.VideoDst) {
+				continue
+			}
+			fb := gfx.Rect{W: float32(bounds.Dx()), H: float32(bounds.Dy())}
+			hole := d.Bounds.Intersect(fb)
+			if hole.IsEmpty() || d.VideoSrc.W <= 0 || d.VideoSrc.H <= 0 || d.VideoSrc.W > 1<<14 || d.VideoSrc.H > 1<<14 {
+				continue
+			}
+			dst := d.VideoDst.Intersect(hole)
+			if dst.IsEmpty() {
+				continue
+			}
+			// The part of src that dst kept, as the clipped dst kept of it.
+			sx, sy := d.VideoSrc.W/d.VideoDst.W, d.VideoSrc.H/d.VideoDst.H
+			src := gfx.Rect{X: d.VideoSrc.X + (dst.X-d.VideoDst.X)*sx, Y: d.VideoSrc.Y + (dst.Y-d.VideoDst.Y)*sy, W: dst.W * sx, H: dst.H * sy}
+			if debugRemotePage {
+				logRemote("video surface %d in frame: hole=%v dst=%v", d.Video, hole, dst)
+			}
+			out = append(out, PageRetainedDraw{Key: d.Key, Bounds: hole, Under: true, Video: d.Video, VideoSrc: src, VideoDst: dst,
+				Draw: h.videoDraw(d.Video, src, dst)})
+			continue
+		}
 		sc := d.Scene
 		if d.Key == nil || len(out) >= 64 || !sc.valid() {
 			continue
@@ -392,4 +420,17 @@ func logRemote(format string, args ...any) {
 	if debugRemotePage {
 		log.Printf("qui/remote-page: "+format, args...)
 	}
+}
+
+// finiteRects reports whether every coordinate is a finite number (a
+// remote page's rectangles are untrusted).
+func finiteRects(rs ...gfx.Rect) bool {
+	for _, r := range rs {
+		for _, v := range [4]float32{r.X, r.Y, r.W, r.H} {
+			if v != v || v > 1<<20 || v < -(1<<20) {
+				return false
+			}
+		}
+	}
+	return true
 }

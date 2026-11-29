@@ -232,7 +232,13 @@ func parseSTRPS(r *bitReader, idx int, sets []stRPS, numInSPS int) (stRPS, error
 }
 
 // ParseSPS parses a sequence parameter set NAL unit (2-byte header first).
-func ParseSPS(nal []byte) (*SPS, error) {
+func ParseSPS(nal []byte) (*SPS, error) { return parseSPS(nal, false) }
+
+// ParseSPSAnyDepth is ParseSPS for a stream a hardware decoder takes:
+// bit depths above 8 (Main 10) are accepted.
+func ParseSPSAnyDepth(nal []byte) (*SPS, error) { return parseSPS(nal, true) }
+
+func parseSPS(nal []byte, anyDepth bool) (*SPS, error) {
 	var r bitReader
 	r.reset(unescape(nil, nal[2:]))
 	s := &SPS{}
@@ -335,7 +341,7 @@ func ParseSPS(nal []byte) (*SPS, error) {
 	if r.e != nil {
 		return nil, r.e
 	}
-	if s.ChromaFormat != 1 || s.BitDepth != 8 || s.BitDepthC != 8 {
+	if s.ChromaFormat != 1 || (s.BitDepth != 8 || s.BitDepthC != 8) && !anyDepth {
 		return nil, errUnsupported
 	}
 	if s.Log2Ctb < 4 || s.Log2Ctb > 6 || s.Log2MaxTb > 5 || s.Log2MaxTb > s.Log2Ctb || s.Log2MinTb >= s.Log2MinCb ||

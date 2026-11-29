@@ -266,9 +266,10 @@ type elMedia struct {
 	bgImgNatural qui.Size
 	bgImgRatio   float32
 	bgImgs       map[string]*bgImage // loaded background-image layers by URL
-	// mask-image: url() source, cached by URL (applyMasking).
-	maskSrc    maskSource
-	maskSrcURL string
+	// mask-image: each layer's url() source and the URL it was loaded
+	// from, by layer (applyMasking).
+	maskSrcs    []maskSource
+	maskSrcURLs []string
 }
 
 var zeroMedia elMedia

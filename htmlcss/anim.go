@@ -1018,6 +1018,17 @@ func (e *El) updateAnimations(prev, cs *ComputedStyle) {
 		e.cancelAnimations()
 		return
 	}
+	// Under a display: none ancestor the element generates no box, and
+	// nothing animates on it (css-animations-1 §3: "Setting the display
+	// property to none will terminate any running animation applied to the
+	// element and its descendants"; Blink: Element::DetachLayoutTree cancels
+	// the CSS animations of every element of the detached subtree). They
+	// start over when the subtree is rendered again
+	// (restartSubtreeAnimations).
+	if (e.anim != nil || cs.raw["animation"] != "" || cs.raw["transition"] != "") && e.DisplayNone() {
+		e.cancelAnimations()
+		return
+	}
 	now := time.Now()
 	started := false
 	st := e.anim
@@ -1157,6 +1168,23 @@ func (e *El) updateAnimations(prev, cs *ComputedStyle) {
 
 func (cs *ComputedStyle) displayNoneFlag() bool { return cs.Display == "none" }
 
+// restartSubtreeAnimations starts the animations of e's descendants again
+// after e came back from display: none: they were cancelled while the
+// subtree generated no boxes (updateAnimations), and their own styles did
+// not change, so no restyle of theirs would start them.
+func (e *El) restartSubtreeAnimations() {
+	for _, k := range e.elementKids {
+		d, ok := k.(*El)
+		if !ok || d.displayNone {
+			continue
+		}
+		if cs := d.lastCS; cs != nil && d.anim == nil && cs.raw["animation"] != "" {
+			d.updateAnimations(cs, cs)
+		}
+		d.restartSubtreeAnimations()
+	}
+}
+
 func (e *El) cancelAnimations() {
 	st := e.anim
 	if st == nil {
@@ -1201,6 +1229,14 @@ func (a *elAnimator) Perpetual() bool {
 func (a *elAnimator) Tick(now time.Time) (qui.Rect, bool) {
 	e := a.e
 	if e.anim == nil {
+		return qui.Rect{}, true
+	}
+	if e.DisplayNone() {
+		// An ancestor went display: none since the animation started (a
+		// player hiding its buffering spinner): see updateAnimations.
+		// YouTube's hidden spinner otherwise damaged the page — and with it
+		// the blurred backdrop it sits on — every frame of playback.
+		e.cancelAnimations()
 		return qui.Rect{}, true
 	}
 	done := e.tickAnimations(now)

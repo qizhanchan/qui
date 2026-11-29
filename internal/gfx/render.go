@@ -18,6 +18,18 @@ type VectorSource interface {
 	Rasterize(width, height int, tint Color) image.Image
 }
 
+// OnceVectorSource is a VectorSource whose picture is drawn once and not
+// kept: RasterizeInto renders it into dst (zeroed, with its origin at
+// (0,0)) at dst's size. A canvas draws such a source through a pooled
+// bitmap instead of asking for an image the source would keep — for a
+// picture that is replaced before it is drawn again (a mask image a page
+// sets anew every video frame), where a kept bitmap per picture is only
+// garbage.
+type OnceVectorSource interface {
+	VectorSource
+	RasterizeInto(dst *image.RGBA, tint Color)
+}
+
 // DrawVector is a thin shim that forwards to the canvas's own DrawVector
 // method. Kept as a free function for the historical call sites (svg
 // examples, widget helpers, embedded apps) that pre-date DrawVector

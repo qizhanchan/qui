@@ -69,6 +69,9 @@ func parseSVG(r io.Reader, into *Document) error {
 		}
 		resolveMasks(&into.Root, masks)
 	}
+	if clips := collectClipPaths(data); len(clips) > 0 {
+		resolveClipPaths(&into.Root, clips)
+	}
 	return nil
 }
 
@@ -87,6 +90,8 @@ func parseSVGRoot(dec *xml.Decoder, start xml.StartElement, doc *Document) error
 			doc.Height = parseDimension(a.Value)
 		case "xmlns":
 			doc.XMLNS = a.Value
+		case "preserveAspectRatio":
+			doc.Aspect = parsePreserveAspect(a.Value)
 		}
 	}
 	// id / transform / style / presentation attributes as on any element:
@@ -266,7 +271,7 @@ func parseElement(dec *xml.Decoder, start xml.StartElement) (Element, error) {
 		return p, skipTo(dec, start.End())
 	case "text":
 		return parseText(dec, start)
-	case "defs", "mask", "title", "desc", "metadata", "pattern":
+	case "defs", "mask", "clipPath", "title", "desc", "metadata", "pattern":
 		// Recognised-but-unused — skip the subtree so following
 		// siblings parse correctly.
 		return nil, skipTo(dec, start.End())
@@ -314,6 +319,8 @@ func applyBaseAttrs(b *elementBase, attrs []xml.Attr) error {
 			b.Transform = t
 		case "mask":
 			b.MaskRef = parseMaskRef(a.Value)
+		case "clip-path":
+			b.ClipRef = parseMaskRef(a.Value)
 		case "style":
 			// handled in pass 2
 		default:
@@ -324,6 +331,9 @@ func applyBaseAttrs(b *elementBase, attrs []xml.Attr) error {
 	for _, a := range attrs {
 		if a.Name.Local == "style" {
 			applyStyleString(&b.Style, a.Value)
+			if ref, ok := clipRefInStyle(a.Value); ok {
+				b.ClipRef = ref
+			}
 		}
 	}
 	return nil

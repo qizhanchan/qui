@@ -140,6 +140,7 @@ type golangSource struct {
 	scrub     *golangScrub
 	mu        sync.Mutex // guards play, ahead and closed
 	play      *videoDecoder
+	hwOnly    bool // the stream needs the hardware decoder (HEVC Main 10)
 	ahead     *decodeAhead
 	closed    bool
 	closeOnce sync.Once
@@ -204,6 +205,13 @@ func (s *golangSource) openVideo(cfg videoConfig, tr sampleTrack) error {
 		// ParseSPS rejects what the decoder cannot handle (Main 10,
 		// 4:2:2 / 4:4:4).
 		p, err := hevc.ParseSPS(sps[0])
+		if err != nil && hwMayDecode("hevc") {
+			// Main 10: only a hardware decoder plays it (newHWCodec);
+			// without one, start's pure-Go decoder fails the stream.
+			if p, err = hevc.ParseSPSAnyDepth(sps[0]); err == nil {
+				s.hwOnly = true
+			}
+		}
 		if err != nil {
 			return ErrCodecUnsupported
 		}
@@ -339,6 +347,13 @@ func (s *golangSource) NextVideoFrame(ctx context.Context) (VideoFrame, error) {
 			// replaced the ring (read the new one).
 			s.mu.Lock()
 			same := s.ahead == a
+			if same && (a.err == nil || errors.Is(a.err, io.EOF)) && s.play != nil && !s.closed && s.play.reopened() {
+				// The end was undone (MSE append after endOfStream):
+				// decode on from where the decoder stopped.
+				<-a.done
+				s.ahead = startDecodeAhead(s.play)
+				same = false
+			}
 			s.mu.Unlock()
 			if same {
 				if a.err == nil {
@@ -514,7 +529,13 @@ func (s *golangSource) newVideoDecoder() *videoDecoder {
 // start restarts decoding at sample idx.
 func (v *videoDecoder) start(idx int, target time.Duration, precise bool) {
 	s := v.s
+	v.closeCodec()
+	hw := s.newHWCodec()
 	switch {
+	case hw != nil:
+		v.dec = hw
+	case s.hwOnly:
+		v.dec = noHWCodec{}
 	case s.av1:
 		v.dec = av1Codec{av1.New()}
 	case s.vp9:
@@ -540,11 +561,46 @@ func (v *videoDecoder) start(idx int, target time.Duration, precise bool) {
 	v.errs = 0
 }
 
+// closeCodec ends a codec that holds outside resources (a hardware
+// session).
+func (v *videoDecoder) closeCodec() {
+	if c, ok := v.dec.(interface{ Close() }); ok {
+		c.Close()
+	}
+}
+
 // release drops the codec and its pictures; start makes a new one.
 func (v *videoDecoder) release() {
+	v.closeCodec()
 	v.dec = nil
 	v.tagPTS, v.tagDur = nil, nil
 	v.buf = nil
+}
+
+// videoResumable: NextVideoFrame, after reporting the end, would give
+// frames again — the decoder stopped at the end of its track and the
+// track has gone on (MSE reopen). Not while suspended (ahead nil) or
+// closed.
+func (s *golangSource) videoResumable() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.ahead
+	if s.closed || a == nil || s.play == nil {
+		return false
+	}
+	select {
+	case <-a.done:
+	default:
+		return false // still decoding: NextVideoFrame blocks or gives frames
+	}
+	return (a.err == nil || errors.Is(a.err, io.EOF)) && s.play.reopened()
+}
+
+// reopened: the decoder stopped at the end of its track, and the track
+// has more samples or is no longer ended (MSE). Call with no decode
+// running on v.
+func (v *videoDecoder) reopened() bool {
+	return v.s.vtr.more(nil, v.next)
 }
 
 // nextFrame returns the next picture in display order.
@@ -584,6 +640,9 @@ func (v *videoDecoder) nextFrame(ctx context.Context) (*h264.Frame, time.Duratio
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
+		// Samples after a flush: the stream was reopened (MSE append after
+		// endOfStream). Decode on; the next end flushes again.
+		v.flushed = false
 		if err := v.feed(v.next); err != nil {
 			return nil, 0, err
 		}
@@ -616,6 +675,9 @@ func (v *videoDecoder) feed(i int) error {
 	v.seq++
 	v.tagPTS[v.seq], v.tagDur[v.seq] = v.lastFed, s.vtr.dur(i)
 	v.dec.SetTag(v.seq)
+	if pc, ok := v.dec.(interface{ SetPTS(time.Duration) }); ok {
+		pc.SetPTS(v.lastFed)
+	}
 	if err := v.dec.DecodeNALs(nals); err != nil {
 		if errors.Is(err, h264.ErrUnsupported) || errors.Is(err, hevc.ErrUnsupported) || errors.Is(err, av1.ErrUnsupported) || errors.Is(err, vp9.ErrUnsupported) {
 			return ErrCodecUnsupported

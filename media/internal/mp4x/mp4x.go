@@ -78,6 +78,8 @@ type Track struct {
 	Channels   int
 
 	raw *mp4.Track
+	// trex: the track's fragment defaults (moov/mvex/trex), nil without.
+	trex *mp4.Trex
 
 	// samples is the full table (progressive: from stbl; fragmented: from
 	// the movie fragments). frag aliases it while fragments are appended.
@@ -172,6 +174,9 @@ func OpenReader(ra io.ReaderAt, size int64) (*Reader, error) {
 	if err := r.readTrakExtras(byID, info.Timescale); err != nil {
 		return nil, err
 	}
+	if err := r.readTrex(byID); err != nil {
+		return nil, err
+	}
 	for _, t := range tracks {
 		raw := t.raw
 		switch t.Kind {
@@ -203,6 +208,22 @@ func OpenReader(ra io.ReaderAt, size int64) (*Reader, error) {
 		}
 	}
 	return r, nil
+}
+
+// readTrex reads the movie extends defaults (moov/mvex/trex) per track.
+func (r *Reader) readTrex(byID map[uint32]*Track) error {
+	bips, err := mp4.ExtractBoxWithPayload(r.seeker(), nil, mp4.BoxPath{mp4.BoxTypeMoov(), mp4.BoxTypeMvex(), mp4.BoxTypeTrex()})
+	if err != nil {
+		return err
+	}
+	for _, bip := range bips {
+		if tx, ok := bip.Payload.(*mp4.Trex); ok {
+			if t := byID[tx.TrackID]; t != nil {
+				t.trex = tx
+			}
+		}
+	}
+	return nil
 }
 
 // readTrakExtras reads per-trak boxes go-mp4's probe does not expose: the

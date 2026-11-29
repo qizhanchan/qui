@@ -13,6 +13,9 @@ import (
 // lives behind the platform seam (see platform.go), so nothing here knows
 // which windowing backend is in use.
 type Window struct {
+	// videoSubmitter: where a remote page's video frames go
+	// (page_video.go).
+	videoSubmitter atomic.Pointer[VideoSubmitter]
 	// QUI_DEBUG_DAMAGE bookkeeping (window_damage_debug.go): the second's
 	// sources, and widget-attributed rects not yet seen by InvalidateRect.
 	damageDbg   *damageDebug
@@ -267,6 +270,10 @@ type Window struct {
 	movedWidgets []Widget
 	movedRects   []Rect
 	movedFirst   map[Widget]int
+	// jitters: widgets whose bounds changed by less than boundsEpsilon in
+	// this layout pass, settled at its end (noteBoundsChange).
+	jitters    []jitterEntry
+	jitterSeen map[Widget]struct{}
 	// animators run per-frame alongside Tickable widgets but don't have
 	// to live in the tree. Tween / Spring / Timeline register here.
 	// Done animators are pruned in-place during Step.

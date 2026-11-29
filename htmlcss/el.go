@@ -3168,6 +3168,9 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 		}
 	}
 	if cs != nil {
+		if prev != nil && prev.displayNoneFlag() && cs.Display != "none" {
+			defer e.restartSubtreeAnimations()
+		}
 		defer e.updateAnimations(prev, cs)
 	} else {
 		e.cancelAnimations()
@@ -4260,6 +4263,10 @@ func (e *El) arrangeFlow(cs *ComputedStyle) []qui.Widget {
 			kinds[i] = kindAtomic // non-El widget rides on the line
 			continue
 		}
+		if ke.tag == "#comment" {
+			kinds[i] = kindAside // no box at all (a script DOM keeps it)
+			continue
+		}
 		kcs := e.childStyle(ke, kidParents[i])
 		styles[i] = kcs
 		switch {
@@ -4289,15 +4296,39 @@ func (e *El) arrangeFlow(cs *ComputedStyle) []qui.Widget {
 	// Whitespace between two inline-level siblings is a word space on their
 	// line (`<button>A</button> <button>B</button>`), so even a run of only
 	// atomic boxes needs an inline run to keep it.
+	// The neighbours that count are the in-flow boxes: out-of-flow boxes,
+	// display:none, comments and other collapsible whitespace generate
+	// nothing on the line (Chromium's Text::TextLayoutObjectIsNeeded looks
+	// at the previous in-flow layout object, and whitespace after
+	// whitespace makes none). Vue's `<!---->` placeholders between blocks
+	// once made the whitespace between them a "word space": the children
+	// were regrouped into runs and an earlier absolute box moved behind a
+	// later block, painting Bilibili's player placeholder over its video.
+	inFlow := func(i, step int) int {
+		for i += step; i >= 0 && i < len(elementKids); i += step {
+			if kinds[i] == kindAside {
+				continue
+			}
+			if ke, ok := elementKids[i].(*El); ok && ke.isTextSeg() && !textMatters(ke.text, styles[i]) {
+				continue
+			}
+			return i
+		}
+		return -1
+	}
 	for i, k := range elementKids {
 		if anyFold {
 			break
 		}
 		ke, ok := k.(*El)
-		if !ok || !ke.isTextSeg() || i == 0 || i == len(elementKids)-1 {
+		if !ok || !ke.isTextSeg() {
 			continue
 		}
-		if kinds[i-1] != kindBlock && kinds[i+1] != kindBlock {
+		prev, next := inFlow(i, -1), inFlow(i, 1)
+		if prev < 0 || next < 0 {
+			continue
+		}
+		if kinds[prev] != kindBlock && kinds[next] != kindBlock {
 			anyFold = true
 		}
 	}
@@ -6574,6 +6605,14 @@ func (e *El) Draw(canvas qui.Canvas) {
 		e.Box.PaintChildren, e.Box.HitChildren = nil, nil
 	}
 	if e.paintsHidden(v) {
+		// Nothing below computes visible: nothing of the subtree paints, and
+		// the effects of the box — an opacity, filter or mask layer — have
+		// nothing to apply to. (Bilibili's player keeps a hidden marquee
+		// with a gradient mask over its video: every frame of the bullet
+		// comments crossing it pushed two layers and filled the mask.)
+		if !e.hasVisibleDescendant() {
+			return
+		}
 		// visibility: hidden hides the box's own paint and text, not its
 		// descendants: one with visibility: visible still shows
 		// (css-display-3 §4.1). Only child elements draw, each deciding
@@ -8433,6 +8472,26 @@ func paintOutlineRing(canvas qui.Canvas, b qui.Rect, w, off float32, radii qui.C
 	}
 }
 
+// hasVisibleDescendant reports whether an element below e computes
+// visibility: visible (the value inherits, so under a hidden e only a
+// descendant that declares it does) and generates a box. A walk of the
+// subtree: the paint it stands in for walks it too.
+func (e *El) hasVisibleDescendant() bool {
+	for _, k := range e.elementKids {
+		d, ok := k.(*El)
+		if !ok || d.displayNone {
+			continue
+		}
+		if cs := d.lastCS; cs != nil && cs.Visibility == "" {
+			return true
+		}
+		if d.hasVisibleDescendant() {
+			return true
+		}
+	}
+	return false
+}
+
 // HasVisibleDescendants reports a hidden element that still has to draw a
 // visible descendant (widgets.boxChildHidden).
 func (e *El) HasVisibleDescendants() bool { return e.visibleDesc }
@@ -8518,4 +8577,44 @@ func widgetWindowOf(w qui.Widget) *qui.Window {
 		return ww.Window()
 	}
 	return nil
+}
+
+// StackChildren is ChildList in document order for CSS stacking (Appendix
+// E paints positioned descendants of one z-index in tree order). When the
+// children were regrouped into inline runs, out-of-flow ones were moved to
+// the end and left a staticMarker at their place: each goes back where its
+// marker stands, so an absolute box earlier in the document still paints
+// under a later sibling's positioned descendants.
+func (e *El) StackChildren() []qui.Widget {
+	kids := e.ChildList()
+	var owner map[*staticMarker]qui.Widget
+	for _, k := range kids {
+		if _, ok := k.(*staticMarker); ok {
+			owner = map[*staticMarker]qui.Widget{}
+			break
+		}
+	}
+	if owner == nil {
+		return kids
+	}
+	for _, rk := range e.renderKids() {
+		if ke, ok := rk.(*El); ok && ke.genp != nil && ke.genp.staticMarker != nil {
+			owner[ke.genp.staticMarker] = ke
+		}
+	}
+	placed := map[qui.Widget]bool{}
+	out := make([]qui.Widget, 0, len(kids))
+	for _, k := range kids {
+		if m, ok := k.(*staticMarker); ok {
+			if w := owner[m]; w != nil {
+				out = append(out, w)
+				placed[w] = true
+			}
+			continue
+		}
+		if !placed[k] {
+			out = append(out, k)
+		}
+	}
+	return out
 }

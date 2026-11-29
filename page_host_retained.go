@@ -35,16 +35,25 @@ type PageRetainedDraw struct {
 	// (PageHostConfig.OverlayScenes): what Draw would draw, by
 	// OverlayScene.Draw.
 	Scene *OverlayScene
+	// Video (nonzero, with Under) is a video surface of a page in another
+	// process: the host shows that surface's latest frame (its src part
+	// at dst, page device pixels) — page_video.go.
+	Video              uint64
+	VideoSrc, VideoDst gfx.Rect
 }
 
 // retainedState is the page thread's side of the sink.
 type retainedState struct {
-	live    map[any]PageRetainedDraw
-	queued  map[any]PageRetainedDraw
-	damage  image.Rectangle
-	changed bool
-	redraw  bool
-	forget  []any
+	live   map[any]PageRetainedDraw
+	queued map[any]PageRetainedDraw
+	damage image.Rectangle
+	// damageRects: the rectangles the frame repainted within damage (nil:
+	// all of damage). A draw outside them was not painted again, so it is
+	// not gone: two videos dirty in one frame span a third between them.
+	damageRects []image.Rectangle
+	changed     bool
+	redraw      bool
+	forget      []any
 	// hostOK: the host canvas composites overlays (set by PageView).
 	hostOK atomic.Bool
 	// sinkOn: the renderer currently has the sink.
@@ -54,10 +63,11 @@ type retainedState struct {
 // pageSink adapts PageHost to render.RetainedSink (page thread).
 type pageSink struct{ h *PageHost }
 
-func (s pageSink) RetainedBegin(damage image.Rectangle) {
+func (s pageSink) RetainedBegin(damage image.Rectangle, rects []image.Rectangle) {
 	st := &s.h.retained
 	st.queued = map[any]PageRetainedDraw{}
 	st.damage = damage
+	st.damageRects = append(st.damageRects[:0], rects...)
 }
 
 func (s pageSink) QueueOverlay(key any, b gfx.Rect, fn func(render.Compositor)) {
@@ -68,14 +78,29 @@ func (s pageSink) QueueUnder(key any, b gfx.Rect, fn func(render.Compositor)) {
 	s.h.retained.queued[key] = PageRetainedDraw{Key: key, Bounds: b, Draw: fn, Under: true}
 }
 
+func (s pageSink) QueueVideo(key any, b, src, dst gfx.Rect, id uint64) {
+	s.h.retained.queued[key] = PageRetainedDraw{Key: key, Bounds: b, Under: true, Video: id, VideoSrc: src, VideoDst: dst}
+}
+
 func (s pageSink) RetainedEnd() {
 	st := &s.h.retained
 	for k, d := range st.live {
 		if _, again := st.queued[k]; again {
 			continue
 		}
+		if d.Under {
+			// A draw under the frame (a video) lives until its owner
+			// forgets it, as a video layer lives with its element in
+			// Chromium (VideoFrameSubmitter submits frames apart from
+			// paints): the page repaints its area without drawing it —
+			// a composite-only frame from tiles, a damage rect over it —
+			// and the picture vanished after a second (Bilibili). It
+			// shows only through the hole its owner punches, so a stale
+			// one is hidden by whatever paints there instead.
+			continue
+		}
 		pb := image.Rect(int(d.Bounds.X), int(d.Bounds.Y), int(d.Bounds.X+d.Bounds.W+1), int(d.Bounds.Y+d.Bounds.H+1))
-		if st.damage.Empty() || st.damage.Overlaps(pb) {
+		if st.repainted(pb) {
 			delete(st.live, k)
 			st.changed = true
 		}
@@ -88,6 +113,25 @@ func (s pageSink) RetainedEnd() {
 		st.changed = true
 	}
 	st.queued = nil
+}
+
+// repainted reports whether the frame repainted any of pb.
+func (st *retainedState) repainted(pb image.Rectangle) bool {
+	if st.damage.Empty() {
+		return true
+	}
+	if !st.damage.Overlaps(pb) {
+		return false
+	}
+	if len(st.damageRects) == 0 {
+		return true
+	}
+	for _, r := range st.damageRects {
+		if r.Overlaps(pb) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s pageSink) RetainedRedraw() { s.h.retained.redraw = true }
@@ -279,6 +323,25 @@ func (o offsetCompositor) DrawPixelBuffer(pb unsafe.Pointer, src, dst gfx.Rect) 
 func (o offsetCompositor) DrawPixels(key any, version uint64, pix unsafe.Pointer, stride, w, h int, bgra bool, src, dst gfx.Rect) bool {
 	return o.each(src, dst, func(s, d gfx.Rect) bool {
 		return o.c.DrawPixels(key, version, pix, stride, w, h, bgra, s, d)
+	})
+}
+
+// DrawPixelsEffect implements EffectCompositor when the host's compositor
+// does: the mask moves with the draw.
+func (o offsetCompositor) DrawPixelsEffect(key any, version uint64, pix unsafe.Pointer, stride, w, h int, bgra bool, src, dst gfx.Rect, fx render.PixelEffects) bool {
+	ec, ok := o.c.(render.EffectCompositor)
+	if !ok {
+		return false
+	}
+	if fx.MaskPix != nil {
+		if mv := o.move; mv != nil {
+			fx.MaskRect.X -= float32(mv.shift.X)
+			fx.MaskRect.Y -= float32(mv.shift.Y)
+		}
+		fx.MaskRect = o.mv(fx.MaskRect)
+	}
+	return o.each(src, dst, func(s, d gfx.Rect) bool {
+		return ec.DrawPixelsEffect(key, version, pix, stride, w, h, bgra, s, d, fx)
 	})
 }
 

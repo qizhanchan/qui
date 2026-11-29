@@ -215,6 +215,33 @@ func TestBoundsChangePromotion(t *testing.T) {
 		t.Fatalf("a round trip within the pass must not damage, got %+v", w.dirtyRegion)
 	}
 
+	// The same for a change under boundsEpsilon — and for one whose two
+	// places show the same pixels: a round trip damages nothing, while a
+	// sub-pixel shift that stays repaints the box in place after the pass.
+	w.dirtyRegion = Rect{}
+	w.inLayoutPass = true
+	child.Layout(Rect{X: 20.1, Y: 20, W: 10, H: 10})
+	child.Layout(Rect{X: 20, Y: 20, W: 10, H: 10})
+	w.inLayoutPass = false
+	if !w.dirtyRegion.IsEmpty() {
+		t.Fatalf("a sub-pixel change must wait for the end of the pass, got %+v", w.dirtyRegion)
+	}
+	w.flushMovedRects()
+	if !w.dirtyRegion.IsEmpty() {
+		t.Fatalf("a sub-pixel round trip within the pass must not damage, got %+v", w.dirtyRegion)
+	}
+	w.inLayoutPass = true
+	child.Layout(Rect{X: 20.1, Y: 20, W: 10, H: 10})
+	w.inLayoutPass = false
+	w.flushMovedRects()
+	if d := w.dirtyRegion; !d.Contains(Point{X: 25, Y: 25}) || d.Contains(Point{X: 55, Y: 55}) || w.boundsChanged {
+		t.Fatalf("a sub-pixel shift must repaint the box in place, got %+v promoted=%v", d, w.boundsChanged)
+	}
+	w.inLayoutPass = true
+	child.Layout(Rect{X: 20, Y: 20, W: 10, H: 10})
+	w.inLayoutPass = false
+	w.flushMovedRects()
+
 	// Past the cap the rest repaint as one rectangle around them — not the
 	// whole window, which would also tell every content cache that all of
 	// its content changed.

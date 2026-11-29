@@ -212,14 +212,24 @@ func (eng *StyleEngine) markHasAnchorsFor(parent, x *El, inserted bool) {
 			break
 		}
 	}
-	reach := func(a *El, sib bool) (dirtyKind, bool) {
+	// child is a's child on the path to x. Its own attributes may just
+	// have changed (an attribute change: !inserted), and then what it
+	// carries now says nothing about what it matched before.
+	reach := func(a, child *El, sib bool) (dirtyKind, bool) {
 		kind, ok := base, false
 		for _, en := range entries {
 			if sib && !en.siblingArg {
 				continue
 			}
+			if !sib && !(child == x && !inserted) && !en.childMayMatch(child) {
+				continue
+			}
+			if en.hasSubjectReq && !en.subjectReq.satisfiedBy(a.node) {
+				continue // a cannot match the :has() compound itself
+			}
 			if matchKeys([]*structKeys{&en.subject}, a) || matchKeys([]*structKeys{&en.ctx}, a.elParent) {
 				ok = true
+
 				if en.thenSibling {
 					kind = max(kind, dirtyParent)
 				}
@@ -238,7 +248,7 @@ func (eng *StyleEngine) markHasAnchorsFor(parent, x *El, inserted bool) {
 	}
 	child := x
 	for a := parent; a != nil; child, a = a, a.elParent {
-		if kind, ok := reach(a, false); ok {
+		if kind, ok := reach(a, child, false); ok {
 			mark(a, kind)
 		}
 		if child == nil {
@@ -253,7 +263,7 @@ func (eng *StyleEngine) markHasAnchorsFor(parent, x *El, inserted bool) {
 			if s == child && !removed {
 				break // only preceding siblings look forward
 			}
-			if kind, ok := reach(s, true); ok {
+			if kind, ok := reach(s, nil, true); ok {
 				mark(s, kind)
 			}
 		}
