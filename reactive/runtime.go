@@ -404,6 +404,7 @@ func (r *Runtime) flushOnePass(full bool) {
 		}
 		// Reset the post-commit effect queue once per pass; every component
 		// that renders this pass appends to it.
+		clear(r.pendingEffects) // last pass's hosts, unmounted ones too
 		r.pendingEffects = r.pendingEffects[:0]
 		r.mu.Unlock()
 

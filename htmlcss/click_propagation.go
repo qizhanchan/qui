@@ -38,9 +38,15 @@ type clickDispatch struct {
 	prevented bool // PreventDefault: no default action
 	// activator is the click's activation target — the innermost element
 	// with a default action — run after the dispatch (activate).
+	// activator is cleared when the dispatch ends (the record outlives it
+	// until the window's next click, and an element held there kept what
+	// its handlers reach alive — a closed browser tab, through its close
+	// button's handler); activatorSet keeps telling a nested document's
+	// share of the same click that the target was chosen.
 	activator      *El
 	activatorAt    qui.MouseEvent
 	activatorActed bool
+	activatorSet   bool
 	// activated: the default action ran. A document hosted inside another
 	// htmlcss tree (SetHostedWidget — a browser page in its chrome) sees
 	// the release dispatched once per tree, sharing this record; the
@@ -65,7 +71,12 @@ func clickRecord(e *El) *clickDispatch {
 	if r, ok := clickRecords.Load(key); ok {
 		return r.(*clickDispatch)
 	}
-	r, _ := clickRecords.LoadOrStore(key, &clickDispatch{})
+	r, loaded := clickRecords.LoadOrStore(key, &clickDispatch{})
+	if w, ok := key.(*qui.Window); ok && w != nil && !loaded {
+		// A closed window's record goes with it (each browser page has a
+		// window of its own).
+		w.OnClose(func() { clickRecords.Delete(w) })
+	}
 	return r.(*clickDispatch)
 }
 
@@ -78,6 +89,25 @@ func clickFor(e *El, ev qui.Event) *clickDispatch {
 	}
 	*cur = clickDispatch{ev: ev}
 	return cur
+}
+
+// forgetLater empties cs once the event it records has been dispatched —
+// a job runs after the window's current event, so the nested documents
+// sharing this click have all seen it. Until the next click the record
+// otherwise held the event, whose dispatch state names the widget that was
+// hit: a browser tab closed with its ✕ stayed alive (page, scroll tiles)
+// through its close button's icon.
+func forgetLater(e *El, cs *clickDispatch) {
+	w := e.Window()
+	if w == nil || cs.ev == nil {
+		return
+	}
+	ev := cs.ev
+	w.PostJob(func() {
+		if d, ok := cs.ev.(interface{ SameDispatch(qui.Event) bool }); ok && d.SameDispatch(ev) {
+			*cs = clickDispatch{}
+		}
+	})
 }
 
 // syntheticClick is a click with no pointer event behind it (keyboard
@@ -170,8 +200,8 @@ func (e *El) dispatchRelease(me qui.MouseEvent, selfOver bool) bool {
 		if a.ev().stopClicks {
 			cs.stopped = true
 		}
-		if cs.activator == nil && a.hasActivation(am) {
-			cs.activator, cs.activatorAt, cs.activatorActed = a, am, acted
+		if !cs.activatorSet && a.hasActivation(am) {
+			cs.activator, cs.activatorAt, cs.activatorActed, cs.activatorSet = a, am, acted, true
 		}
 	}
 	// dblclick is its own event, after the click: it bubbles anew, and
@@ -187,10 +217,13 @@ func (e *El) dispatchRelease(me qui.MouseEvent, selfOver bool) bool {
 	}
 	// The default action follows the dispatch, so an ancestor's handler
 	// can still prevent it.
-	if a := cs.activator; a != nil && !cs.prevented && !cs.activated {
+	a := cs.activator
+	cs.activator = nil
+	if a != nil && !cs.prevented && !cs.activated {
 		cs.activated = true
 		a.activate(cs.activatorAt, cs.activatorActed)
 	}
+	forgetLater(e, cs)
 	return false
 }
 
@@ -259,6 +292,7 @@ func (e *El) activate(me qui.MouseEvent, acted bool) {
 // reports whether any handler ran.
 func (e *El) dispatchContextMenu(me qui.MouseEvent) bool {
 	cs := clickFor(e, me)
+	defer forgetLater(e, cs)
 	// Event coordinates arrive in e's own space; the handler anchors a
 	// window-level overlay, so map back out (a no-op outside scroll
 	// containers / transformed subtrees).

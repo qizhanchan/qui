@@ -561,6 +561,7 @@ func (e *El) SetElementChildren(kids []qui.Widget) {
 	old := e.elementKids
 	e.elementKids = kids
 	e.flowKids = nil // stale runs may reference removed children; restyle rebuilds
+	oldNodes := len(e.node.Children)
 	e.node.Children = e.node.Children[:0]
 	for _, k := range kids {
 		if ke, ok := k.(*El); ok {
@@ -577,6 +578,12 @@ func (e *El) SetElementChildren(kids []qui.Widget) {
 				e.engine.unregister(ke)
 			}
 		}
+	}
+	// A shorter list leaves dropped nodes in the array's tail, and through
+	// them their elements and handlers: a closed browser tab (page, scroll
+	// tiles) lived on behind its node in the tab strip's array.
+	if n := len(e.node.Children); oldNodes > n {
+		clear(e.node.Children[n:oldNodes])
 	}
 	// A styled element in a live engine re-syncs its widgets in the
 	// reflow childrenChanged records (once per flush, not per append:

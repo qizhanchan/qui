@@ -191,6 +191,7 @@ func (rawDOM) Remove(child *El) {
 			out = append(out, k)
 		}
 	}
+	clear(kids[len(out):]) // the removed child must not stay in the array's tail
 	p.SetElementChildren(out)
 	child.elParent = nil
 }
