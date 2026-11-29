@@ -468,48 +468,7 @@ func (f cssFlex) layout(children []qui.Widget, mainSize, crossSize float32, main
 	// §9.2 line length; §9.3 base and hypothetical main sizes.
 	for _, it := range items {
 		f.margins(it, rtl)
-		// min / max main sizes; the automatic minimum (§4.5).
-		it.minMain, it.maxMain = f.minMaxMain(it, mainSize, pctMainDef)
-		basis := strings.ToLower(strings.TrimSpace(it.cs.raw["flex-basis"]))
-		var base float32
-		resolved := false
-		switch basis {
-		case "", "auto":
-			if v, ok := f.definiteMain(it, mainSize, pctMainDef); ok {
-				base, resolved = v, true
-			}
-		case "content", "max-content", "min-content", "fit-content":
-		default:
-			px, frac, hasPct, ok := parseLengthPct(basis, it.cs.FontSize)
-			if ok && (!hasPct || pctMainDef) {
-				base, resolved = px+frac*mainSize, true
-				// flex-basis follows box-sizing like width.
-				if it.cs.BoxSizing != "border-box" {
-					if f.column() {
-						base += it.cs.Padding.Vertical() + it.cs.borderExtentV()
-					} else {
-						base += it.cs.Padding.Horizontal() + it.cs.borderExtentH()
-					}
-				}
-			}
-		}
-		if !resolved {
-			base = f.contentMain(it, crossSize, crossDef)
-		}
-		it.base = base
-		if it.minMain == 0 && f.autoMin(it) && !it.cs.OverflowScroll && !strings.Contains(it.cs.raw["overflow"], "hidden") && it.cs.rawIn("overflow-x") != "hidden" {
-			// Content-based minimum: the min-content size, capped by a
-			// definite specified size and the max size.
-			auto := f.minContentMain(it, crossSize, crossDef)
-			if v, ok := f.definiteMain(it, mainSize, pctMainDef); ok {
-				auto = min(auto, v)
-			}
-			if it.maxMain > 0 {
-				auto = min(auto, it.maxMain)
-			}
-			it.minMain = auto
-		}
-		it.hypo = f.clampMain(it, base)
+		f.baseSizes(it, mainSize, crossSize, pctMainDef, crossDef)
 	}
 	// §9.3 step 5: the container's main size when indefinite.
 	if !mainDef {
@@ -667,6 +626,56 @@ func (f cssFlex) layout(children []qui.Widget, mainSize, crossSize float32, main
 }
 
 // mainInsets is an item's border + padding in the main axis.
+// baseSizes sets an item's min / max main sizes, flex base size and
+// hypothetical main size (§9.3 steps 3–4). False: the used flex basis is
+// indefinite (content-sized: auto with no definite size, content, or a
+// percentage against an indefinite main size).
+func (f cssFlex) baseSizes(it *fItem, mainSize, crossSize float32, pctMainDef, crossDef bool) bool {
+	// min / max main sizes; the automatic minimum (§4.5).
+	it.minMain, it.maxMain = f.minMaxMain(it, mainSize, pctMainDef)
+	basis := strings.ToLower(strings.TrimSpace(it.cs.raw["flex-basis"]))
+	var base float32
+	resolved := false
+	switch basis {
+	case "", "auto":
+		if v, ok := f.definiteMain(it, mainSize, pctMainDef); ok {
+			base, resolved = v, true
+		}
+	case "content", "max-content", "min-content", "fit-content":
+	default:
+		px, frac, hasPct, ok := parseLengthPct(basis, it.cs.FontSize)
+		if ok && (!hasPct || pctMainDef) {
+			base, resolved = px+frac*mainSize, true
+			// flex-basis follows box-sizing like width.
+			if it.cs.BoxSizing != "border-box" {
+				if f.column() {
+					base += it.cs.Padding.Vertical() + it.cs.borderExtentV()
+				} else {
+					base += it.cs.Padding.Horizontal() + it.cs.borderExtentH()
+				}
+			}
+		}
+	}
+	if !resolved {
+		base = f.contentMain(it, crossSize, crossDef)
+	}
+	it.base = base
+	if it.minMain == 0 && f.autoMin(it) && !it.cs.OverflowScroll && !strings.Contains(it.cs.raw["overflow"], "hidden") && it.cs.rawIn("overflow-x") != "hidden" {
+		// Content-based minimum: the min-content size, capped by a
+		// definite specified size and the max size.
+		auto := f.minContentMain(it, crossSize, crossDef)
+		if v, ok := f.definiteMain(it, mainSize, pctMainDef); ok {
+			auto = min(auto, v)
+		}
+		if it.maxMain > 0 {
+			auto = min(auto, it.maxMain)
+		}
+		it.minMain = auto
+	}
+	it.hypo = f.clampMain(it, base)
+	return resolved
+}
+
 func (f cssFlex) mainInsets(it *fItem) float32 {
 	ins := it.st.ContentInsets()
 	if f.column() {
@@ -1263,14 +1272,17 @@ func (f cssFlex) intrinsic(children []qui.Widget, maxContent bool) float32 {
 		} else {
 			c = qui.MinContentWidth(it.w)
 		}
-		if !f.column() && maxContent {
-			// A row item contributes its flex base size clamped, at least
-			// its min-content.
-			basis := strings.ToLower(strings.TrimSpace(it.cs.raw["flex-basis"]))
-			if basis != "" && basis != "auto" && basis != "content" {
-				if px, frac, hasPct, ok := parseLengthPct(basis, it.cs.FontSize); ok && !hasPct && frac == 0 {
-					c = max(px, qui.MinContentWidth(it.w))
-				}
+		if !f.column() && (maxContent || !wrap) && f.baseSizes(it, 0, 0, false, false) {
+			// Chromium's row intrinsic sizes (FlexLayoutAlgorithm::
+			// ComputeMinMaxSizesRow): an item with a definite flex basis
+			// whose content contribution lies where flexing cannot take it
+			// — past its base without flex-grow, short of it without
+			// flex-shrink — contributes its hypothetical main size instead.
+			// Tabs `flex: 0 1 220px` with long nowrap titles size their
+			// row at 220px each, not at the titles' widths (a min-content
+			// contribution only counts on a single line).
+			if c > it.base && it.grow == 0 || c < it.base && it.shrink == 0 {
+				c = it.hypo
 			}
 		}
 		c += m

@@ -2,7 +2,7 @@
 # Regenerate: QUI_WPT_UPDATE=1 go test ./htmlcss -run TestWPTLayoutBaseline
 #
 # css/css-flexbox                  files  232  pass  139  fail   52  needs-js   41  (pass 139/191 runnable)
-# css/css-grid                     files  567  pass  332  fail   93  needs-js  142  (pass 332/425 runnable)
+# css/css-grid                     files  567  pass  334  fail   91  needs-js  142  (pass 334/425 runnable)
 # css/css-align                    files  107  pass   68  fail   33  needs-js    6  (pass 68/101 runnable)
 # css/css-position                 files    4  pass    1  fail    2  needs-js    1  (pass 1/3 runnable)
 # css/css-sizing                   files   97  pass   24  fail   49  needs-js   24  (pass 24/73 runnable)
@@ -19,7 +19,7 @@
 # css/css-logical                  files    4  pass    0  fail    4  needs-js    0  (pass 0/4 runnable)
 # css/css-align/blocks             files   34  pass   15  fail   13  needs-js    6  (pass 15/28 runnable)
 # merged/03 §5 set                 files  255  pass   77  fail  134  needs-js   44  (pass 77/211 runnable)
-# total                            files 1127  pass  601  fail  299  needs-js  227  (pass 601/900 runnable)
+# total                            files 1127  pass  603  fail  297  needs-js  227  (pass 603/900 runnable)
 #
 css/CSS2/floats/zero-space-between-floats-001.html	pass
 css/CSS2/floats/zero-space-between-floats-002.html	pass
@@ -282,7 +282,7 @@ css/css-flexbox/flex-direction-column-overlap-001.html	needs-js	script logic: ; 
 css/css-flexbox/flex-factor-less-than-one.html	pass
 css/css-flexbox/flex-flow-013.html	pass
 css/css-flexbox/flex-item-compressible-001.html	fail	input.test1 width: got 300 want 100
-css/css-flexbox/flex-item-compressible-002.html	fail	input.test1 height: got 20 want 100
+css/css-flexbox/flex-item-compressible-002.html	fail	input.test3 height: got 100 want 140
 css/css-flexbox/flex-item-contains-strict.html	fail	div.inline-flex width: got 56 want 0
 css/css-flexbox/flex-item-min-max-width-intrinsic-contribution-001.html	needs-js	script logic: ; for (const container of document.querySelectorAll(".contai…
 css/css-flexbox/flex-item-percentage-height-img-001.html	fail	div.flex-item width: got 410 want 200
@@ -340,10 +340,10 @@ css/css-flexbox/intrinsic-size/col-wrap-dynamic-002.html	needs-js	script logic: 
 css/css-flexbox/intrinsic-size/col-wrap-grid-item-001.html	pass
 css/css-flexbox/intrinsic-size/col-wrap-percentage-001.html	needs-js	script logic: for (const flex of document.querySelectorAll(".flex")) { fle…
 css/css-flexbox/intrinsic-size/percentage-gap-001.html	needs-js	script logic: for (const flex of document.querySelectorAll(".flex")) { fle…
-css/css-flexbox/intrinsic-size/row-005.html	fail	div.floating-flexbox width: got 600 want 200
+css/css-flexbox/intrinsic-size/row-005.html	fail	div.floating-flexbox width: got 100 want 200
 css/css-flexbox/intrinsic-size/row-008.html	needs-js	script logic: var test_cases = [ [0, 0, 200, 100, 300], [0, .1, 200, 101, …
 css/css-flexbox/intrinsic-size/row-compat-001.html	fail	div.flex width: got 0 want 100
-css/css-flexbox/intrinsic-size/row-wrap-001.html	fail	div.floating-flexbox width: got 600 want 100
+css/css-flexbox/intrinsic-size/row-wrap-001.html	fail	div.floating-flexbox width: got 150 want 100
 css/css-flexbox/intrinsic-width-orthogonal-writing-mode.html	pass
 css/css-flexbox/justify-content-006.html	pass
 css/css-flexbox/justify-content-007.html	pass
@@ -901,8 +901,8 @@ css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim.html	fail	
 css/css-grid/layout-algorithm/grid-minmax-content-tracks-multiple-items-001.html	pass
 css/css-grid/layout-algorithm/grid-minmax-spanning-items-columns-001.html	pass
 css/css-grid/layout-algorithm/grid-minmax-spanning-items-rows-001.html	pass
-css/css-grid/layout-algorithm/grid-percentage-of-indefinite-auto-track-size-001.html	fail	div.grid.min-content.gridWithPercentInMinOfMinMax height: got 20 want 15
-css/css-grid/layout-algorithm/grid-percentage-of-indefinite-track-size-001.html	fail	div.grid.min-content.gridWithPercentInMinOfMinMax height: got 20 want 15
+css/css-grid/layout-algorithm/grid-percentage-of-indefinite-auto-track-size-001.html	pass
+css/css-grid/layout-algorithm/grid-percentage-of-indefinite-track-size-001.html	pass
 css/css-grid/layout-algorithm/grid-percentage-tracks-container-margin-border-padding-001.html	pass
 css/css-grid/layout-algorithm/grid-percentage-tracks-container-size-001.html	fail	div.firstRowFirstColumn.sizedToGridArea width: got 54 want 44
 css/css-grid/layout-algorithm/grid-percentage-tracks-intrinsic-container-001.html	pass
