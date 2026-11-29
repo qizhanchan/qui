@@ -968,6 +968,11 @@ func (h *PageHost) Close() {
 	if h == nil || !h.closed.CompareAndSwap(false, true) {
 		return
 	}
+	if v := h.view.Load(); v != nil {
+		if w := v.win.Load(); w != nil {
+			w.PostJob(v.dropFrame) // its last frame's tiles come back
+		}
+	}
 	if h.link != nil {
 		h.link.Close()
 		h.frameMu.Lock()

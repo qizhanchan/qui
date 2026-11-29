@@ -75,6 +75,20 @@ func NewPageView(h *PageHost) *PageView {
 	return v
 }
 
+// dropFrame lets go of the last frame once its host has closed: the view
+// of a closed page otherwise held that frame's tiles for as long as the
+// view lived — a remote page's are the memory of its process, which the
+// transport can unmap only when every tile is back. UI thread.
+func (v *PageView) dropFrame() {
+	if v.host == nil || !v.host.Closed() || !v.hasFrame {
+		return
+	}
+	old := v.frame
+	v.frame, v.hasFrame = PageCompositorFrame{Seq: old.Seq}, false
+	old.Release()
+	v.Invalidate()
+}
+
 // Host is the page shown.
 func (v *PageView) Host() *PageHost { return v.host }
 
