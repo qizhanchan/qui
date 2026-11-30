@@ -1,371 +1,174 @@
 package svg
 
 import (
-	"encoding/xml"
+	"math"
+	"strings"
 
-	"github.com/srwiley/rasterx"
+	"github.com/qizhanchan/qui/internal/vraster"
 )
 
-// Rect is the <rect> element. RX / RY give corner radii; if RX is set
-// and RY is zero, both default to RX (matching the SVG spec). W or H
-// <= 0 makes the element a no-op renderer (Bounds still reports its
-// declared rect so layout-style code can see it).
-type Rect struct {
-	elementBase
-	X, Y, W, H float32
-	RX, RY     float32
-	pct        *rectPct // percentage geometry, resolved against the viewport
-}
+// kappa is the cubic control distance for a quarter circle.
+const kappa = 0.5522847498307936
 
-// Circle is the <circle> element. R<=0 renders nothing.
-type Circle struct {
-	elementBase
-	CX, CY, R float32
-}
-
-// Ellipse is the <ellipse> element.
-type Ellipse struct {
-	elementBase
-	CX, CY, RX, RY float32
-}
-
-// Line is the <line> element. It only has a stroke — fill is ignored.
-type Line struct {
-	elementBase
-	X1, Y1, X2, Y2 float32
-}
-
-// Polyline is the <polyline> element — open chain of segments. Stroke
-// only by default; fill applies just like SVG (everyone's first
-// surprise) so we pass through whatever Style says.
-type Polyline struct {
-	elementBase
-	Points []Point
-}
-
-// Polygon is the <polygon> element — closed chain.
-type Polygon struct {
-	elementBase
-	Points []Point
-}
-
-// --- Rect ----------------------------------------------------------
-
-func (r *Rect) Bounds() ViewBox { return ViewBox{X: r.X, Y: r.Y, W: r.W, H: r.H} }
-
-func (r *Rect) draw(d *rasterx.Dasher, m rasterx.Matrix2D, s resolvedStyle, opacity float64) {
-	x, y, w, h := r.geom(s.ctx)
-	if w <= 0 || h <= 0 {
-		return
+func (b *builder) len(s *cstyle, n *node, name string, ax axis, def float64) float64 {
+	v, ok := s.geomAttr(n, name)
+	if !ok {
+		return def
 	}
-	rx, ry := normalizeRectRadii(r.RX, r.RY, w, h)
-	add := func(p rasterx.Adder) {
-		if rx > 0 && ry > 0 {
-			// rasterx's AddRoundRect signature: minX, minY, maxX, maxY, rx, ry, rot, gapFunc, adder
-			rasterx.AddRoundRect(
-				float64(x), float64(y),
-				float64(x+w), float64(y+h),
-				float64(rx), float64(ry),
-				0, rasterx.RoundGap, p,
-			)
-			return
+	l, ok := parseLength(v)
+	if !ok {
+		return def
+	}
+	return b.lc(s).resolve(l, ax)
+}
+
+// lenAuto is a length that may be "auto" (ok false).
+func (b *builder) lenAuto(s *cstyle, n *node, name string, ax axis) (float64, bool) {
+	v, ok := s.geomAttr(n, name)
+	if !ok || strings.EqualFold(strings.TrimSpace(v), "auto") {
+		return 0, false
+	}
+	l, ok := parseLength(v)
+	if !ok {
+		return 0, false
+	}
+	return b.lc(s).resolve(l, ax), true
+}
+
+// shapePath is the geometry of a basic shape or path, nil when the
+// element renders nothing (zero size, bad data). For <path> the parsed
+// commands come too: markers sit on its segments, not on the cubics arcs
+// become.
+func (b *builder) shapePath(s *cstyle, n *node) (*vraster.Path, *Path) {
+	p := &vraster.Path{}
+	switch n.name {
+	case "rect":
+		x, y := b.len(s, n, "x", axisX, 0), b.len(s, n, "y", axisY, 0)
+		w, h := b.len(s, n, "width", axisX, 0), b.len(s, n, "height", axisY, 0)
+		if w <= 0 || h <= 0 {
+			return nil, nil
 		}
-		rasterx.AddRect(
-			float64(x), float64(y),
-			float64(x+w), float64(y+h),
-			0, p,
-		)
-	}
-	drawShape(d, m, s, opacity, add)
-}
-
-// normalizeRectRadii applies SVG's rect-radius defaulting:
-//   - rx<0 and ry<0 → 0
-//   - exactly one set → both default to that value
-//   - rx > W/2 → clamp to W/2; similar for ry > H/2
-func normalizeRectRadii(rx, ry, w, h float32) (float32, float32) {
-	if rx < 0 {
-		rx = 0
-	}
-	if ry < 0 {
-		ry = 0
-	}
-	if rx == 0 && ry > 0 {
-		rx = ry
-	} else if ry == 0 && rx > 0 {
-		ry = rx
-	}
-	if rx > w/2 {
-		rx = w / 2
-	}
-	if ry > h/2 {
-		ry = h / 2
-	}
-	return rx, ry
-}
-
-// --- Circle --------------------------------------------------------
-
-func (c *Circle) Bounds() ViewBox {
-	return ViewBox{X: c.CX - c.R, Y: c.CY - c.R, W: c.R * 2, H: c.R * 2}
-}
-
-func (c *Circle) draw(d *rasterx.Dasher, m rasterx.Matrix2D, s resolvedStyle, opacity float64) {
-	if c.R <= 0 {
-		return
-	}
-	add := func(p rasterx.Adder) {
-		rasterx.AddCircle(float64(c.CX), float64(c.CY), float64(c.R), p)
-	}
-	drawShape(d, m, s, opacity, add)
-}
-
-// --- Ellipse -------------------------------------------------------
-
-func (e *Ellipse) Bounds() ViewBox {
-	return ViewBox{X: e.CX - e.RX, Y: e.CY - e.RY, W: e.RX * 2, H: e.RY * 2}
-}
-
-func (e *Ellipse) draw(d *rasterx.Dasher, m rasterx.Matrix2D, s resolvedStyle, opacity float64) {
-	if e.RX <= 0 || e.RY <= 0 {
-		return
-	}
-	add := func(p rasterx.Adder) {
-		rasterx.AddEllipse(float64(e.CX), float64(e.CY), float64(e.RX), float64(e.RY), 0, p)
-	}
-	drawShape(d, m, s, opacity, add)
-}
-
-// --- Line ----------------------------------------------------------
-
-func (l *Line) Bounds() ViewBox {
-	x, y, w, h := normBounds(l.X1, l.Y1, l.X2, l.Y2)
-	return ViewBox{X: x, Y: y, W: w, H: h}
-}
-
-func (l *Line) draw(d *rasterx.Dasher, m rasterx.Matrix2D, s resolvedStyle, opacity float64) {
-	add := func(p rasterx.Adder) {
-		p.Start(rasterx.ToFixedP(float64(l.X1), float64(l.Y1)))
-		p.Line(rasterx.ToFixedP(float64(l.X2), float64(l.Y2)))
-		p.Stop(false)
-	}
-	// SVG <line> has no fill effect (it's a 1-segment path that's not
-	// closed). Force fill to None for the duration of this draw.
-	s.Fill = Paint{Kind: PaintNone}
-	drawShape(d, m, s, opacity, add)
-}
-
-func normBounds(x1, y1, x2, y2 float32) (x, y, w, h float32) {
-	x = x1
-	if x2 < x {
-		x = x2
-	}
-	y = y1
-	if y2 < y {
-		y = y2
-	}
-	w = x1 - x2
-	if w < 0 {
-		w = -w
-	}
-	h = y1 - y2
-	if h < 0 {
-		h = -h
-	}
-	return
-}
-
-// --- Polyline / Polygon -------------------------------------------
-
-func (p *Polyline) Bounds() ViewBox { return pointsBounds(p.Points) }
-func (p *Polygon) Bounds() ViewBox  { return pointsBounds(p.Points) }
-
-func pointsBounds(pts []Point) ViewBox {
-	if len(pts) == 0 {
-		return ViewBox{}
-	}
-	minX, minY := pts[0].X, pts[0].Y
-	maxX, maxY := minX, minY
-	for _, p := range pts[1:] {
-		if p.X < minX {
-			minX = p.X
+		rx, okx := b.lenAuto(s, n, "rx", axisX)
+		ry, oky := b.lenAuto(s, n, "ry", axisY)
+		if okx && rx < 0 {
+			okx = false
 		}
-		if p.Y < minY {
-			minY = p.Y
+		if oky && ry < 0 {
+			oky = false
 		}
-		if p.X > maxX {
-			maxX = p.X
+		switch {
+		case !okx && !oky:
+			rx, ry = 0, 0
+		case !okx:
+			rx = ry
+		case !oky:
+			ry = rx
 		}
-		if p.Y > maxY {
-			maxY = p.Y
+		rx, ry = math.Min(rx, w/2), math.Min(ry, h/2)
+		if rx <= 0 || ry <= 0 {
+			p.MoveTo(x, y)
+			p.LineTo(x+w, y)
+			p.LineTo(x+w, y+h)
+			p.LineTo(x, y+h)
+			p.Close()
+			return p, nil
+		}
+		kx, ky := rx*kappa, ry*kappa
+		p.MoveTo(x+rx, y)
+		p.LineTo(x+w-rx, y)
+		p.CubicTo(x+w-rx+kx, y, x+w, y+ry-ky, x+w, y+ry)
+		p.LineTo(x+w, y+h-ry)
+		p.CubicTo(x+w, y+h-ry+ky, x+w-rx+kx, y+h, x+w-rx, y+h)
+		p.LineTo(x+rx, y+h)
+		p.CubicTo(x+rx-kx, y+h, x, y+h-ry+ky, x, y+h-ry)
+		p.LineTo(x, y+ry)
+		p.CubicTo(x, y+ry-ky, x+rx-kx, y, x+rx, y)
+		p.Close()
+		return p, nil
+	case "circle":
+		r := b.len(s, n, "r", axisDiag, 0)
+		if r <= 0 {
+			return nil, nil
+		}
+		ellipse(p, b.len(s, n, "cx", axisX, 0), b.len(s, n, "cy", axisY, 0), r, r)
+		return p, nil
+	case "ellipse":
+		rx, okx := b.lenAuto(s, n, "rx", axisX)
+		ry, oky := b.lenAuto(s, n, "ry", axisY)
+		if okx && rx < 0 {
+			okx = false // an invalid radius is auto
+		}
+		if oky && ry < 0 {
+			oky = false
+		}
+		switch {
+		case !okx && !oky:
+			return nil, nil
+		case !okx:
+			rx = ry
+		case !oky:
+			ry = rx
+		}
+		if rx <= 0 || ry <= 0 {
+			return nil, nil
+		}
+		ellipse(p, b.len(s, n, "cx", axisX, 0), b.len(s, n, "cy", axisY, 0), rx, ry)
+		return p, nil
+	case "line":
+		p.MoveTo(b.len(s, n, "x1", axisX, 0), b.len(s, n, "y1", axisY, 0))
+		p.LineTo(b.len(s, n, "x2", axisX, 0), b.len(s, n, "y2", axisY, 0))
+		return p, nil
+	case "polyline", "polygon":
+		nums, _ := parseNumbers(n.attrOr("points", ""))
+		if len(nums)%2 == 1 {
+			nums = nums[:len(nums)-1] // an odd coordinate is in error: render up to it
+		}
+		if len(nums) < 4 {
+			return nil, nil
+		}
+		p.MoveTo(nums[0], nums[1])
+		for i := 2; i+1 < len(nums); i += 2 {
+			p.LineTo(nums[i], nums[i+1])
+		}
+		if n.name == "polygon" {
+			p.Close()
+		}
+		return p, nil
+	case "path":
+		d, _ := s.geomAttr(n, "d")
+		if v := strings.TrimSpace(d); strings.HasPrefix(v, "path(") && strings.HasSuffix(v, ")") {
+			d = strings.Trim(strings.TrimSpace(v[5:len(v)-1]), `"'`)
+		}
+		sp, _ := ParsePath(d)
+		if sp == nil || len(sp.Commands) < 2 {
+			return nil, nil
+		}
+		return sp.toVPath(), sp
+	}
+	return nil, nil
+}
+
+func ellipse(p *vraster.Path, cx, cy, rx, ry float64) {
+	kx, ky := rx*kappa, ry*kappa
+	p.MoveTo(cx+rx, cy)
+	p.CubicTo(cx+rx, cy+ky, cx+kx, cy+ry, cx, cy+ry)
+	p.CubicTo(cx-kx, cy+ry, cx-rx, cy+ky, cx-rx, cy)
+	p.CubicTo(cx-rx, cy-ky, cx-kx, cy-ry, cx, cy-ry)
+	p.CubicTo(cx+kx, cy-ry, cx+rx, cy-ky, cx+rx, cy)
+	p.Close()
+}
+
+// pathLength is the length of a path's flattened geometry.
+func pathLength(p *vraster.Path) float64 {
+	var total float64
+	for _, pl := range p.Flatten(identity, 0.01) {
+		pts := pl.Pts
+		for i := 1; i < len(pts); i++ {
+			total += pts[i].Sub(pts[i-1]).Len()
+		}
+		if pl.Closed && len(pts) > 1 {
+			total += pts[0].Sub(pts[len(pts)-1]).Len()
 		}
 	}
-	return ViewBox{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}
-}
-
-func (p *Polyline) draw(d *rasterx.Dasher, m rasterx.Matrix2D, s resolvedStyle, opacity float64) {
-	if len(p.Points) < 2 {
-		return
-	}
-	add := func(ad rasterx.Adder) {
-		ad.Start(rasterx.ToFixedP(float64(p.Points[0].X), float64(p.Points[0].Y)))
-		for _, pt := range p.Points[1:] {
-			ad.Line(rasterx.ToFixedP(float64(pt.X), float64(pt.Y)))
-		}
-		ad.Stop(false)
-	}
-	drawShape(d, m, s, opacity, add)
-}
-
-func (p *Polygon) draw(d *rasterx.Dasher, m rasterx.Matrix2D, s resolvedStyle, opacity float64) {
-	if len(p.Points) < 2 {
-		return
-	}
-	add := func(ad rasterx.Adder) {
-		ad.Start(rasterx.ToFixedP(float64(p.Points[0].X), float64(p.Points[0].Y)))
-		for _, pt := range p.Points[1:] {
-			ad.Line(rasterx.ToFixedP(float64(pt.X), float64(pt.Y)))
-		}
-		ad.Stop(true)
-	}
-	drawShape(d, m, s, opacity, add)
-}
-
-// --- Group draw / encode ------------------------------------------
-
-// draw paints the children under the group's already-composed matrix, style
-// and opacity: drawElement has applied the group's own transform, style and
-// opacity before dispatching here, so they must not be applied again.
-func (g *Group) draw(d *rasterx.Dasher, m rasterx.Matrix2D, s resolvedStyle, opacity float64) {
-	for _, child := range g.Children {
-		drawElement(child, d, m, s, opacity)
-	}
-}
-
-// drawElement is the single entry point used by Document.Rasterize and
-// by Group.draw — it composes the child's transform with the current
-// matrix, resolves its style, then dispatches to the concrete type's
-// draw method (which handles fill/stroke).
-func drawElement(e Element, d *rasterx.Dasher, m rasterx.Matrix2D, s resolvedStyle, op float64) {
-	base := e.base()
-	if base.Style.DisplayNone {
-		return
-	}
-	cm := applyElementMatrix(m, base.Transform)
-	cs := resolveStyle(s, base.Style)
-	if _, group := e.(*Group); cs.hidden && !group {
-		return // visibility: hidden (a group's children may be visible)
-	}
-	cs.bounds = e.Bounds()
-	cop := op
-	if base.Style.Opacity.Set {
-		cop = op * float64(clampUnit(base.Style.Opacity.V))
-	}
-	if base.clip != nil && drawClipped(e, base.clip, d, cm, cs, cop) {
-		return
-	}
-	drawUnclipped(e, d, cm, cs, cop)
-}
-
-// drawUnclipped draws e, its own matrix and style resolved, through its
-// mask when it has one.
-func drawUnclipped(e Element, d *rasterx.Dasher, cm rasterx.Matrix2D, cs resolvedStyle, cop float64) {
-	if m := e.base().mask; m != nil && drawMasked(e, m, d, cm, cs, cop) {
-		return
-	}
-	drawContent(e, d, cm, cs, cop)
-}
-
-// drawContent draws e itself, through its filter when it has one (the
-// filter applies before the clip and the mask: Filter Effects 1 §2).
-func drawContent(e Element, d *rasterx.Dasher, cm rasterx.Matrix2D, cs resolvedStyle, cop float64) {
-	if f := e.base().filter; f != nil && drawFiltered(e, f, d, cm, cs, cop) {
-		return
-	}
-	e.draw(d, cm, cs, cop)
-}
-
-// --- Encoding ------------------------------------------------------
-
-func (r *Rect) encode(enc *xml.Encoder) error {
-	start := xml.StartElement{Name: xml.Name{Local: "rect"}}
-	emitBaseAttrs(&start, &r.elementBase)
-	emitFloatAttr(&start, "x", r.X, true)
-	emitFloatAttr(&start, "y", r.Y, true)
-	emitFloatAttr(&start, "width", r.W, false)
-	emitFloatAttr(&start, "height", r.H, false)
-	if r.RX != 0 {
-		emitFloatAttr(&start, "rx", r.RX, false)
-	}
-	if r.RY != 0 {
-		emitFloatAttr(&start, "ry", r.RY, false)
-	}
-	return encodeEmpty(enc, start)
-}
-
-func (c *Circle) encode(enc *xml.Encoder) error {
-	start := xml.StartElement{Name: xml.Name{Local: "circle"}}
-	emitBaseAttrs(&start, &c.elementBase)
-	emitFloatAttr(&start, "cx", c.CX, true)
-	emitFloatAttr(&start, "cy", c.CY, true)
-	emitFloatAttr(&start, "r", c.R, false)
-	return encodeEmpty(enc, start)
-}
-
-func (e *Ellipse) encode(enc *xml.Encoder) error {
-	start := xml.StartElement{Name: xml.Name{Local: "ellipse"}}
-	emitBaseAttrs(&start, &e.elementBase)
-	emitFloatAttr(&start, "cx", e.CX, true)
-	emitFloatAttr(&start, "cy", e.CY, true)
-	emitFloatAttr(&start, "rx", e.RX, false)
-	emitFloatAttr(&start, "ry", e.RY, false)
-	return encodeEmpty(enc, start)
-}
-
-func (l *Line) encode(enc *xml.Encoder) error {
-	start := xml.StartElement{Name: xml.Name{Local: "line"}}
-	emitBaseAttrs(&start, &l.elementBase)
-	emitFloatAttr(&start, "x1", l.X1, true)
-	emitFloatAttr(&start, "y1", l.Y1, true)
-	emitFloatAttr(&start, "x2", l.X2, true)
-	emitFloatAttr(&start, "y2", l.Y2, true)
-	return encodeEmpty(enc, start)
-}
-
-func (p *Polyline) encode(enc *xml.Encoder) error {
-	start := xml.StartElement{Name: xml.Name{Local: "polyline"}}
-	emitBaseAttrs(&start, &p.elementBase)
-	emitPointsAttr(&start, p.Points)
-	return encodeEmpty(enc, start)
-}
-
-func (p *Polygon) encode(enc *xml.Encoder) error {
-	start := xml.StartElement{Name: xml.Name{Local: "polygon"}}
-	emitBaseAttrs(&start, &p.elementBase)
-	emitPointsAttr(&start, p.Points)
-	return encodeEmpty(enc, start)
-}
-
-func (g *Group) encode(enc *xml.Encoder) error {
-	start := xml.StartElement{Name: xml.Name{Local: "g"}}
-	emitBaseAttrs(&start, &g.elementBase)
-	if err := enc.EncodeToken(start); err != nil {
-		return err
-	}
-	for _, child := range g.Children {
-		if err := child.encode(enc); err != nil {
-			return err
-		}
-	}
-	return enc.EncodeToken(start.End())
-}
-
-// encodeEmpty writes a self-closing-ish element through encoding/xml.
-// encoding/xml does not emit "<foo/>" but rather "<foo></foo>", which
-// is fine for SVG and avoids needing a custom token writer.
-func encodeEmpty(enc *xml.Encoder, start xml.StartElement) error {
-	if err := enc.EncodeToken(start); err != nil {
-		return err
-	}
-	return enc.EncodeToken(start.End())
+	return total
 }

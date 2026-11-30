@@ -27,3 +27,7 @@ widgets/scripts/web/node_modules
 # Binaries from `go build ./examples/<name>` run at the repo root
 /filedialog
 /reactive-html
+
+# SVG conformance suite checkout and outputs (tools/svgsuite/fetch.sh)
+/svg/testdata/resvg/
+/svg/testdata/out/

@@ -25,16 +25,20 @@ var allowed = map[string][]string{
 	"": {"internal/gfx", "internal/typeset", "internal/render", "internal/platform/..."},
 
 	// The internal layers, bottom up.
-	"internal/gfx":          {},
-	"internal/typeset":      {"internal/gfx", "internal/platform/contract", "internal/platform/macos", "third_party/typesetting/..."},
-	"internal/render":       {"internal/gfx", "internal/typeset", "internal/wgpu", "third_party/typesetting/..."},
-	"internal/wgpu":         {},
+	"internal/gfx":     {},
+	"internal/typeset": {"internal/gfx", "internal/platform/contract", "internal/platform/macos", "third_party/typesetting/..."},
+	"internal/render":  {"internal/gfx", "internal/typeset", "internal/wgpu", "third_party/typesetting/..."},
+	"internal/wgpu":    {},
+	// vraster is the sparse-strip vector rasterizer and scene encoding
+	// (docs/rfc/0011-svg-rebuild.zh.md): self-contained, so a GPU backend
+	// and the CPU one consume the same strips.
+	"internal/vraster":      {},
 	"internal/platform/...": {"internal/platform/..."},
 	"internal/archtest":     {},
 
 	// Exporters build on the internal layers directly.
 	"pdf": {"internal/gfx", "internal/typeset", "internal/platform/macos", "third_party/typesetting/..."},
-	"svg": {"", "internal/gfx", "internal/typeset"},
+	"svg": {"", "internal/gfx", "internal/typeset", "internal/vraster"},
 	// gpu is the public face of the WebGPU binding (docs/rfc/0003-webgpu.zh.md).
 	"gpu": {"internal/wgpu"},
 

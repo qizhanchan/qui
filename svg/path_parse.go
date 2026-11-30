@@ -14,6 +14,10 @@ import (
 // The grammar follows SVG 1.1 §8.3 — commands M/L/H/V/C/S/Q/T/A/Z
 // with both cases. Implicit lineto after M, reflected control points
 // for S/T, and the A flag-pair separator-less form are all handled.
+//
+// On an error the path holds the commands before it, which is what is
+// rendered (SVG 2 § 9.5.4 error handling); the error says what stopped
+// the parse.
 func ParsePath(d string) (*Path, error) {
 	p := &Path{}
 	tk := &pathTokenizer{s: d}
@@ -51,14 +55,17 @@ func ParsePath(d string) (*Path, error) {
 			cmd = c.b
 			tk.advance()
 			rel = cmd >= 'a' && cmd <= 'z'
+			if len(p.Commands) == 0 && cmd != 'M' && cmd != 'm' {
+				return p, fmt.Errorf("svg: path: data must start with a moveto")
+			}
 		} else if cmd == 0 {
-			return nil, fmt.Errorf("svg: path: leading number with no command")
+			return p, fmt.Errorf("svg: path: leading number with no command")
 		} else {
 			// implicit repeat of last command; M repeats as L (per spec).
 			// Z takes no arguments, so a number after it can never be
 			// consumed — repeating it would loop forever.
 			if cmd == 'Z' || cmd == 'z' {
-				return nil, fmt.Errorf("svg: path: number after closepath")
+				return p, fmt.Errorf("svg: path: number after closepath")
 			}
 			if cmd == 'M' {
 				cmd = 'L'
@@ -71,7 +78,7 @@ func ParsePath(d string) (*Path, error) {
 		case 'M', 'm':
 			x, y, err := readPair(curX, curY)
 			if err != nil {
-				return nil, fmt.Errorf("svg: path M: %w", err)
+				return p, fmt.Errorf("svg: path M: %w", err)
 			}
 			curX, curY = x, y
 			startX, startY = x, y
@@ -80,7 +87,7 @@ func ParsePath(d string) (*Path, error) {
 		case 'L', 'l':
 			x, y, err := readPair(curX, curY)
 			if err != nil {
-				return nil, fmt.Errorf("svg: path L: %w", err)
+				return p, fmt.Errorf("svg: path L: %w", err)
 			}
 			curX, curY = x, y
 			p.Commands = append(p.Commands, PathCommand{Op: OpLineTo, Args: [7]float32{x, y}})
@@ -88,7 +95,7 @@ func ParsePath(d string) (*Path, error) {
 		case 'H', 'h':
 			x, err := tk.number()
 			if err != nil {
-				return nil, fmt.Errorf("svg: path H: %w", err)
+				return p, fmt.Errorf("svg: path H: %w", err)
 			}
 			if rel {
 				x += curX
@@ -99,7 +106,7 @@ func ParsePath(d string) (*Path, error) {
 		case 'V', 'v':
 			y, err := tk.number()
 			if err != nil {
-				return nil, fmt.Errorf("svg: path V: %w", err)
+				return p, fmt.Errorf("svg: path V: %w", err)
 			}
 			if rel {
 				y += curY
@@ -110,15 +117,15 @@ func ParsePath(d string) (*Path, error) {
 		case 'C', 'c':
 			x1, y1, err := readPair(curX, curY)
 			if err != nil {
-				return nil, fmt.Errorf("svg: path C: %w", err)
+				return p, fmt.Errorf("svg: path C: %w", err)
 			}
 			x2, y2, err := readPair(curX, curY)
 			if err != nil {
-				return nil, fmt.Errorf("svg: path C: %w", err)
+				return p, fmt.Errorf("svg: path C: %w", err)
 			}
 			x, y, err := readPair(curX, curY)
 			if err != nil {
-				return nil, fmt.Errorf("svg: path C: %w", err)
+				return p, fmt.Errorf("svg: path C: %w", err)
 			}
 			p.Commands = append(p.Commands, PathCommand{
 				Op:   OpCurveTo,
@@ -140,11 +147,11 @@ func ParsePath(d string) (*Path, error) {
 			}
 			x2, y2, err := readPair(curX, curY)
 			if err != nil {
-				return nil, fmt.Errorf("svg: path S: %w", err)
+				return p, fmt.Errorf("svg: path S: %w", err)
 			}
 			x, y, err := readPair(curX, curY)
 			if err != nil {
-				return nil, fmt.Errorf("svg: path S: %w", err)
+				return p, fmt.Errorf("svg: path S: %w", err)
 			}
 			p.Commands = append(p.Commands, PathCommand{
 				Op:   OpCurveTo,
@@ -157,11 +164,11 @@ func ParsePath(d string) (*Path, error) {
 		case 'Q', 'q':
 			x1, y1, err := readPair(curX, curY)
 			if err != nil {
-				return nil, fmt.Errorf("svg: path Q: %w", err)
+				return p, fmt.Errorf("svg: path Q: %w", err)
 			}
 			x, y, err := readPair(curX, curY)
 			if err != nil {
-				return nil, fmt.Errorf("svg: path Q: %w", err)
+				return p, fmt.Errorf("svg: path Q: %w", err)
 			}
 			p.Commands = append(p.Commands, PathCommand{
 				Op:   OpQuadTo,
@@ -180,7 +187,7 @@ func ParsePath(d string) (*Path, error) {
 			}
 			x, y, err := readPair(curX, curY)
 			if err != nil {
-				return nil, fmt.Errorf("svg: path T: %w", err)
+				return p, fmt.Errorf("svg: path T: %w", err)
 			}
 			p.Commands = append(p.Commands, PathCommand{
 				Op:   OpQuadTo,
@@ -193,27 +200,27 @@ func ParsePath(d string) (*Path, error) {
 		case 'A', 'a':
 			rx, err := tk.number()
 			if err != nil {
-				return nil, fmt.Errorf("svg: path A: %w", err)
+				return p, fmt.Errorf("svg: path A: %w", err)
 			}
 			ry, err := tk.number()
 			if err != nil {
-				return nil, fmt.Errorf("svg: path A: %w", err)
+				return p, fmt.Errorf("svg: path A: %w", err)
 			}
 			rot, err := tk.number()
 			if err != nil {
-				return nil, fmt.Errorf("svg: path A: %w", err)
+				return p, fmt.Errorf("svg: path A: %w", err)
 			}
 			large, err := tk.flag()
 			if err != nil {
-				return nil, fmt.Errorf("svg: path A: %w", err)
+				return p, fmt.Errorf("svg: path A: %w", err)
 			}
 			sweep, err := tk.flag()
 			if err != nil {
-				return nil, fmt.Errorf("svg: path A: %w", err)
+				return p, fmt.Errorf("svg: path A: %w", err)
 			}
 			x, y, err := readPair(curX, curY)
 			if err != nil {
-				return nil, fmt.Errorf("svg: path A: %w", err)
+				return p, fmt.Errorf("svg: path A: %w", err)
 			}
 			la, sw := float32(0), float32(0)
 			if large {
@@ -233,7 +240,7 @@ func ParsePath(d string) (*Path, error) {
 			curX, curY = startX, startY
 			hadLastCubic, hadLastQuad = false, false
 		default:
-			return nil, fmt.Errorf("svg: path: unknown command %q", cmd)
+			return p, fmt.Errorf("svg: path: unknown command %q", cmd)
 		}
 	}
 	return p, nil

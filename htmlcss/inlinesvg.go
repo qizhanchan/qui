@@ -42,7 +42,9 @@ func (e *El) setInlineSVGMarkup(markup string) {
 	e.mediaMut().inlineSVGMarkup = markup
 	doc := parseInlineSVG(markup)
 	e.mediaMut().inlineSVG = doc
-	e.mediaMut().inlineSVGFill, e.mediaMut().inlineSVGStroke = doc.Root.Style.Fill, doc.Root.Style.Stroke
+	// The svg package keeps the root's own fill / stroke; the cascade's
+	// values (inlineSVGPaints) override them only when set.
+	e.mediaMut().inlineSVGFill, e.mediaMut().inlineSVGStroke = svg.Paint{}, svg.Paint{}
 	if e.media().imgSrc != "\x00reload" {
 		e.mediaMut().imgSrc = "\x00reload"
 	}

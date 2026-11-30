@@ -1,8 +1,11 @@
 package htmlcss
 
 import (
+	"image"
 	"strings"
 	"testing"
+
+	"github.com/qizhanchan/qui"
 )
 
 // SVG presentation attributes are CSS: var() in them resolves against the
@@ -50,7 +53,11 @@ func TestInlineSVGUseSymbol(t *testing.T) {
 		t.Fatalf("copy took the sprite's style: %s", got)
 	}
 	img := s.media().inlineSVG
-	if img == nil || len(img.Root.Children) == 0 {
-		t.Fatalf("drawing has no content: %+v", img)
+	if img == nil {
+		t.Fatal("no drawing")
+	}
+	px := img.Rasterize(32, 32, qui.Color{}).(*image.RGBA)
+	if c := px.RGBAAt(16, 16); c.B < 200 || c.A < 200 {
+		t.Fatalf("drawing is not the use's blue: %v", c)
 	}
 }

@@ -102,7 +102,7 @@ rt := h.Mount(window, css, func() h.Node {
 | `scene3d` | 3D 数学 + 场景图 + `Viewport` 控件（用 WebGPU 画进自己的 4× MSAA 颜色 + 深度纹理，经 `QueueRetainedGPUDraw` 合成；WGSL 材质）；`Vec3Field` 与 widgets 集成，因此 `scene3d` 可以 import `widgets` |
 | `anim` | `Tween[T]` / `Spring` / `Timeline` + 缓动目录；都满足 `qui.Animator` |
 | `graphs` | 稳定的 scale/data 基础能力，以及两个原生方案：`graphs/chart`（ECharts 形状的声明式图表）和 `graphs/diagram`（draw.io 级渲染/编辑，支持页面、图层、分组、路由、撤销/重做、AX、JSON/draw.io XML 与 PNG/SVG/PDF 导出） |
-| `svg` | SVG 1.1 子集：解析 / 程序化构建 / 光栅化（可染色）/ 序列化；`Document` 满足 `qui.VectorSource`。`svg.Canvas` 是把绘制记录成 SVG 文档的 `qui.Canvas`（矢量导出） |
+| `svg` | 在 resvg 测试集上对照 Chrome 校验的 SVG 渲染器（`tools/svgsuite`，RFC 0011）：CSS 层叠、形状、marker、渐变/图案、clip path、mask、滤镜、文本（含 textPath、双向文本）、嵌套/外部图像；解析 / 光栅化（可染色）；`Document` 满足 `qui.VectorSource`。经 `internal/vraster` 绘制（稀疏条带光栅器，图层/遮罩操作与 GPU scene 对应）。`svg.Canvas` 是把绘制记录成 SVG 文档的 `qui.Canvas`（矢量导出） |
 | `pdf` | 矢量 PDF 输出：`pdf.NewDoc()` 的每一页都是 `qui.Canvas`，输出真实矢量指令和可选中的文字（子集嵌入字体）；`pdf.Print` 把 PDF 交给系统打印对话框（macOS） |
 | `media` | `AudioPlayer`（服务）+ `VideoView` / `FrameView`（控件），不依赖 ffmpeg；内部接口后有两个后端——macOS 原生 AVFoundation（`native`）与纯 Go 编解码栈（`golang`），通过 `QUI_MEDIA_BACKEND` 选择 |
 | `webview` | 基于 CEF 的内嵌浏览器控件，受 `webview_cef` build tag + 拉取的 SDK 门控；默认构建不包含 CEF。JS↔Go 桥只传 JSON。.app 打包流程见 `webview/scripts/` |
@@ -110,7 +110,7 @@ rt := h.Mount(window, css, func() h.Node {
 | `i18n` + `cmd/qui-i18n` | 消息目录（JSON，CLDR 复数）+ 区域敏感格式化（数字 / 货币 / 日期 / 相对时间 / 列表 / 排序），通过 `qui.Translator` 接缝接入根包。CLI 可从源码提取 key、检查目录、生成用于布局测试的伪语言 |
 | `fonts/jetbrainsmono` | 内嵌字体；`jetbrainsmono.Use()` 替换全局默认字族（所有字重） |
 
-**严格的依赖方向：** 模块是分层的，任何未在此列出的依赖边都会让 `internal/archtest` 的测试失败。自底向上：`internal/gfx` 不 import 模块内任何包；`internal/typeset` import `gfx`（外加 `internal/platform/contract` 与 `macos`）；`internal/render` import `gfx` + `typeset` + `internal/wgpu`；`internal/wgpu` 不 import 模块内任何包；`internal/platform/*` 只互相 import。根 `qui` 位于它们之上，绝不 import 任何公开子包。子包 import 根 `qui`；根↔子包的耦合通过根包定义的接口进行（`qui.Animator`、`qui.IMEClient`、`qui.VectorSource`、`qui.Translator`，以及 focusable/tickable 约定）。根包只通过 `platform_backends*.go` 中的空白导入，外加 `internal/platform/contract`、`darwinkeys` 与 `macos` 接触窗口后端。根包之外，只有导出器可以直接使用内部层：`pdf` → `gfx` + `typeset`（打印另需 `macos`），`svg` → 根包 + `gfx` + `typeset`，`gpu` → `internal/wgpu`；其余包一律通过根包的重新导出。允许的跨子包边：`scene3d`→`widgets`+`gpu`，`htmlcss`→`widgets`+`svg`，`reactive/html`→`reactive`+`htmlcss`+`widgets`，`icons`→`svg`，`graphs/chart`→`graphs`，`graphs/diagram`→`pdf`+`svg`。`widgets` 除根包外什么都不 import —— 菜单里的对勾 / 折角是几何绘制，而不是从 `icons` 拉取。（`i18n` 只 import 根包 + `golang.org/x/text`；其他包一律通过 `qui.Translate` 拿译文，绝不 import `i18n`。）**`reactive` 自身只 import 根包 —— 它后端无关；请保持这一点。** 其余包保持隔离。如果根包看起来需要某个子包符号，就把符号移过去，或在根包定义接口；如果某个内部层看起来需要引擎，就用注入（参见 `typeset.SetLocaleSource` 与 `render` 的能力接口）。
+**严格的依赖方向：** 模块是分层的，任何未在此列出的依赖边都会让 `internal/archtest` 的测试失败。自底向上：`internal/gfx` 不 import 模块内任何包；`internal/typeset` import `gfx`（外加 `internal/platform/contract` 与 `macos`）；`internal/render` import `gfx` + `typeset` + `internal/wgpu`；`internal/wgpu` 不 import 模块内任何包；`internal/platform/*` 只互相 import。根 `qui` 位于它们之上，绝不 import 任何公开子包。子包 import 根 `qui`；根↔子包的耦合通过根包定义的接口进行（`qui.Animator`、`qui.IMEClient`、`qui.VectorSource`、`qui.Translator`，以及 focusable/tickable 约定）。根包只通过 `platform_backends*.go` 中的空白导入，外加 `internal/platform/contract`、`darwinkeys` 与 `macos` 接触窗口后端。根包之外，只有导出器可以直接使用内部层：`pdf` → `gfx` + `typeset`（打印另需 `macos`），`svg` → 根包 + `gfx` + `typeset` + `internal/vraster`（后者不 import 模块内任何包），`gpu` → `internal/wgpu`；其余包一律通过根包的重新导出。允许的跨子包边：`scene3d`→`widgets`+`gpu`，`htmlcss`→`widgets`+`svg`，`reactive/html`→`reactive`+`htmlcss`+`widgets`，`icons`→`svg`，`graphs/chart`→`graphs`，`graphs/diagram`→`pdf`+`svg`。`widgets` 除根包外什么都不 import —— 菜单里的对勾 / 折角是几何绘制，而不是从 `icons` 拉取。（`i18n` 只 import 根包 + `golang.org/x/text`；其他包一律通过 `qui.Translate` 拿译文，绝不 import `i18n`。）**`reactive` 自身只 import 根包 —— 它后端无关；请保持这一点。** 其余包保持隔离。如果根包看起来需要某个子包符号，就把符号移过去，或在根包定义接口；如果某个内部层看起来需要引擎，就用注入（参见 `typeset.SetLocaleSource` 与 `render` 的能力接口）。
 
 **根包文件分组。** 根包文件按子系统命名，目录列表即目录：`app_*`、`window_*`（帧循环、分发、任务队列、空闲调度、缩放、截图、OS 窗口外观）、`event_*`、`keyboard_*`（快捷键、IME、捕获、raw 模式）、`focus.go`、`widget_*`、`style*` / `theme.go`、`layout_*`（每种布局引擎一个文件）、`overlay_*`、`selection*`、`native_*`（OS 服务；每个 `X.go` 配 `X_darwin.go` / `X_other.go`）、`platform_*`（后端接缝）、`inspect_*` + `protocol_*`（内省与 CDP 域），以及门面 `gfx.go` / `typeset.go` / `render.go`。
 
@@ -210,7 +210,7 @@ if srv, err := agent.BindEnv(window); err == nil && srv != nil {
 - Container 子类构造后必须调用 `SetSelf`。
 - 测试使用根包 `testhelpers.go` 的 fixture：`NewTestWindow`、`NewMouseEvent`/`NewKeyEvent`/`NewCharEvent`/`NewScrollEvent`、`DrainJobsForTest`，以及由根包重新导出的 `RecordingCanvas`（来自 `internal/gfx`）与 `NewImageCanvas`（来自 `internal/render`）。测试模式窗口内联执行动作（无需帧泵）。内部层的测试放在该包内；需要窗口的测试留在根包。
 - 做动画的控件实现 `Tickable`；文本输入实现 `IMEClient`；可聚焦控件实现 `Focusable() bool` + `SetFocused(bool)`。
-- 依赖：`go-gl/glfw`（仅 Windows / `-tags qui_glfw`，只作窗口层，不建 GL 上下文）、`go-text/typesetting`、`srwiley/rasterx`、`golang.org/x/{image,net,sys,text}`。Dawn 是运行时库（`cmd/qui-dawn`），不是 Go 依赖。
+- 依赖：`go-gl/glfw`（仅 Windows / `-tags qui_glfw`，只作窗口层，不建 GL 上下文）、`go-text/typesetting`、`golang.org/x/{image,net,sys,text}`。Dawn 是运行时库（`cmd/qui-dawn`），不是 Go 依赖。
 
 `CLAUDE.md` 和 `AGENTS.md` 是指向本文件的符号链接，因此编码 agent 读到的是同一个首页。
 

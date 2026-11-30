@@ -1,51 +1,24 @@
-// Package svg is qui's SVG 1.1 subset. It does two things in one
-// type:
+// Package svg parses and renders SVG documents.
 //
-//  1. Loads SVG files from disk or memory and rasterizes them at any
-//     pixel size (the original Icon use case — toolbar glyphs that
-//     stay sharp at every framebuffer scale).
+// A document goes through three stages: the XML is parsed into a DOM
+// (dom.go) and styled by a CSS cascade (css.go, style.go: presentation
+// attributes, <style> sheets, style attributes, inheritance); build.go
+// turns the styled DOM into an immutable render tree (use / symbol /
+// nested viewports instantiated, shapes as paths, paint servers, clip
+// paths, masks and markers resolved); render.go draws the tree through
+// internal/vraster, the sparse-strip rasterizer with GPU-shaped layers.
 //
-//  2. Lets you build SVG scenes programmatically from Go code —
-//     Document + Group + Rect/Circle/Ellipse/Line/Polyline/Polygon/
-//     Path elements with fill, stroke, dashing, transforms — and
-//     either rasterize the result or serialize it back to SVG XML.
+// Behavior follows SVG 2 and the CSS specifications it builds on, with
+// Chrome as the reference where they leave room;
+// tools/svgsuite measures the package against Chrome on the resvg test
+// suite (docs/rfc/0011-svg-rebuild.zh.md).
 //
-// Quick start (file → bitmap):
+//	doc, err := svg.ParseFile("icon.svg")
+//	img := doc.Rasterize(48, 48, qui.Color{}) // zero tint keeps colors
 //
-//	icon, _ := svg.ParseFile("toolbar/bold.svg")
-//	qui.DrawVector(canvas, icon, rect, tintColor)
-//
-// Quick start (programmatic):
-//
-//	doc := svg.NewDocument(100, 100)
-//	doc.Add(&svg.Rect{X: 10, Y: 10, W: 80, H: 80,
-//	    elementBase: svg.elementBase{
-//	        Style: svg.Style{Fill: svg.SolidPaint(qui.Color{R:1,A:1})},
-//	    },
-//	})
-//	doc.WriteSVG(os.Stdout)
-//	img := doc.Rasterize(200, 200, qui.Color{}) // qui.Color{} = no tint
-//
-// Both Document and (the backwards-compatible alias) Icon satisfy
-// qui.VectorSource — they plug into widgets.Button.IconVector and
-// any other call site that expects a resolution-independent asset.
-//
-// Tinting: the (width, height, tint) tuple keys an internal cache
-// so the typical UI case — a fixed-size toolbar icon redrawn every
-// frame — only rasterizes once per (size, color) combination. A
-// non-zero tint collapses the SVG to a monochrome silhouette in
-// that color, which is exactly what the Font Awesome solid-icon set
-// expects. Pass a zero tint (all components 0, including alpha) to
-// keep the document's authored colors.
-//
-// Scope: shapes, fills, strokes, transforms, gradients, single-line
-// <text> (text.go) and luminance <mask>s, <clipPath>s (clip.go). Filters and SMIL
-// animation are deferred — they parse-and-skip without error, but render
-// as if they weren't there.
+// Document satisfies qui.VectorSource. svg.Canvas is a separate
+// qui.Canvas that records drawing as SVG markup (vector export).
 package svg
 
-// Icon is a backwards-compat alias for Document. The original API
-// returned *Icon from Parse*; existing callers (examples/svg,
-// toolbars, anything keyed *Icon in a map) keep compiling
-// unchanged while gaining the full new Document API.
+// Icon is an alias of Document.
 type Icon = Document
