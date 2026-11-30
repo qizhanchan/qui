@@ -248,8 +248,14 @@ func (g *Group) draw(d *rasterx.Dasher, m rasterx.Matrix2D, s resolvedStyle, opa
 // draw method (which handles fill/stroke).
 func drawElement(e Element, d *rasterx.Dasher, m rasterx.Matrix2D, s resolvedStyle, op float64) {
 	base := e.base()
+	if base.Style.DisplayNone {
+		return
+	}
 	cm := applyElementMatrix(m, base.Transform)
 	cs := resolveStyle(s, base.Style)
+	if _, group := e.(*Group); cs.hidden && !group {
+		return // visibility: hidden (a group's children may be visible)
+	}
 	cs.bounds = e.Bounds()
 	cop := op
 	if base.Style.Opacity.Set {
@@ -265,6 +271,15 @@ func drawElement(e Element, d *rasterx.Dasher, m rasterx.Matrix2D, s resolvedSty
 // mask when it has one.
 func drawUnclipped(e Element, d *rasterx.Dasher, cm rasterx.Matrix2D, cs resolvedStyle, cop float64) {
 	if m := e.base().mask; m != nil && drawMasked(e, m, d, cm, cs, cop) {
+		return
+	}
+	drawContent(e, d, cm, cs, cop)
+}
+
+// drawContent draws e itself, through its filter when it has one (the
+// filter applies before the clip and the mask: Filter Effects 1 §2).
+func drawContent(e Element, d *rasterx.Dasher, cm rasterx.Matrix2D, cs resolvedStyle, cop float64) {
+	if f := e.base().filter; f != nil && drawFiltered(e, f, d, cm, cs, cop) {
 		return
 	}
 	e.draw(d, cm, cs, cop)

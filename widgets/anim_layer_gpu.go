@@ -103,12 +103,21 @@ type gpuLayer struct {
 	inBox   Widget
 	opacity float32
 	mask    *gpuMask
-	// motion: the offsets describe last sampled from the box's curve, kept
-	// while what they were sampled from stands (motionKey) — the set is
-	// described anew on every publish (a new mask each video frame), and
-	// sampling thirty curves each time was megabytes a second of garbage.
-	motion    SceneMotion
-	motionKey motionKey
+	// shifted: the box's motion moved to this capture (sampledMotion);
+	// shiftedOf is the layerMotion it was made from
+	shifted   SceneMotion
+	shiftedOf *layerMotion
+}
+
+// layerMotion is the offsets last sampled from a box's curve, kept on the
+// box while what they were sampled from stands (motionKey). On the box,
+// not the gpuLayer: a set is captured anew — new gpuLayers — on every
+// page paint, and the set described anew on every publish (a new mask
+// each video frame); sampling forty curves each time was thousands of
+// samplings a second and megabytes of garbage.
+type layerMotion struct {
+	motion SceneMotion
+	key    motionKey
 }
 
 // motionKey is what a layer's sampled motion depends on besides its
@@ -118,6 +127,10 @@ type motionKey struct {
 	timing CurveTiming
 	bounds Rect
 	visual Matrix
+	// the transform above the box, and the linear part of the box's at
+	// capture (its translation moves with every capture of a moving layer:
+	// the samples are kept absolute and shifted to each capture instead)
+	parent, lin Matrix
 }
 
 type gpuTile struct {
@@ -249,22 +262,56 @@ func (gl *gpuLayer) recaptureBefore(dx, dy float32) {
 }
 
 // sampledMotion is cl's curve sampled over a period (SampleSceneMotion),
-// kept on the layer while what it was sampled from stands. Page thread.
+// kept on the box while what it was sampled from stands. Page thread.
 func (gl *gpuLayer) sampledMotion(cl *committedLayer) (SceneMotion, bool) {
 	if cl.curve == nil || cl.timing.Period <= 0 {
 		return SceneMotion{}, false
 	}
-	key := motionKey{gen: cl.curveGen, timing: cl.timing, bounds: cl.bounds, visual: cl.visual}
-	if gl.motionKey == key && len(gl.motion.Samples) > 0 {
-		return gl.motion, true
+	lin := gl.m0
+	lin.TX, lin.TY = 0, 0
+	key := motionKey{gen: cl.curveGen, timing: cl.timing, bounds: cl.bounds, visual: cl.visual, parent: gl.parent, lin: lin}
+	// Offsets are from the capture translation snapped to whole pixels
+	// (gpuLayer.offset); the cache holds them from the origin.
+	rx, ry := float32(math.Round(float64(gl.m0.TX))), float32(math.Round(float64(gl.m0.TY)))
+	lm := gl.box.motion
+	if lm == nil || lm.key != key || len(lm.motion.Samples) == 0 {
+		if debugGPULayers {
+			why := "new"
+			if lm != nil {
+				switch o := lm.key; {
+				case o.gen != key.gen:
+					why = "curve"
+				case o.timing != key.timing:
+					why = "timing"
+				case o.bounds != key.bounds:
+					why = "bounds"
+				case o.visual != key.visual:
+					why = "visual"
+				default:
+					why = "capture"
+				}
+			}
+			noteResample(why)
+		}
+		m, ok := SampleSceneMotion(cl.timing.Start, cl.timing.Period, cl.timing.Total, func(t time.Time) (float32, float32, bool) {
+			dx, dy, ok := cl.offset(t, false)
+			return dx + rx, dy + ry, ok
+		})
+		if !ok {
+			return SceneMotion{}, false
+		}
+		lm = &layerMotion{motion: m, key: key}
+		gl.box.motion = lm
 	}
-	m, ok := SampleSceneMotion(cl.timing.Start, cl.timing.Period, cl.timing.Total, func(t time.Time) (float32, float32, bool) {
-		return cl.offset(t, false)
-	})
-	if !ok {
-		return SceneMotion{}, false
+	if gl.shiftedOf == lm {
+		return gl.shifted, true
 	}
-	gl.motion, gl.motionKey = m, key
+	m := lm.motion
+	m.Samples = make([][2]float32, len(lm.motion.Samples))
+	for i, p := range lm.motion.Samples {
+		m.Samples[i] = [2]float32{p[0] - rx, p[1] - ry}
+	}
+	gl.shifted, gl.shiftedOf = m, lm
 	return m, true
 }
 

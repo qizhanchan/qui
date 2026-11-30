@@ -124,6 +124,15 @@ func formatStyle(s Style) string {
 	if s.StrokeOpacity.Set {
 		parts = append(parts, "stroke-opacity:"+fmtNum(s.StrokeOpacity.V))
 	}
+	if s.DisplayNone {
+		parts = append(parts, "display:none")
+	}
+	switch s.Visibility {
+	case VisibilityVisible:
+		parts = append(parts, "visibility:visible")
+	case VisibilityHidden:
+		parts = append(parts, "visibility:hidden")
+	}
 	if cap := capName(s.LineCap); cap != "" {
 		parts = append(parts, "stroke-linecap:"+cap)
 	}

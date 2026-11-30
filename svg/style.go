@@ -110,7 +110,22 @@ type Style struct {
 	FontWeight       int
 	TextAnchor       TextAnchor
 	DominantBaseline DominantBaseline
+	// DisplayNone: display: none — the element and its subtree are not
+	// rendered and take no part in bounding boxes (SVG 2 §15.4; not
+	// inherited). Lottie's animations switch layers with it.
+	DisplayNone bool
+	// Visibility: visibility (inherited; children may override it).
+	Visibility Visibility
 }
+
+// Visibility is the visibility property (VisibilityInherit: unset).
+type Visibility uint8
+
+const (
+	VisibilityInherit Visibility = iota
+	VisibilityVisible
+	VisibilityHidden // hidden or collapse: not painted
+)
 
 // SetDash records dash as the explicit dash array. Empty slice with
 // HasDash=true means "no dash" (overrides parent dash); call SetNoDash
@@ -150,6 +165,7 @@ type resolvedStyle struct {
 	FontWeight       int
 	TextAnchor       TextAnchor
 	DominantBaseline DominantBaseline
+	hidden           bool // visibility: hidden
 	ctx              *renderCtx
 }
 
@@ -241,6 +257,12 @@ func resolveStyle(parent resolvedStyle, child Style) resolvedStyle {
 	}
 	if child.DominantBaseline != BaselineInherit {
 		r.DominantBaseline = child.DominantBaseline
+	}
+	switch child.Visibility {
+	case VisibilityVisible:
+		r.hidden = false
+	case VisibilityHidden:
+		r.hidden = true
 	}
 	return r
 }

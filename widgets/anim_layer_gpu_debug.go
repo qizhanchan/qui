@@ -38,6 +38,18 @@ type gpuLayerDebug struct {
 	content, boxed, masks, bareMask int
 	maskRenders                     int
 	under                           int
+	// motion samplings (gpuLayer.sampledMotion misses), by what changed
+	resamples map[string]int
+}
+
+// noteResample tallies a layer motion sampled anew and why.
+func noteResample(why string) {
+	gpuDbgMu.Lock()
+	defer gpuDbgMu.Unlock()
+	if gpuDbg.resamples == nil {
+		gpuDbg.resamples = map[string]int{}
+	}
+	gpuDbg.resamples[why]++
 }
 
 // noteChildRecord tallies why a layer's child was recorded again.
@@ -81,10 +93,10 @@ func noteGPULayerCapture(set *gpuLayerSet) {
 	if now.Sub(d.start) < time.Second {
 		return
 	}
-	log.Printf("qui/gpu-layers: described set: layers content=%d boxed=%d masks=%d (not drawn whole by the frame: %d) under=%d | per %v: captures=%d mask-renders=%d records=%d in %v %v rasters=%d in %v (workers) waits=%d in %v",
+	log.Printf("qui/gpu-layers: described set: layers content=%d boxed=%d masks=%d (not drawn whole by the frame: %d) under=%d | per %v: captures=%d mask-renders=%d records=%d in %v %v rasters=%d in %v (workers) waits=%d in %v resamples=%v",
 		d.content, d.boxed, d.masks, d.bareMask, d.under, now.Sub(d.start).Round(10*time.Millisecond), d.captures, d.maskRenders,
 		d.records, d.recordTime.Round(100*time.Microsecond), d.reasons, d.rasters, d.rasterTime.Round(100*time.Microsecond),
-		d.waits, d.waitTime.Round(100*time.Microsecond))
+		d.waits, d.waitTime.Round(100*time.Microsecond), d.resamples)
 	*d = gpuLayerDebug{steps: map[float32]int{}, start: now}
 }
 

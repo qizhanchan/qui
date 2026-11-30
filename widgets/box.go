@@ -180,6 +180,7 @@ type Box struct {
 	compCurve  func(time.Time) (*BoxTransform, bool) // SetCompositorCurve
 	compTiming CurveTiming                           // how compCurve repeats
 	compGen    uint64                                // bumped by every SetCompositorCurve
+	motion     *layerMotion                          // the curve's sampled offsets (gpuLayer.sampledMotion)
 	gpuCapture *gpuCapture                           // collecting child bitmaps right now
 	// maskComp: the box's Mask as the compositor applies it to layers
 	// under it (anim_layer_box.go); nil for nearly every box.

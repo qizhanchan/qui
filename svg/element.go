@@ -62,6 +62,10 @@ type elementBase struct {
 	// <clipPath> it resolved to after parsing (clip.go).
 	ClipRef string
 	clip    *ClipPath
+	// FilterRef is the id a filter="url(#id)" names; filter is the
+	// <filter> it resolved to, when this package can apply it (filter.go).
+	FilterRef string
+	filter    *Filter
 }
 
 func (b *elementBase) base() *elementBase { return b }
@@ -97,6 +101,9 @@ func (g *Group) Bounds() ViewBox {
 	first := true
 	var minX, minY, maxX, maxY float32
 	for _, c := range g.Children {
+		if c.base().Style.DisplayNone {
+			continue
+		}
 		b := transformedBounds(c.Bounds(), c.base().Transform)
 		if first {
 			minX, minY = b.X, b.Y

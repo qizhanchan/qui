@@ -1,6 +1,9 @@
 package htmlcss
 
-import "strings"
+import (
+	"log"
+	"strings"
+)
 
 // selIndex is what attribute mutations ask of the selectors, gathered
 // once per sheet: which attributes any selector reads, and which
@@ -36,6 +39,9 @@ func (eng *StyleEngine) selIndex() *selIndex {
 			for j := range sels[i].parts {
 				c := &sels[i].parts[j].sel
 				for _, a := range c.attrs {
+					if a.name == "style" && debugStyle && !ix.attrs["style"] {
+						log.Printf("htmlcss/style: a selector reads the style attribute (inline style writes restyle through it): %s [style op=%v val=%q] inHas=%v", debugSelector(sels[i]), a.op, a.val, inHas)
+					}
 					ix.attrs[a.name] = true
 					if inHas {
 						ix.hasAttrs[a.name] = true

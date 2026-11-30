@@ -63,7 +63,8 @@ func parseSVG(r io.Reader, into *Document) error {
 	}
 	gradients, patterns := collectGradients(data), collectPatterns(data)
 	resolveGradientPaints(&into.Root, gradients, patterns)
-	if masks := collectMasks(data); len(masks) > 0 {
+	masks := collectMasks(data)
+	if len(masks) > 0 {
 		for _, k := range masks {
 			resolveGradientPaints(&Group{Children: k.Children}, gradients, patterns)
 		}
@@ -71,6 +72,9 @@ func parseSVG(r io.Reader, into *Document) error {
 	}
 	if clips := collectClipPaths(data); len(clips) > 0 {
 		resolveClipPaths(&into.Root, clips)
+	}
+	if filters := collectFilters(data); len(filters) > 0 {
+		resolveFilters(&into.Root, masks, filters)
 	}
 	return nil
 }
@@ -321,6 +325,8 @@ func applyBaseAttrs(b *elementBase, attrs []xml.Attr) error {
 			b.MaskRef = parseMaskRef(a.Value)
 		case "clip-path":
 			b.ClipRef = parseMaskRef(a.Value)
+		case "filter":
+			b.FilterRef = parseMaskRef(a.Value)
 		case "style":
 			// handled in pass 2
 		default:
@@ -391,6 +397,15 @@ func applyPresentationAttr(s *Style, name, value string) {
 		s.TextAnchor = parseTextAnchor(value)
 	case "dominant-baseline":
 		s.DominantBaseline = parseDominantBaseline(value)
+	case "display":
+		s.DisplayNone = strings.EqualFold(value, "none")
+	case "visibility":
+		switch strings.ToLower(value) {
+		case "visible":
+			s.Visibility = VisibilityVisible
+		case "hidden", "collapse":
+			s.Visibility = VisibilityHidden
+		}
 	}
 }
 

@@ -250,3 +250,40 @@ func isDocumentBody(e *El) bool {
 	p := e.ParentEl()
 	return lowerTag(e) == "body" && p != nil && p.ParentEl() == nil
 }
+
+// HasBox reports whether e has a box fragment in root's fragment tree —
+// len(BuildFragmentTree(root).Boxes(e)) > 0 — without building the tree:
+// e is reached from root through widget parents and neither it nor an
+// element between them is display: none. A script reading the geometry
+// of an element with a box of its own (getBoundingClientRect) needs no
+// fragment tree, and building one of the whole document on each read —
+// a video page's comment script reads a rect for every comment it lays
+// out, between frames that moved others — was a twentieth of a video
+// page's allocations. Chromium likewise reads the box's geometry from
+// its LayoutObject (Element::GetBoundingClientRect).
+func HasBox(root, e *El) bool {
+	if e == nil || root == nil {
+		return false
+	}
+	for w := qui.Widget(e); w != nil; w = w.Parent() {
+		if w == qui.Widget(root) {
+			return true
+		}
+		if el, ok := w.(*El); ok && el.DisplayNone() {
+			return false
+		}
+		if p := w.Parent(); p != nil && !hasChild(p, w) {
+			return false
+		}
+	}
+	return false
+}
+
+func hasChild(p, c qui.Widget) bool {
+	for _, k := range childWidgets(p) {
+		if k == c {
+			return true
+		}
+	}
+	return false
+}

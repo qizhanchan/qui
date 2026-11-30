@@ -2123,6 +2123,7 @@ func (e *El) ensureBacking() {
 				cb.OnChange = onChange
 				cb.Checked = e.ctl().checked
 				cb.OnKeyActivate = e.keyClick
+				cb.NoPressToggle = e.engine != nil && e.engine.scriptActivation
 				e.ctlMut().backing = cb
 			}
 		case "radio":
@@ -2138,6 +2139,7 @@ func (e *El) ensureBacking() {
 			rb := widgets.NewRadioButton(e.ctl().radioGrp, collapseText(e.attrs["value"]))
 			rb.Checked = e.ctl().checked
 			rb.OnKeyActivate = e.keyClick
+			rb.NoPressToggle = e.engine != nil && e.engine.scriptActivation
 			e.ctlMut().backing = rb
 			if e.ctl().checked {
 				e.ctl().radioGrp.Select(rb)
@@ -3375,8 +3377,12 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 			// a form control ignores flex-grow (staying at its intrinsic width).
 			e.hoistControlLayout(cs)
 			// position: absolute / relative applies to the control's El
-			// (it is what sits in the parent's flow).
+			// (it is what sits in the parent's flow), and so does its
+			// stacking: a z-index on a control laid over its label (a
+			// transparent checkbox, `opacity: 0; z-index: 2`) puts it on
+			// top for painting and for hits, as for any positioned box.
 			applyPositioning(&e.Box, cs, false)
+			applyStacking(&e.Box, cs)
 		} else if e.tag == "select" {
 			// No window yet (static render without opts.Window): show the
 			// option list as a plain placeholder label.
@@ -3576,6 +3582,9 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 	if e.tag == "label" {
 		if target := strings.TrimSpace(e.attrs["for"]); target != "" {
 			e.evMut().onClick = func() {
+				if e.engine != nil && e.engine.scriptActivation {
+					return // the script host clicks the control (LabelControl)
+				}
 				if t := e.findByID(target); t != nil {
 					t.activateFromLabel()
 				}
@@ -4760,6 +4769,9 @@ func (e *El) childStyle(c *El, parent *ComputedStyle) *ComputedStyle {
 	}
 	if e.engine == nil || e.engine.sheet == nil {
 		return parent
+	}
+	if cs := e.engine.keptKidStyle(e, c, parent); cs != nil {
+		return cs
 	}
 	return e.engine.computeMemo(c.node, parent)
 }
@@ -7727,6 +7739,9 @@ func (e *El) runBuiltinClick() bool {
 // landed on that control, which already acted on it — and reports whether
 // it did. A disabled control stays inert.
 func (e *El) activateLabeledControl(target qui.Widget) bool {
+	if e.engine != nil && e.engine.scriptActivation {
+		return false // the script host clicks the control (LabelControl)
+	}
 	ctl := e.labeledControl()
 	if ctl == nil || target == qui.Widget(ctl) || ctl.ownsControlTarget(target) {
 		return false

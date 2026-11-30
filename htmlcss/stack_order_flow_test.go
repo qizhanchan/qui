@@ -43,3 +43,39 @@ func TestStackOrderSurvivesInlineRuns(t *testing.T) {
 		})
 	}
 }
+
+// A positioned box with a higher z-index is hit over a later positioned
+// sibling with z-index auto (CSS 2.1 Appendix E): a transparent checkbox
+// laid over its label (`opacity: 0; z-index: 2`) takes the click, as in
+// Chrome — whatever the control and its opacity.
+func TestZIndexOrdersHitsOfPositionedSiblings(t *testing.T) {
+	for name, ctl := range map[string]string{
+		"checkbox":     `<input type=checkbox id=v checked>`,
+		"div":          `<div id=v></div>`,
+		"opaque input": `<input type=checkbox id=v style="opacity:1">`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			html := `<!DOCTYPE html><html><head><style>
+.sw { position: absolute; left: 100px; top: 100px; width: 24px; height: 24px }
+#v { position: absolute; left: 0; top: 0; width: 100%; height: 100%; margin: 0; opacity: 0; z-index: 2 }
+label { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: red }
+</style></head><body style="margin:0"><div class=sw>` + ctl + `<label for=v id=l></label></div></body></html>`
+			win := qui.NewTestWindow(qui.Size{W: 800, H: 600})
+			res := RenderDoc(html, "", Options{Window: win, ViewportWidth: 800, DocumentRoot: true, ScriptDOM: true, Web: true})
+			root := res.Root.(*El)
+			win.SetRoot(root)
+			win.LayoutForTest()
+			w := win.WidgetAt(qui.Point{X: 112, Y: 112})
+			var hit *El
+			for ; w != nil && hit == nil; w = w.Parent() {
+				hit, _ = w.(*El)
+			}
+			if hit == nil {
+				t.Fatal("hit nothing")
+			}
+			if id, _ := hit.Attr("id"); id != "v" {
+				t.Fatalf("hit <%s id=%s>, want #v (z-index 2 over the label)", hit.Tag(), id)
+			}
+		})
+	}
+}

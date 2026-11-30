@@ -45,6 +45,10 @@ import (
 //   - a stylesheet containing :has() promotes a dirty element to its
 //     top-level root, because a descendant mutation can change any ancestor.
 type StyleEngine struct {
+	// applyOf / applyKidPol: the element restyleWalk is applying and the
+	// policy of the walk below it (keptKidStyle)
+	applyOf     *El
+	applyKidPol *invPolicy
 	// varRebased, during a scoped flush: the computed styles whose children
 	// see only custom property changes (var_invalidation.go);
 	// varChangeMemo shares their rule tables by changed names.
@@ -271,6 +275,9 @@ type StyleEngine struct {
 	// one clears its peers even when they were built by separate elements.
 	radioGroups    map[string]*radioGroupState
 	suppressToggle int // programmatic checked assignments do not activate controls
+	// scriptActivation: a script host runs clicks' activation behavior
+	// (SetScriptActivation).
+	scriptActivation bool
 }
 
 // radioGroupState is one named radio group plus its member elements, so the
@@ -1515,7 +1522,7 @@ func (eng *StyleEngine) restyleAttrScope(e *El, parent *ComputedStyle) {
 			e.invalidateStyledLayout()
 		}
 	}
-	if prev != nil && (eng.childrenUnaffected(prev, cs) || reflect.DeepEqual(inheritView(prev), inheritView(cs))) {
+	if prev != nil && (eng.childrenUnaffected(prev, cs) || styleEqual(prev, cs, eqInherit)) {
 		return
 	}
 	// No selector reads the style attribute (markStyleAttr): below e no
@@ -1667,6 +1674,28 @@ var boxSizeProp = map[string]bool{
 // inheritance sees resolved parent values. Reuses computeNode — the exact
 // cascade + selector matching + inheritance the one-shot Render path uses
 // — against each element's backing *Node mirror.
+// keptKidStyle is the style child c of the element being applied keeps
+// in this walk — the walk below it (restyleWalk) will leave it as it is —
+// or nil. Re-arranging an element whose child's inline style changed
+// (markStyleAttr) cascaded all its other children again only to build
+// the arrangement, though the walk then kept their styles: a video
+// player's mask, new every frame, re-cascaded the comment layers beside
+// it twenty-five times a second.
+func (eng *StyleEngine) keptKidStyle(parentEl, c *El, parent *ComputedStyle) *ComputedStyle {
+	pol := eng.applyKidPol
+	if pol == nil || eng.applyOf != parentEl || !eng.scoped || eng.mustApply[c] || c.lastCS == nil ||
+		c.isTextSeg() || c == eng.walkRoot || pol.hits(c.node) {
+		return nil
+	}
+	if vc := eng.varRebased[parent]; vc != nil && parent != nil && eng.sameInput(c.cascadeParent, vc.old) {
+		return nil // the walk rebases it on the new custom properties
+	}
+	if !eng.parentEquivalent(c.cascadeParent, parent) {
+		return nil
+	}
+	return c.lastCS
+}
+
 func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 	// Below a known change (invalidation sets), an element the change
 	// cannot restyle keeps its style when what it inherits stands.
@@ -1761,7 +1790,7 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 	// cached measurement below it, so resizing a panel through its style
 	// re-shaped all the text inside, every frame of the drag.
 	if eng.scoped && prev != nil && !eng.mustApply[e] && e.ev().onStyle == nil && e.ctl().canvasUser == nil &&
-		(eng.stylesEqual(prev, cs) || reflect.DeepEqual(widgetStyleView(prev), widgetStyleView(cs))) &&
+		(eng.stylesEqual(prev, cs) || styleEqual(prev, cs, eqWidget)) &&
 		eng.pseudoBoxesUnchanged(e, cs) {
 		// An inherited custom-property table may change without changing any
 		// resolved declaration here. Keep that table for descendants and
@@ -1783,7 +1812,14 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 	eng.applied++
 	eng.stats.Applied++
 	eng.noteContentsFlip(e, prev, cs)
+	// The policy the walk takes below e: applyComputed asks its children's
+	// styles (childStyle), and those the walk will keep it answers with
+	// the style they have (keptKidStyle).
+	kidPol := eng.childPolicy(e, pol, e == eng.walkRoot)
+	savedOf, savedPol := eng.applyOf, eng.applyKidPol
+	eng.applyOf, eng.applyKidPol = e, kidPol
 	e.applyComputed(cs)
+	eng.applyOf, eng.applyKidPol = savedOf, savedPol
 	// applyComputed rebuilds widget state straight from cs, partly through
 	// plain fields (layout engines, paragraph flags) that don't invalidate
 	// on their own. A full Restyle re-measures everything anyway; a scoped
@@ -1793,7 +1829,6 @@ func (eng *StyleEngine) restyleWalk(e *El, parent *ComputedStyle) {
 	if eng.scoped && prev != nil && prev != cs && !layoutEqual(prev, cs, true) {
 		e.invalidateStyledLayout()
 	}
-	kidPol := eng.childPolicy(e, pol, e == eng.walkRoot)
 	eng.walkRender(e, cs, kidPol)
 	e.refreshSVGStyles()
 	// Portal content declared under this element inherits from it.
@@ -1910,10 +1945,7 @@ func (eng *StyleEngine) maskOnly(e *El, prev, cs *ComputedStyle) bool {
 		e.ev().onStyle != nil || e.ctl().canvasUser != nil || reflect.DeepEqual(prev.Mask, cs.Mask) {
 		return false
 	}
-	va, vb := widgetStyleView(prev), widgetStyleView(cs)
-	stripMask(va)
-	stripMask(vb)
-	if !reflect.DeepEqual(va, vb) {
+	if !styleEqual(prev, cs, eqButMask) {
 		return false
 	}
 	e.lastCS = cs
@@ -1997,10 +2029,7 @@ func (eng *StyleEngine) interactionOnly(e *El, prev, cs *ComputedStyle) bool {
 		prev.Cursor == cs.Cursor && prev.HasCursor == cs.HasCursor && prev.NoSelect == cs.NoSelect {
 		return false
 	}
-	va, vb := widgetStyleView(prev), widgetStyleView(cs)
-	stripInteraction(va)
-	stripInteraction(vb)
-	if !reflect.DeepEqual(va, vb) {
+	if !styleEqual(prev, cs, eqButInteraction) {
 		return false
 	}
 	e.lastCS = cs
@@ -2045,10 +2074,7 @@ func stripInteraction(v *ComputedStyle) {
 }
 
 func onlyPointerEventsDiffer(a, b *ComputedStyle) bool {
-	va, vb := widgetStyleView(a), widgetStyleView(b)
-	stripPointerEvents(va)
-	stripPointerEvents(vb)
-	return reflect.DeepEqual(va, vb)
+	return styleEqual(a, b, eqButPointerEvents)
 }
 
 func stripPointerEvents(v *ComputedStyle) {

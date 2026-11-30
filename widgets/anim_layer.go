@@ -62,6 +62,7 @@ func (b *Box) SetAnimatedLayer(on bool) {
 // releaseLayerRasters drops b's child bitmaps, their GPU textures in win's
 // renderer and their pending rasters.
 func (b *Box) releaseLayerRasters(win *Window) {
+	b.motion = nil
 	for _, cr := range b.childRasters {
 		cr.pending.Cancel()
 		if win != nil {

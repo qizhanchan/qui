@@ -329,6 +329,9 @@ func parseText(dec *xml.Decoder, start xml.StartElement) (*Text, error) {
 type Mask struct {
 	ID       string
 	Children []Element
+	// Alpha: mask-type: alpha — the mask's alpha, not its luminance,
+	// scales what it masks (CSS Masking 1 §7.1).
+	Alpha bool
 }
 
 // parseMaskRef reads `url(#id)`.
@@ -359,10 +362,19 @@ func collectMasks(data []byte) map[string]*Mask {
 		if !ok || start.Name.Local != "mask" {
 			continue
 		}
-		id := ""
+		id, alpha := "", false
 		for _, a := range start.Attr {
-			if a.Name.Local == "id" {
+			switch strings.ToLower(a.Name.Local) {
+			case "id":
 				id = a.Value
+			case "mask-type":
+				alpha = strings.EqualFold(strings.TrimSpace(a.Value), "alpha")
+			case "style":
+				for _, decl := range strings.Split(a.Value, ";") {
+					if k, v, ok := strings.Cut(decl, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "mask-type") {
+						alpha = strings.EqualFold(strings.TrimSpace(v), "alpha")
+					}
+				}
 			}
 		}
 		kids, err := parseChildren(dec, start.End())
@@ -370,7 +382,7 @@ func collectMasks(data []byte) map[string]*Mask {
 			break
 		}
 		if _, dup := out[id]; id != "" && !dup {
-			out[id] = &Mask{ID: id, Children: kids}
+			out[id] = &Mask{ID: id, Children: kids, Alpha: alpha}
 		}
 	}
 	return out
@@ -416,7 +428,7 @@ func drawMasked(e Element, mask *Mask, d *rasterx.Dasher, m rasterx.Matrix2D, s 
 		return img, rasterx.NewDasher(b.Dx(), b.Dy(), rasterx.NewScannerGV(b.Dx(), b.Dy(), img, b))
 	}
 	content, cd := layer()
-	e.draw(cd, m, s, opacity)
+	drawContent(e, cd, m, s, opacity)
 	lum, ld := layer()
 	ms := defaultResolvedStyle()
 	if s.ctx != nil {
@@ -431,8 +443,12 @@ func drawMasked(e Element, mask *Mask, d *rasterx.Dasher, m rasterx.Matrix2D, s 
 		if sa == 0 {
 			continue
 		}
-		// Luminance of the (premultiplied) mask pixel: alpha folded in.
+		// Luminance of the (premultiplied) mask pixel: alpha folded in;
+		// or, for mask-type: alpha, the alpha alone.
 		l := (0.2125*float32(lum.Pix[i]) + 0.7154*float32(lum.Pix[i+1]) + 0.0721*float32(lum.Pix[i+2])) / 255
+		if mask.Alpha {
+			l = float32(lum.Pix[i+3]) / 255
+		}
 		if l <= 0 {
 			continue
 		}

@@ -223,7 +223,9 @@ func (s *invSet) hits(n *Node) bool {
 // of
 // subjects a change of it can restyle below the changed element.
 type invIndex struct {
-	sets map[string]*invSet
+	// parentQ: what parentView leaves out, for styleEqual (parentEq)
+	parentQ *styleEq
+	sets    map[string]*invSet
 	// structBy holds the "p:struct" subjects again, keyed by the element
 	// whose position among its siblings the selector reads: the compound
 	// carrying the positional pseudo-class or reached through a sibling
@@ -962,6 +964,37 @@ func (ix *invIndex) parentView(cs *ComputedStyle) *ComputedStyle {
 	return v
 }
 
+// parentEq is parentView as a styleEqual rule: two styles equal under it
+// have equal parentViews, without building them.
+func (ix *invIndex) parentEq() *styleEq {
+	if ix.parentQ != nil {
+		return ix.parentQ
+	}
+	var drop []string // paint-only families no `inherit` reads
+	q := newStyleEq(false, nil, inheritViewSkips...)
+	q.skipFields("FocusOptIn")
+	for family, fields := range paintOnlyFields {
+		if ix.inheritsFamily(family) {
+			continue
+		}
+		drop = append(drop, family)
+		q.skipFields(fields...)
+	}
+	q.rawKey = func(k string) bool {
+		if boxSizeProp[k] {
+			return true
+		}
+		for _, f := range drop {
+			if k == f || strings.HasPrefix(k, f+"-") {
+				return true
+			}
+		}
+		return false
+	}
+	ix.parentQ = q
+	return q
+}
+
 func (ix *invIndex) inheritsFamily(family string) bool {
 	for p := range ix.inherits {
 		if p == "all" || p == family || strings.HasPrefix(p, family+"-") || strings.HasPrefix(family, p+"-") {
@@ -990,7 +1023,7 @@ func (eng *StyleEngine) parentEquivalent(a, b *ComputedStyle) bool {
 	// Reentry (styles are shared between elements through the cascade
 	// memo, so the input chain below can loop back) answers "no".
 	eng.parentEq[k] = false
-	eq := reflect.DeepEqual(eng.flushIdx.parentView(a), eng.flushIdx.parentView(b))
+	eq := styleEqual(a, b, eng.flushIdx.parentEq())
 	if !eq {
 		if in, ok := eng.styleInputs[b]; ok && in[0] != nil && (in[0] == in[1] || eng.parentEquivalent(in[0], in[1])) {
 			eq = eng.childrenUnaffected(a, b)
