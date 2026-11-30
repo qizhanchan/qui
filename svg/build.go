@@ -94,6 +94,13 @@ func (g *rgroup) vbox() vraster.Rect {
 func (p *rpath) bbox() (vraster.Rect, bool) { return p.bb, true }
 func (p *rpath) vbox() vraster.Rect         { return p.vb }
 
+// rbounds is geometry that paints nothing (opacity 0) but still counts
+// toward its parent's object bounding box.
+type rbounds struct{ bb vraster.Rect }
+
+func (b *rbounds) bbox() (vraster.Rect, bool) { return b.bb, true }
+func (b *rbounds) vbox() vraster.Rect         { return vraster.Rect{} }
+
 func (im *rimage) bbox() (vraster.Rect, bool) { return im.view, true }
 func (im *rimage) vbox() vraster.Rect         { return im.view }
 
@@ -429,6 +436,13 @@ func (b *builder) wrap(n *node, s *cstyle, content rnode) rnode {
 		return content
 	}
 	if g.opacity <= 0 && g.filter == nil {
+		// Nothing is painted, but the geometry still counts toward the
+		// parent's object bounding box (Blink's container bbox ignores
+		// opacity): lottie sizes an objectBoundingBox filter in a mask by
+		// an opacity="0" rect.
+		if bb, ok := content.bbox(); ok {
+			return &rbounds{bb: bb.Transform(g.m)}
+		}
 		return nil
 	}
 	g.kids = []rnode{content}

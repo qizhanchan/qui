@@ -317,13 +317,25 @@ func (e *El) resolveAttrVars(v string) (string, bool) {
 	return r.substitute(v)
 }
 
-// svgTagNames restores the camelCase SVG element names the HTML parser
-// lowercased.
-var svgTagNames = map[string]string{
-	"lineargradient": "linearGradient", "radialgradient": "radialGradient", "clippath": "clipPath",
-	"foreignobject": "foreignObject", "textpath": "textPath", "fegaussianblur": "feGaussianBlur",
-	"feoffset": "feOffset", "feblend": "feBlend", "fecolormatrix": "feColorMatrix", "feflood": "feFlood",
-	"fecomposite": "feComposite", "femerge": "feMerge", "femergenode": "feMergeNode", "animatetransform": "animateTransform",
+// svgTagNames restores the camelCase SVG element names lowercased on the
+// way in: by the HTML parser, and by script DOMs that store names
+// lowercased. The list is the HTML spec's "adjust SVG tag name" table.
+var svgTagNames = camelCaseMap(
+	"altGlyph", "altGlyphDef", "altGlyphItem", "animateColor", "animateMotion", "animateTransform",
+	"clipPath", "feBlend", "feColorMatrix", "feComponentTransfer", "feComposite", "feConvolveMatrix",
+	"feDiffuseLighting", "feDisplacementMap", "feDistantLight", "feDropShadow", "feFlood", "feFuncA",
+	"feFuncB", "feFuncG", "feFuncR", "feGaussianBlur", "feImage", "feMerge", "feMergeNode",
+	"feMorphology", "feOffset", "fePointLight", "feSpecularLighting", "feSpotLight", "feTile",
+	"feTurbulence", "foreignObject", "glyphRef", "linearGradient", "radialGradient", "textPath",
+)
+
+// camelCaseMap maps each name's lowercase form to the name.
+func camelCaseMap(names ...string) map[string]string {
+	m := make(map[string]string, len(names))
+	for _, n := range names {
+		m[strings.ToLower(n)] = n
+	}
+	return m
 }
 
 func svgTag(t string) string {
@@ -333,17 +345,23 @@ func svgTag(t string) string {
 	return t
 }
 
-// svgAttrNames restores the camelCase SVG attributes the HTML parser
-// lowercased (viewBox …); the svg package reads them by their SVG names.
-var svgAttrNames = map[string]string{
-	"viewbox": "viewBox", "preserveaspectratio": "preserveAspectRatio", "gradientunits": "gradientUnits",
-	"gradienttransform": "gradientTransform", "patternunits": "patternUnits", "patterntransform": "patternTransform",
-	"clippathunits": "clipPathUnits", "maskunits": "maskUnits", "maskcontentunits": "maskContentUnits",
-	"stddeviation": "stdDeviation", "spreadmethod": "spreadMethod", "textlength": "textLength",
-	"lengthadjust": "lengthAdjust", "markerwidth": "markerWidth", "markerheight": "markerHeight",
-	"markerunits": "markerUnits", "refx": "refX", "refy": "refY", "pathlength": "pathLength",
-	"xlink:href": "xlink:href",
-}
+// svgAttrNames restores the camelCase SVG attributes lowercased on the
+// way in (viewBox, tableValues …; a script DOM such as q-browser's stores
+// every attribute name lowercased); the svg package reads them by their
+// SVG names. The list is the HTML spec's "adjust SVG attributes" table
+// (Blink: the camelCase names in svg_attribute_names.json5).
+var svgAttrNames = camelCaseMap(
+	"attributeName", "attributeType", "baseFrequency", "baseProfile", "calcMode", "clipPathUnits",
+	"diffuseConstant", "edgeMode", "filterUnits", "glyphRef", "gradientTransform", "gradientUnits",
+	"kernelMatrix", "kernelUnitLength", "keyPoints", "keySplines", "keyTimes", "lengthAdjust",
+	"limitingConeAngle", "markerHeight", "markerUnits", "markerWidth", "maskContentUnits",
+	"maskUnits", "numOctaves", "pathLength", "patternContentUnits", "patternTransform",
+	"patternUnits", "pointsAtX", "pointsAtY", "pointsAtZ", "preserveAlpha", "preserveAspectRatio",
+	"primitiveUnits", "refX", "refY", "repeatCount", "repeatDur", "requiredExtensions",
+	"requiredFeatures", "specularConstant", "specularExponent", "spreadMethod", "startOffset",
+	"stdDeviation", "stitchTiles", "surfaceScale", "systemLanguage", "tableValues", "targetX",
+	"targetY", "textLength", "viewBox", "xChannelSelector", "yChannelSelector", "zoomAndPan",
+)
 
 func writeSVGAttr(b *strings.Builder, k, v string) {
 	if n, ok := svgAttrNames[k]; ok {

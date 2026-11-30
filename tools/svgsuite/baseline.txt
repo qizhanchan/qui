@@ -862,6 +862,7 @@ painting/mix-blend-mode/screen
 painting/mix-blend-mode/soft-light
 painting/mix-blend-mode/xor
 painting/opacity/50percent
+painting/opacity/bBox-impact
 painting/opacity/clamp-value-1
 painting/opacity/clamp-value-2
 painting/opacity/group-opacity
