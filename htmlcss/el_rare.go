@@ -49,13 +49,15 @@ type elEv struct {
 	// Drag & drop reorder: an El marked draggable becomes the drag source
 	// (identified by dragKey); an El with an onDrop handler becomes a drop
 	// target and receives the dragged source's key.
-	draggable  bool
-	dragKey    string
-	dragHandle bool     // this element is a handle; its drag ghost applies to its parent row
-	dragAxis   DragAxis // which axis the ghost follows + which midpoint decides `after`
-	onDrop     func(sourceKey string)
-	onDragOver func(sourceKey string, after bool) // drag hovering; after = cursor past this element's midpoint (axis per dragAxis)
-	onDragEnd  func()                             // this element's own drag finished
+	draggable   bool
+	dragKey     string
+	dragHandle  bool     // this element is a handle; its drag ghost applies to its parent row
+	dragAxis    DragAxis // which axis the ghost follows + which midpoint decides `after`
+	onDrop      func(sourceKey string)
+	onDragOver  func(sourceKey string, after bool) // drag hovering; after = cursor past this element's midpoint (axis per dragAxis)
+	onDragEnd   func()                             // this element's own drag finished
+	onDragMove  func(x, y float32)                 // this element's own drag moved (window coordinates)
+	onDragEndAt func(DragEnd)                      // same, with where it ended and whether a target took it
 	// Live drag feedback: while this element is the drag source it follows
 	// the cursor via a PAINT-ONLY VisualTransform (not PosOffset) so the source's
 	// hit-test bounds stay put — otherwise the dragged row's hit area would

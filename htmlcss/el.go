@@ -1374,6 +1374,36 @@ func (e *El) SetOnDragOver(fn func(sourceKey string, after bool)) { e.evMut().on
 // (dropped or cancelled) — the place to clear any drop indicator.
 func (e *El) SetOnDragEnd(fn func()) { e.evMut().onDragEnd = fn }
 
+// SetOnDragMove installs a handler fired as THIS element's own drag moves,
+// with the pointer in window coordinates (past the window's edge while the
+// drag is outside it) — a tab that follows the pointer out of its strip
+// into a window of its own.
+func (e *El) SetOnDragMove(fn func(x, y float32)) {
+	if fn == nil && e.ev().onDragMove == nil {
+		return
+	}
+	e.evMut().onDragMove = fn
+}
+
+// DragEnd is how an element's own drag finished.
+type DragEnd struct {
+	// X / Y are the pointer in window coordinates; past the window's edge
+	// when the drag was released outside it.
+	X, Y float32
+	// Accepted reports whether a drop target took the drop.
+	Accepted bool
+}
+
+// SetOnDragEndAt is SetOnDragEnd with the drag's end point and outcome —
+// for a source that acts on a drop nobody took (a tab dragged out of its
+// strip, or out of the window, becomes a window of its own).
+func (e *El) SetOnDragEndAt(fn func(DragEnd)) {
+	if fn == nil && e.ev().onDragEndAt == nil {
+		return
+	}
+	e.evMut().onDragEndAt = fn
+}
+
 // SetOnSubmit installs the Enter handler for an <input>, or the
 // Cmd/Ctrl+Enter handler for a <textarea> (plain Enter stays a newline
 // in a multi-line control).
@@ -6949,6 +6979,9 @@ func (e *El) Handle(event qui.Event) bool {
 			return true
 		case qui.EventDragMove:
 			e.updateDrag(de)
+			if e.ev().dragging && e.ev().onDragMove != nil {
+				e.ev().onDragMove(de.WindowX, de.WindowY)
+			}
 			return true
 		case qui.EventDragOver:
 			if e.ev().onDragOver != nil {
@@ -6965,7 +6998,11 @@ func (e *El) Handle(event qui.Event) bool {
 				return true
 			}
 		case qui.EventDragEnd:
+			was := e.ev().dragging
 			e.endDrag()
+			if was && e.ev().onDragEndAt != nil {
+				e.ev().onDragEndAt(DragEnd{X: de.WindowX, Y: de.WindowY, Accepted: de.Accepted})
+			}
 			return true
 		case qui.EventDrop:
 			if de.Data != nil && len(de.Data.Files) > 0 {

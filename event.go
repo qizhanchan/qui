@@ -436,6 +436,11 @@ type DragEvent struct {
 	// drop — a source that moves rather than copies removes its item only
 	// then.
 	Accepted bool
+	// WindowX / WindowY are the pointer in window coordinates (X / Y are
+	// the receiver's local ones). On EventDragEnd they may lie outside the
+	// window: a drag released past its edge (a tab torn off into a new
+	// window).
+	WindowX, WindowY float32
 }
 
 func (e DragEvent) Type() EventType      { return e.eventType }
