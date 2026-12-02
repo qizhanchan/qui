@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html><head><style>
+@font-face { font-family: GoRegular; src: url("../../../widgets/scripts/web/go-regular.ttf"); }
+body { margin: 0; font: 14px/16px GoRegular; }
+form { display: flex; gap: 8px; width: 400px; }
+input { flex: 1; height: 38px; padding: 0 16px; border: 1px solid #d4d8dd; font: inherit; }
+button { height: 38px; padding: 0 18px; border: none; background: #1a73e8; color: white; font: inherit; vertical-align: top; }
+.tall { height: 60px; }
+.short { height: 6px; }
+</style></head><body>
+<form><input id="q"><button id="go">Search</button></form>
+<div><button id="tall" class="tall">Tall</button></div>
+<div><button id="short" class="short">Short</button></div>
+<div><button id="blk" class="tall"><div id="blk-d">block</div></button></div>
+</body></html>

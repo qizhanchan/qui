@@ -383,6 +383,16 @@ func (e *El) applyCellVAlign(cs *ComputedStyle) {
 		case "end", "flex-end", "last baseline":
 			fl.ContentAlign = 1
 		}
+		// A <button>'s content is centered block-wise whatever it is (a
+		// text run, inline boxes, blocks), and safely: Blink's UA sheet
+		// gives buttons -internal-align-content-block: center, which the
+		// block layout applies before align-content (block_layout_
+		// algorithm_utils.cc AlignBlockContent, free space clamped at 0
+		// for buttons). Without it a text-only button with a set height
+		// drew its label at the top.
+		if e.tag == "button" || e.isButtonInput() {
+			fl.ContentAlign, fl.ContentAlignUnsafe = 0.5, false
+		}
 	}
 	e.LayoutEngine = fl
 }
