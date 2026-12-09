@@ -1289,6 +1289,12 @@ func (e *El) SetCanvasDraw(fn func(cv qui.Canvas, bounds qui.Rect)) {
 	if e.ctl().canvasUser != nil {
 		e.ctlMut().canvasUser = nil
 	}
+	// The restyle reuses the leaf and computes the same box, which damages
+	// nothing: repaint it here, or the old callback's picture stays.
+	if cl, ok := e.ctl().canvasWidget.(*canvasLeaf); ok && !cl.placeholder && fn != nil {
+		cl.draw = fn
+		cl.Invalidate()
+	}
 	e.markDirty()
 }
 
@@ -3762,10 +3768,15 @@ func (e *El) applyComputed(cs *ComputedStyle) {
 			}
 			if e.media().iconImg == nil {
 				e.mediaMut().iconImg = newSVGImage(e.media().iconSrc, w, h, tint)
-			} else {
-				e.media().iconImg.src = e.media().iconSrc
-				e.media().iconImg.w, e.media().iconImg.h = w, h
-				e.media().iconImg.tint = tint
+			} else if im := e.media().iconImg; im.src != e.media().iconSrc || im.w != w || im.h != h || im.tint != tint {
+				im.src = e.media().iconSrc
+				im.w, im.h = w, h
+				im.tint = tint
+				// A new vector of the same size (go-code's SVG preview
+				// switching between two 128×128 files) restyles to the
+				// same box: nothing else damages it, so the old picture
+				// would stay on screen.
+				im.Invalidate()
 			}
 		case e.folded:
 			// Its text rides in an ancestor's run: no label, no run of
