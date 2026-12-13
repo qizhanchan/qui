@@ -4886,6 +4886,12 @@ func (e *El) appendInlineChild(ib *widgets.InlineBox, ke *El, kcs, parent *Compu
 	if e.web() {
 		ib.OpenSpan(inlineSpanStyle(ke, kcs, parent))
 		defer ib.CloseSpan()
+	} else if kcs.HasBackground {
+		// An app's folded span keeps its line metrics, but its background
+		// is painted behind its text on every line it runs across, as in
+		// Chrome — not dropped (a highlighted word in wrapped text).
+		ib.OpenSpan(widgets.InlineSpanStyle{Background: kcs.Background, Source: ke})
+		defer ib.CloseSpan()
 	}
 	e.appendInlinePseudo(ib, ke, kcs, "before", href, link)
 	text := ke.text

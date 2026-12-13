@@ -807,7 +807,7 @@ func (b *InlineBox) Draw(canvas Canvas) {
 		canvas.FillRect(origin, b.Style().Background)
 	}
 	b.drawSpans(canvas, origin)
-	b.drawSelection(canvas, origin)
+	b.drawSelection(canvas, origin, false)
 	layout := b.hoverLayout()
 	b.drawTextShadows(canvas, layout, origin)
 	DrawInlineText(canvas, layout, origin)
@@ -817,6 +817,11 @@ func (b *InlineBox) Draw(canvas Canvas) {
 		}
 		child.Draw(canvas)
 	}
+	// A selected atom (an inline-block <code> chip, an image) paints its
+	// own background, which would cover a highlight drawn behind it; the
+	// highlight goes over it instead, as in Chrome, where the selection
+	// paints above every inline box's background.
+	b.drawSelection(canvas, origin, true)
 }
 
 // --- intra-widget mouse selection -----------------------------------
@@ -1212,17 +1217,34 @@ func (b *InlineBox) orderedSelection() (int, int) {
 
 // drawSelection paints the highlight behind selected fragments, spanning
 // each line box's full height (like Label / a browser).
-func (b *InlineBox) drawSelection(canvas Canvas, origin Rect) {
+//
+// atoms picks the pass: false paints the text fragments' highlight (under
+// the glyphs), true the atomic boxes' (over the painted children). An
+// opaque highlight color would hide an atom, so it stays behind.
+func (b *InlineBox) drawSelection(canvas Canvas, origin Rect, atoms bool) {
 	a, c := b.orderedSelection()
 	if a >= c || !b.haveLay {
 		return
 	}
 	selColor := SelectionHighlight(b)
+	atomsOver := selColor.A < 0.9
+	prevLine, prevEnd, prevX := -1, -1, float32(0)
 	b.walkSelFrags(func(sf selFrag) {
+		f := sf.frag
+		// The gap between two fragments the selection runs across — a
+		// space that collapsed next to an atom has no fragment of its
+		// own — is highlighted too, as Chrome highlights that space.
+		if !atoms && sf.li == prevLine && sf.start == prevEnd && a < sf.start && sf.start < c && f.Rect.X > prevX {
+			ln := b.layout.Lines[sf.li]
+			canvas.FillRect(Rect{X: origin.X + prevX, Y: origin.Y + ln.Y, W: f.Rect.X - prevX, H: ln.Height}, selColor)
+		}
+		prevLine, prevEnd, prevX = sf.li, sf.end, f.Rect.X+f.Rect.W
 		if sf.end <= a || sf.start >= c {
 			return
 		}
-		f := sf.frag
+		if sf.isBox && atoms != atomsOver || !sf.isBox && atoms {
+			return
+		}
 		ln := b.layout.Lines[sf.li]
 		var xs, xe float32
 		if sf.isBox {
@@ -1231,6 +1253,16 @@ func (b *InlineBox) drawSelection(canvas Canvas, origin Rect) {
 		} else {
 			lo, hi := maxInt(a, sf.start)-sf.start, minInt(c, sf.end)-sf.start
 			segments := TextSelectionSegments(f.Text, f.Font, TextDirectionAuto, lo, hi)
+			// A selection running through the fragment's end reaches its
+			// right edge: measured alone, the text can come out narrower
+			// than laid out (a full-width "：" next to fallback glyphs),
+			// which would leave a sliver of the band unpainted.
+			if c >= sf.end && len(segments) > 0 {
+				last := &segments[len(segments)-1]
+				if end := last.X + last.Width; end < f.Rect.W {
+					last.Width += f.Rect.W - end
+				}
+			}
 			for _, segment := range segments {
 				canvas.FillRect(Rect{
 					X: origin.X + f.Rect.X + segment.X,

@@ -67,3 +67,30 @@ func TestInlineRoundedBorderUsesRoundedStroke(t *testing.T) {
 		t.Fatalf("border follows line box instead of font box: height %v", h)
 	}
 }
+
+// An app (non-web) span with only a background folds into the text run and
+// paints that background on every line it wraps across, without breaking
+// the line around it or changing its height.
+func TestAppFoldedSpanPaintsBackground(t *testing.T) {
+	win := qui.NewTestWindow(qui.Size{W: 200, H: 200})
+	res := RenderDoc(`<body><div id="line">aaaa bbbb <span class="w">cccc dddd eeee ffff gggg hhhh</span> iiii</div></body>`,
+		`body{margin:0;font:16px/20px sans-serif}#line{width:120px;white-space:pre-wrap}.w{background:red}`, Options{Window: win})
+	win.SetRoot(res.Root)
+	res.Root.Layout(qui.Rect{W: 200, H: 200})
+	img := image.NewRGBA(image.Rect(0, 0, 200, 200))
+	res.Root.Draw(qui.NewImageCanvas(img))
+	lines := map[int]bool{}
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 200; x++ {
+			if c := img.RGBAAt(x, y); c.R == 255 && c.G == 0 && c.B == 0 && c.A == 255 {
+				lines[y/20] = true
+			}
+		}
+	}
+	if len(lines) < 2 {
+		t.Fatalf("background should paint on each wrapped line, got lines %v", lines)
+	}
+	if h := res.ByID["line"].Bounds().H; int(h)%20 != 0 {
+		t.Fatalf("line height changed: %v", h)
+	}
+}
