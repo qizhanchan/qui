@@ -160,6 +160,16 @@ func widgetPreferredSize(w Widget) Size {
 	return p
 }
 
+func explicitZeroWidth(w Widget) bool {
+	s := w.Style()
+	return s != nil && s.WidthSet && s.Width == 0 && widgetPreferredSize(w).W == 0
+}
+
+func explicitZeroHeight(w Widget) bool {
+	s := w.Style()
+	return s != nil && s.HeightSet && s.Height == 0 && widgetPreferredSize(w).H == 0
+}
+
 // applyMinSize floors a size by the per-axis minimums.
 func applyMinSize(size, min Size) Size {
 	if size.W < min.W {
@@ -197,6 +207,45 @@ func applyConstraints(size, min, max Size) Size {
 // The absolute Min*/Max* fields still win when set; percentages only
 // fill an axis the absolute size left at zero. Only positive cb axes
 // resolve (a zero-height containing block leaves height-% unresolved).
+// pctIndefinite is > 0 while a box whose width depends on its content
+// (a content-sized flex item) is being measured for its intrinsic size:
+// its descendants' percentage widths are cyclic then and behave as auto
+// (CSS Sizing 3 § 5.2.1), resolving against the box once it is laid out.
+// Measure memos key on it (measureEntry.indef).
+//
+// The count belongs to the window whose tree is being laid out (RFC 0005:
+// pages lay out on their own threads, each in its own window), so two
+// trees measured at once never see each other's probes. Detached widgets
+// share detachedPctIndefinite and must be measured on one goroutine.
+var detachedPctIndefinite int
+
+func pctIndefiniteOf(w Widget) *int {
+	if o, ok := w.(interface{ Window() *Window }); ok {
+		if win := o.Window(); win != nil {
+			return &win.pctIndefinite
+		}
+	}
+	return &detachedPctIndefinite
+}
+
+// widthPctDefinite reports whether percentage widths resolve now in w's
+// tree.
+func widthPctDefinite(w Widget) bool { return *pctIndefiniteOf(w) == 0 }
+
+// IntrinsicWidthMeasurement reports that the current width offer to w is
+// only a probe for content sizing, rather than the containing block's used
+// size.
+func IntrinsicWidthMeasurement(w Widget) bool { return *pctIndefiniteOf(w) > 0 }
+
+// measureIntrinsic measures w with its descendants' percentage widths
+// indefinite.
+func measureIntrinsic(w Widget, avail Size, measure func(Widget, Size) Size) Size {
+	p := pctIndefiniteOf(w)
+	*p++
+	defer func() { *p-- }()
+	return measure(w, avail)
+}
+
 // pctWidth / pctHeight resolve a percentage size against the containing
 // block on that axis, adding the content-box extra (Style.PctExtra).
 func (s *Style) pctWidth(frac, cbW float32) float32  { return cbW*frac + s.PctExtra.W }
@@ -205,11 +254,11 @@ func (s *Style) pctHeight(frac, cbH float32) float32 { return cbH*frac + s.PctEx
 func resolvedMinSize(w Widget, cb Size) Size {
 	min := widgetMinSize(w)
 	if s := w.Style(); s != nil {
-		if min.W == 0 && s.MinWidthPct > 0 && cb.W > 0 {
-			min.W = s.pctWidth(s.MinWidthPct, cb.W)
+		if min.W == 0 && s.MinWidthPct > 0 && cb.W > 0 && widthPctDefinite(w) {
+			min.W = max(s.pctWidth(s.MinWidthPct, cb.W)+s.MinWidthPctOffset, 0)
 		}
 		if min.H == 0 && s.MinHeightPct > 0 && cb.H > 0 {
-			min.H = s.pctHeight(s.MinHeightPct, cb.H)
+			min.H = max(s.pctHeight(s.MinHeightPct, cb.H)+s.MinHeightPctOffset, 0)
 		}
 	}
 	return min
@@ -218,11 +267,17 @@ func resolvedMinSize(w Widget, cb Size) Size {
 func resolvedMaxSize(w Widget, cb Size) Size {
 	max := widgetMaxSize(w)
 	if s := w.Style(); s != nil {
-		if max.W == 0 && s.MaxWidthPct > 0 && cb.W > 0 {
-			max.W = s.pctWidth(s.MaxWidthPct, cb.W)
+		if max.W == 0 && s.MaxWidthPct > 0 && cb.W > 0 && widthPctDefinite(w) {
+			max.W = s.pctWidth(s.MaxWidthPct, cb.W) + s.MaxWidthPctOffset
+			if max.W < 0.001 {
+				max.W = 0.001 // a resolved 0 is still a maximum, not "none"
+			}
 		}
 		if max.H == 0 && s.MaxHeightPct > 0 && cb.H > 0 {
-			max.H = s.pctHeight(s.MaxHeightPct, cb.H)
+			max.H = s.pctHeight(s.MaxHeightPct, cb.H) + s.MaxHeightPctOffset
+			if max.H < 0.001 {
+				max.H = 0.001
+			}
 		}
 	}
 	return max
@@ -236,10 +291,10 @@ func measureWithConstraints(w Widget, avail Size) Size {
 	p := widgetPreferredSize(w)
 	min, max := widgetMinSize(w), widgetMaxSize(w)
 	m := MeasureChild(w, ownWidthAvail(avail, p.W, min.W, max.W))
-	if p.W > 0 {
+	if p.W > 0 || explicitZeroWidth(w) {
 		m.W = p.W
 	}
-	if p.H > 0 {
+	if p.H > 0 || explicitZeroHeight(w) {
 		m.H = p.H
 	}
 	return applyConstraints(m, min, max)
@@ -264,7 +319,7 @@ func ownWidthAvail(avail Size, prefW, minW, maxW float32) Size {
 			w = minW
 		}
 	case maxW > 0 && (avail.W <= 0 || maxW < avail.W):
-		w = maxW
+		w = max(maxW, minW) // min-width wins over max-width (CSS 2.1 §10.4)
 	}
 	if w > 0 && w != avail.W {
 		avail.W = w
@@ -282,7 +337,7 @@ func ownWidthAvail(avail Size, prefW, minW, maxW float32) Size {
 func MeasureConstrained(w Widget, avail Size) Size {
 	p := widgetPreferredSize(w)
 	if s := w.Style(); s != nil {
-		if p.W == 0 && s.WidthPct > 0 && avail.W > 0 {
+		if p.W == 0 && s.WidthPct > 0 && avail.W > 0 && widthPctDefinite(w) {
 			p.W = s.pctWidth(s.WidthPct, avail.W)
 		}
 		if p.H == 0 && s.HeightPct > 0 && avail.H > 0 {
@@ -291,10 +346,10 @@ func MeasureConstrained(w Widget, avail Size) Size {
 	}
 	min, max := resolvedMinSize(w, avail), resolvedMaxSize(w, avail)
 	m := MeasureChild(w, ownWidthAvail(avail, p.W, min.W, max.W))
-	if p.W > 0 {
+	if p.W > 0 || explicitZeroWidth(w) {
 		m.W = p.W
 	}
-	if p.H > 0 {
+	if p.H > 0 || explicitZeroHeight(w) {
 		m.H = p.H
 	}
 	return applyConstraints(m, min, max)

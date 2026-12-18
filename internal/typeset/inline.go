@@ -16,10 +16,15 @@ package typeset
 // BoxIndex the caller maps back to a child widget.
 
 import (
+	"fmt"
+	"math"
+	"os"
+	"slices"
 	"sort"
 	"strings"
 
-	"github.com/go-text/typesetting/di"
+	"github.com/qizhanchan/qui/third_party/typesetting/di"
+	"golang.org/x/text/unicode/bidi"
 
 	"github.com/qizhanchan/qui/internal/gfx"
 )
@@ -38,11 +43,27 @@ const (
 	// InlineTop / InlineBottom align the box to the line box top / bottom.
 	InlineTop
 	InlineBottom
+	// InlineBaselineMiddle puts the box's vertical middle exactly on the
+	// baseline (vertical-align: -webkit-baseline-middle, what HTML's
+	// <img align=middle> maps to).
+	InlineBaselineMiddle
+	// InlineTextTop / InlineTextBottom align the box's top / bottom with
+	// the top / bottom of the parent's content area — its font's ascent
+	// above and descent below the baseline (vertical-align: text-top /
+	// text-bottom), not with the line box's edge.
+	InlineTextTop
+	InlineTextBottom
 )
 
 // InlineItem is one participant in an inline formatting context: either a run
 // of styled text or an atomic box.
 type InlineItem struct {
+	// Placeholder records an out-of-flow inline box's static position but
+	// does not separate adjoining collapsible whitespace.
+	Placeholder bool
+	NoWrapGroup int32 // nonzero consecutive items suppress soft breaks within the group
+	Hyphenate   bool
+	Language    string
 	// Text — when non-empty this is a text item. Whitespace collapses: runs
 	// of spaces/tabs are single break opportunities, a trailing space at a
 	// soft wrap is dropped, and '\n' forces a line break (used for <br>).
@@ -65,6 +86,28 @@ type InlineItem struct {
 	// the line baseline, in px — superscript/subscript. A raised run
 	// grows the line's ascent so it never collides with the line above.
 	BaselineShift float32
+	// LineHeightScale overrides the layout's LineHeightScale for this run
+	// (CSS: each inline box contributes its own line-height); 0 = the
+	// layout's, -1 = normal (the face's own height), -2 = explicit zero.
+	LineHeightScale float32
+	// Span is the host's id of the innermost inline element (CSS inline
+	// box) the run or box belongs to; 0 = none. It is echoed into the
+	// fragments (which merge only within one span) so the host can paint
+	// the element's background / border per line and hit-test it.
+	Span int32
+
+	// StrutOnly marks a zero-size Box standing in for an empty inline
+	// element: it draws nothing and only adds the element's strut — Font,
+	// LineHeightScale and BaselineShift — to its line's height.
+	StrutOnly bool
+
+	// Inset — when > 0 on an item with neither Text nor Box, this is an
+	// inline element's start (InsetEnd false) or end edge: its margin +
+	// border + padding, in px. It takes inline space glued to the first /
+	// last token of the element (no break opportunity between them); an
+	// element with no content gets an empty box of that width.
+	Inset    float32
+	InsetEnd bool
 
 	// Box — when true this is an atomic inline box laid out as one
 	// unbreakable unit. Size is its outer box; VAlign chooses vertical
@@ -93,19 +136,40 @@ type InlineBaselineProvider interface {
 
 // InlineLayoutOptions configures line breaking and placement.
 type InlineLayoutOptions struct {
+	// Tokens, when set, keeps the run's tokenization (its words, spaces
+	// and breaks, each measured) between calls: the caller guarantees the
+	// items it passes are the same as on the call that filled it, and
+	// Resets it when they change. A run is laid out at several widths per
+	// layout pass — min-content, max-content, the fit check, the final
+	// width — and tokenizing was most of each: react.dev's tutorial, whose
+	// code blocks are 17,000 spans, spent ~1 s and 0.3 GB per build there.
+	Tokens *InlineTokenCache
+	// MetricsOnly lays the run out for its size alone: Width,
+	// ContentWidth, Height and each line's Y / Width / Baseline / Height
+	// are what a full layout gives, but lines carry no Frags. Intrinsic
+	// widths and measure probes need nothing else, and building fragments
+	// (320 bytes each, re-made at every width tried) was most of what a
+	// probe allocated.
+	MetricsOnly bool
 	// MaxWidth in logical pixels. <=0 means unbounded (no wrapping).
 	MaxWidth float32
 	// Wrap enables soft-wrapping at word boundaries when MaxWidth > 0.
 	Wrap bool
+	// Balance short paragraphs by narrowing their wrapping width while
+	// retaining the greedy layout's line count (CSS text-wrap: balance).
+	Balance bool
 	// Align controls per-line horizontal alignment within MaxWidth.
 	Align TextAlign
 	// Direction controls the paragraph base direction. Auto resolves the
 	// first strong directional rune.
 	Direction TextDirection
 	// LineHeightScale is a CSS `line-height`: a multiple of the FONT SIZE.
-	// That is what htmlcss's computed property means. <=0 is CSS
-	// `line-height: normal` — the face's own height.
+	// That is what htmlcss's computed property means. 0 is CSS
+	// `line-height: normal` (the face's own height); -2 is explicit zero.
 	LineHeightScale float32
+	// RoundNormalMetrics uses whole CSS-pixel font metrics for normal line
+	// heights, matching browser font metrics rather than document typography.
+	RoundNormalMetrics bool
 	// LineSpacing is a WORD PROCESSOR's line spacing: a multiple of the
 	// font's natural line height ("one line"), which is what DOCX's w:line
 	// lineRule="auto" and Word's/Docs' spacing dropdown count in. It is a
@@ -133,6 +197,10 @@ type InlineLayoutOptions struct {
 	// produces a final empty line (the caret needs a line to sit on).
 	PreserveWhitespace bool
 
+	// TrimTrailingEmptyLine uses CSS line breaking: a final preserved newline
+	// ends the last line without adding a caret line after it.
+	TrimTrailingEmptyLine bool
+
 	// TabStops are explicit tab positions in px from the layout's left
 	// edge, in ascending order. TabInterval is the repeating default used
 	// past the last explicit stop (and everywhere when TabStops is empty).
@@ -157,6 +225,10 @@ type InlineLayoutOptions struct {
 	TabStops    []TabStop
 	TabInterval float32
 	TabOrigin   float32
+	// TabMinGap is the least distance a grid (TabInterval) tab advances: a
+	// stop nearer than it is skipped for the next one. CSS sets it to 0.5ch
+	// (css-text-3 §tab-size-property); 0 accepts any stop past the pen.
+	TabMinGap float32
 
 	// Exclusions are rectangles the text must flow AROUND — a floating image
 	// with text wrapping beside it, CSS floats, a drop cap. Coordinates are
@@ -191,6 +263,18 @@ type InlineLayoutOptions struct {
 	// its baseline, with the font's descent below. Without it such a line is
 	// exactly as tall as its boxes.
 	BoxLineStrut bool
+	// Strut gives EVERY line the BaseFont's line box (CSS's strut: the
+	// block's own font and line-height are a floor for each line, however
+	// small the text on it).
+	Strut bool
+	// StrutNeedsText limits Strut to lines carrying text outside any span
+	// (Span 0): the quirks-mode line height calculation quirk.
+	StrutNeedsText bool
+
+	// MaxLines > 0 keeps only that many lines and ends the last one with
+	// an ellipsis when content was cut (-webkit-line-clamp, css-overflow-4
+	// §line-clamp): the layout's height is the kept lines'.
+	MaxLines int
 
 	// LeadingBelow is a word processor's line spacing: the room a LineSpacing
 	// above one line adds goes BELOW the text instead of half above and half
@@ -246,7 +330,7 @@ func tabStopAfter(x float32, opts *InlineLayoutOptions) (TabStop, bool) {
 		base = opts.TabStops[n-1].Pos
 	}
 	k := 1
-	for base+float32(k)*opts.TabInterval <= x+0.01 {
+	for base+float32(k)*opts.TabInterval <= x+max(opts.TabMinGap, 0.01) {
 		k++
 	}
 	return TabStop{Pos: base + float32(k)*opts.TabInterval}, true
@@ -292,11 +376,44 @@ func tabAdvance(x, segW, glyphW float32, opts *InlineLayoutOptions) (float32, Ta
 // token reaches above and below the baseline, plus the ink ascent/descent of
 // the text on it (an empty line falls back to the reference font, since the
 // caret still needs a line to sit on).
-func inlineLineVMetrics(toks []inlineTok, idxs []int, scale, spacing, mid, baseAsc, baseDesc, baseLA, baseLB float32, strut, leadBelow bool) (ascent, descent, inkA, inkD float32) {
+func inlineLineVMetrics(toks []inlineTok, idxs []int, scale, spacing, mid, baseAsc, baseDesc, baseLA, baseLB float32, strut, cssStrut, strutText, leadBelow, roundNormal bool) (ascent, descent, inkA, inkD float32) {
 	text := false
+	haveMetrics := false
+	include := func(above, below float32) {
+		// Explicit CSS leading can put either edge above the baseline.
+		// Initialize from the first contribution instead of clamping to zero.
+		if !haveMetrics {
+			ascent, descent = above, below
+		} else {
+			ascent, descent = max(ascent, above), max(descent, below)
+		}
+		haveMetrics = true
+	}
 	var topBox, bottomBox float32 // tallest vertical-align: top / bottom box
+	// Consecutive text tokens of one span share their font, line-height
+	// and shift, so their extents are the same: memo the last text
+	// token's (ASCII text only — other text adds its fallback faces'
+	// extents, FallbackNormalExtents).
+	var memo *inlineTok
+	var memoAb, memoBb, memoInkA, memoInkD float32
 	for _, ti := range idxs {
-		t := toks[ti]
+		t := &toks[ti]
+		if !t.box {
+			if memo != nil && t.lh == memo.lh && t.shift == memo.shift && isASCII(t.text) &&
+				(t.st == memo.st || sameFontIdentity(&t.sty().font, &memo.sty().font)) {
+				include(memoAb, memoBb)
+				text = true
+				inkA, inkD = max(inkA, memoInkA), max(inkD, memoInkD)
+				continue
+			}
+		}
+		if t.box && t.span > 0 && t.sty().font.Size > 0 && !strutText {
+			// An enclosing non-replaced inline box contributes its line-height
+			// even when its only child is an image or SVG.
+			strut := inlineTok{st: t.st, lh: t.lh, shift: t.shift}
+			ab, bb := strut.aboveBelow(scale, spacing, mid, leadBelow, roundNormal)
+			include(ab, bb)
+		}
 		if t.box && (t.valign == InlineTop || t.valign == InlineBottom) {
 			// Aligned to the line box's edge, not the baseline: they only
 			// stretch the line once the rest of it is known (below).
@@ -307,29 +424,34 @@ func inlineLineVMetrics(toks []inlineTok, idxs []int, scale, spacing, mid, baseA
 			}
 			continue
 		}
-		ab, bb := t.aboveBelow(scale, spacing, mid, leadBelow)
-		if ab > ascent {
-			ascent = ab
-		}
-		if bb > descent {
-			descent = bb
-		}
+		ab, bb := t.aboveBelow(scale, spacing, mid, leadBelow, roundNormal)
+		include(ab, bb)
 		if !t.box {
 			text = true
-			if fa := inlineAscent(t.font); fa > inkA {
-				inkA = fa
-			}
-			if fd := inlineDescent(t.font); fd > inkD {
-				inkD = fd
+			fa, fd := inlineAscent(t.sty().font), inlineDescent(t.sty().font)
+			inkA, inkD = max(inkA, fa), max(inkD, fd)
+			if isASCII(t.text) {
+				memo, memoAb, memoBb, memoInkA, memoInkD = t, ab, bb, fa, fd
 			}
 		}
 	}
-	if len(idxs) == 0 || (ascent == 0 && descent == 0) {
+	if !haveMetrics {
 		ascent = baseAsc + baseLA
 		descent = baseDesc + baseLB
 	} else if strut && !text {
 		ascent = max(ascent, baseAsc+baseLA)
 		descent = max(descent, baseDesc+baseLB)
+	} else if cssStrut {
+		ascent = max(ascent, baseAsc+baseLA)
+		descent = max(descent, baseDesc+baseLB)
+	} else if strutText {
+		for _, ti := range idxs {
+			if t := toks[ti]; !t.box && t.span == 0 {
+				ascent = max(ascent, baseAsc+baseLA)
+				descent = max(descent, baseDesc+baseLB)
+				break
+			}
+		}
 	}
 	// A top / bottom box taller than the line grows it away from the edge it
 	// is pinned to (CSS: a bottom-aligned box pushes the line's top up).
@@ -508,6 +630,8 @@ type InlineFrag struct {
 	LinkSource      any
 	Background      gfx.Color
 	BaselineShift   float32
+	// Span echoes InlineItem.Span.
+	Span int32
 
 	Box      bool
 	BoxIndex int
@@ -564,15 +688,24 @@ type InlineLine struct {
 
 // InlineLayout is the immutable output of BuildInlineLayout.
 type InlineLayout struct {
-	Lines  []InlineLine
-	Width  float32
-	Height float32
+	Lines []InlineLine
+	// Width is the right edge of the widest line, alignment included: a
+	// centred line in a 600px column reaches past its text.
+	Width float32
+	// ContentWidth is the widest line's own width, without the offset
+	// text-align gave it inside its column — what the run needs, which is
+	// what sizing a box from its content (fit-content, max-content) wants.
+	ContentWidth float32
+	Height       float32
 }
 
 // inlineTok is one break unit: a word, an atomic box, a run of preserved
 // whitespace (PreserveWhitespace mode only), or a forced break.
 type inlineTok struct {
-	forceBreak bool
+	placeholder bool
+	language    string
+	hyphenate   bool
+	forceBreak  bool
 
 	box      bool
 	boxIndex int
@@ -580,16 +713,19 @@ type inlineTok struct {
 	size     gfx.Size
 	baseline float32 // box's own text baseline from top (0 = none)
 
-	text       string
-	font       gfx.Font
-	color      gfx.Color
-	deco       TextDecoration
-	decoPaint  DecorationPaint
-	href       string
-	linkSrc    any
-	background gfx.Color
-	shift      float32
+	text string
+	// st is how the token's glyphs draw: one tokStyle per source item,
+	// shared by the item's tokens (nil = the zero style; read it through
+	// sty()). Inline, the two styles were 500 of a token's 632 bytes — and
+	// a code block is thousands of tokens.
+	st    *tokStyle
+	shift float32
+	span  int32
+	lh    float32 // run line-height scale (0 = the layout's)
+	// width includes padL / padR: inline element edges (InlineItem.Inset)
+	// glued before / after the token's glyphs.
 	width      float32
+	padL, padR float32
 
 	// space marks a preserved-whitespace run token (PreserveWhitespace
 	// mode): it never triggers a soft wrap itself — at a wrap boundary it
@@ -614,15 +750,10 @@ type inlineTok struct {
 	// the styling of the ITEM the space character came from, so placement
 	// can attribute it to the matching neighbor (the space before a link
 	// is not underlined; the space after one isn't either).
-	spaceBefore    bool
-	spaceWidth     float32
-	spaceFont      gfx.Font
-	spaceColor     gfx.Color
-	spaceDeco      TextDecoration
-	spaceDecoPaint DecorationPaint
-	spaceHref      string
-	spaceLinkSrc   any
-	spaceBg        gfx.Color
+	spaceBefore bool
+	spaceWidth  float32
+	spaceSt     *tokStyle // read through ssty()
+	spaceSpan   int32
 	// Source range of the collapsed whitespace run the joining space
 	// stands for, within the run's LAST contributing item (best-effort:
 	// a run spanning items keeps only the final item's slice, matching
@@ -632,12 +763,229 @@ type inlineTok struct {
 	spaceSrcEnd   int
 }
 
+func inlineHasContent(toks []inlineTok, indexes []int) bool {
+	for _, i := range indexes {
+		if !toks[i].placeholder {
+			return true
+		}
+	}
+	return false
+}
+
+// spaceStyledLike reports whether the token's joining space draws exactly
+// like the token itself (so it can be prefixed to the word's fragment).
+func (t *inlineTok) spaceStyledLike() bool {
+	if t.spaceSt == t.st {
+		return t.spaceSpan == t.span
+	}
+	a, b := t.ssty(), t.sty()
+	return gfx.FontStyleEqual(a.font, b.font) &&
+		a.color == b.color &&
+		a.deco == b.deco &&
+		a.decoPaint == b.decoPaint &&
+		a.href == b.href &&
+		a.linkSrc == b.linkSrc &&
+		a.background == b.background &&
+		t.spaceSpan == t.span
+}
+
+// tokStyle is how a token's glyphs, or the space joining it to the token
+// before, draw: the style of the item they came from.
+type tokStyle struct {
+	font       gfx.Font
+	color      gfx.Color
+	deco       TextDecoration
+	decoPaint  DecorationPaint
+	href       string
+	linkSrc    any
+	background gfx.Color
+}
+
+var noTokStyle tokStyle // read-only
+
+// sty is the token's own style; never nil.
+func (t *inlineTok) sty() *tokStyle {
+	if t.st != nil {
+		return t.st
+	}
+	return &noTokStyle
+}
+
+// ssty is the style of the token's joining space; never nil.
+func (t *inlineTok) ssty() *tokStyle {
+	if t.spaceSt != nil {
+		return t.spaceSt
+	}
+	return &noTokStyle
+}
+
+// setFont gives the token a font of its own (its style is shared).
+func (t *inlineTok) setFont(f gfx.Font) {
+	st := *t.sty()
+	st.font = f
+	t.st = &st
+}
+
+// itemStyles hands out one tokStyle per item of a tokenization.
+type itemStyles struct {
+	items []InlineItem
+	of    []*tokStyle
+}
+
+func (s *itemStyles) at(i int) *tokStyle {
+	if s.of == nil {
+		s.of = make([]*tokStyle, len(s.items))
+	}
+	if st := s.of[i]; st != nil {
+		return st
+	}
+	it := &s.items[i]
+	st := &tokStyle{font: it.Font, color: it.Color, deco: it.Decoration, decoPaint: it.DecorationPaint,
+		href: it.Href, linkSrc: it.LinkSource, background: it.Background}
+	s.of[i] = st
+	return st
+}
+
+// InlineTokenCache holds one tokenization of a run (see
+// InlineLayoutOptions.Tokens). The zero value is empty.
+type InlineTokenCache struct {
+	toks     []inlineTok
+	preserve bool
+	ok       bool
+	// joined is buildInlineLayout's per-token "no break opportunity
+	// before this token" (width-independent, like the tokens); nil until
+	// the first layout computes it.
+	joined []bool
+}
+
+// Reset empties the cache: the run's items changed.
+func (c *InlineTokenCache) Reset() { *c = InlineTokenCache{} }
+
 // BuildInlineLayout lays out a mix of text runs and atomic boxes into lines.
 func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayout {
+	if opts.MetricsOnly && opts.MaxLines > 0 {
+		opts.MetricsOnly = false // the clamp edits the last line's fragments
+	}
+	l := buildInlineLayout(items, opts)
+	if verifyInlineMetrics && !opts.MetricsOnly && opts.MaxLines == 0 {
+		m := opts
+		m.MetricsOnly = true
+		if msg := inlineMetricsDiff(l, buildInlineLayout(items, m)); msg != "" {
+			panic("typeset: MetricsOnly layout differs from the full one: " + msg)
+		}
+	}
+	return l
+}
+
+// verifyInlineMetrics (QUI_VERIFY_INLINE_METRICS=1) lays every full layout
+// out again with MetricsOnly and panics where the sizes differ: run the
+// typeset, widgets and htmlcss tests with it after touching placement.
+var verifyInlineMetrics = os.Getenv("QUI_VERIFY_INLINE_METRICS") == "1"
+
+// inlineMetricsDiff describes how m (MetricsOnly) differs from full in
+// what MetricsOnly promises; "" when it does not.
+func inlineMetricsDiff(full, m InlineLayout) string {
+	if full.Width != m.Width || full.ContentWidth != m.ContentWidth || full.Height != m.Height || len(full.Lines) != len(m.Lines) {
+		return fmt.Sprintf("width %v/%v content %v/%v height %v/%v lines %d/%d",
+			full.Width, m.Width, full.ContentWidth, m.ContentWidth, full.Height, m.Height, len(full.Lines), len(m.Lines))
+	}
+	for i := range full.Lines {
+		a, b := full.Lines[i], m.Lines[i]
+		if a.Y != b.Y || a.Width != b.Width || a.Baseline != b.Baseline || a.Height != b.Height {
+			return fmt.Sprintf("line %d: y %v/%v width %v/%v baseline %v/%v height %v/%v", i, a.Y, b.Y, a.Width, b.Width, a.Baseline, b.Baseline, a.Height, b.Height)
+		}
+	}
+	return ""
+}
+
+func buildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayout {
+	if opts.MaxLines > 0 {
+		n := opts.MaxLines
+		opts.MaxLines = 0
+		return clampInlineLines(BuildInlineLayout(items, opts), n, opts)
+	}
+	if opts.Balance && opts.Wrap && opts.MaxWidth > 0 && len(opts.Exclusions) == 0 && !opts.PreserveWhitespace {
+		opts.Balance = false
+		original := BuildInlineLayout(items, opts)
+		if lines := len(original.Lines); lines > 1 && lines <= 6 {
+			lo, hi := float32(0), opts.MaxWidth
+			for hi-lo > 0.25 {
+				mid := (lo + hi) / 2
+				trial := opts
+				trial.MaxWidth = mid
+				trial.MetricsOnly = true // only the line count
+				if len(BuildInlineLayout(items, trial).Lines) > lines {
+					lo = mid
+				} else {
+					hi = mid
+				}
+			}
+			trial := opts
+			trial.MaxWidth = hi
+			balanced := BuildInlineLayout(items, trial)
+			var paragraph []rune
+			for _, item := range items {
+				paragraph = append(paragraph, []rune(item.Text)...)
+			}
+			rtl := resolveTextDirection(paragraph, opts.Direction) == di.DirectionRTL
+			alignRight := opts.Align == TextAlignEnd && !rtl || opts.Align == TextAlignStart && rtl
+			shift := opts.MaxWidth - hi
+			if opts.Align == TextAlignCenter {
+				shift /= 2
+			} else if !alignRight {
+				shift = 0
+			}
+			if shift > 0 {
+				for i := range balanced.Lines {
+					line := &balanced.Lines[i]
+					line.Width += shift
+					for j := range line.Frags {
+						line.Frags[j].Rect.X += shift
+					}
+				}
+				balanced.Width += shift
+			}
+			return balanced
+		}
+		return original
+	}
 	// The two line-height units travel together so every metric below
 	// resolves them the same way (see lineBox).
 	scale, spacing := opts.LineHeightScale, opts.LineSpacing
-	toks := tokenizeInline(items, opts.PreserveWhitespace)
+	var toks []inlineTok
+	if c := opts.Tokens; c != nil && c.ok && c.preserve == opts.PreserveWhitespace {
+		// Capacity cut to the length: the line loop appends the pieces of
+		// split tokens, which must not land in the shared array.
+		toks = c.toks[:len(c.toks):len(c.toks)]
+	} else {
+		toks = tokenizeInline(items, opts.PreserveWhitespace)
+		if c != nil {
+			c.toks, c.preserve, c.ok, c.joined = toks, opts.PreserveWhitespace, true, nil
+			toks = toks[:len(toks):len(toks)]
+		}
+	}
+	cloned := opts.Tokens == nil
+	for i := range toks {
+		// text-top / text-bottom measure against the parent's font: the
+		// enclosing inline's, else the block's.
+		if t := &toks[i]; t.box && (t.valign == InlineTextTop || t.valign == InlineTextBottom) && t.sty().font.Size <= 0 {
+			if !cloned { // the cached tokens are shared: read-only
+				toks, cloned = slices.Clone(toks), true
+			}
+			toks[i].setFont(opts.BaseFont)
+		}
+	}
+	// A style boundary is not a Unicode line-break opportunity. Preserve
+	// words and NBSP sequences split by markup, as well as nowrap spans.
+	var joined []bool
+	if c := opts.Tokens; c != nil && c.ok && c.preserve == opts.PreserveWhitespace && len(c.joined) == len(toks) {
+		joined = c.joined
+	} else {
+		joined = inlineJoined(items, toks)
+		if c := opts.Tokens; c != nil && c.ok && c.preserve == opts.PreserveWhitespace {
+			c.joined = joined
+		}
+	}
 	paragraphRunes := make([]rune, 0, 64)
 	for _, item := range items {
 		if item.Box {
@@ -650,6 +998,10 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 
 	maxW := opts.MaxWidth
 	wrap := opts.Wrap && maxW > 0
+	fitEpsilon := float32(1e-3)
+	if opts.RoundNormalMetrics {
+		fitEpsilon = 1.0 / 64
+	}
 
 	// Vertical metrics of the reference (paragraph) font. They size an empty
 	// line, and — with exclusions in play — they are also the height a line
@@ -661,7 +1013,17 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 	baseDesc := inlineDescent(opts.BaseFont)
 	leadBelow := opts.LeadingBelow
 	baseLA, baseLB := inlineLeading(opts.BaseFont, scale, spacing, leadBelow)
+	if opts.RoundNormalMetrics && spacing <= 0 {
+		baseAsc = float32(math.Round(float64(baseAsc)))
+		baseDesc = float32(math.Round(float64(baseDesc)))
+		above, below := CSSInlineMetrics(opts.BaseFont, scale)
+		baseLA, baseLB = above-baseAsc, below-baseDesc
+	}
+
 	mid := inlineMidRef(opts.BaseFont)
+	if opts.RoundNormalMetrics {
+		mid = float32(FontMetricsFor(opts.BaseFont).XHeight) / 128
+	}
 	strut := baseAsc + baseDesc + baseLA + baseLB
 
 	// Pass 1 — greedy line breaking into token-index groups. Each line also
@@ -767,7 +1129,12 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 		if len(lineIdx) == 0 {
 			ind = opts.FirstIndent
 		}
-		asc, desc, inkA, inkD := inlineLineVMetrics(toks, cur, scale, spacing, mid, baseAsc, baseDesc, baseLA, baseLB, opts.BoxLineStrut, leadBelow)
+		asc, desc, inkA, inkD := inlineLineVMetrics(toks, cur, scale, spacing, mid, baseAsc, baseDesc, baseLA, baseLB, opts.BoxLineStrut, opts.Strut && !opts.StrutNeedsText, opts.Strut && opts.StrutNeedsText, leadBelow, opts.RoundNormalMetrics)
+		if len(cur) > 0 && !hard && !inlineHasContent(toks, cur) {
+			// Only out-of-flow placeholders and empty inline elements: a
+			// phantom line box, treated as zero height (CSS 2.1 §9.4.2).
+			asc, desc = 0, 0
+		}
 		lineIdx = append(lineIdx, cur)
 		lineSegs = append(lineSegs, segs)
 		lineSegToks = append(lineSegToks, segToks)
@@ -816,7 +1183,7 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 		if noExcl {
 			return false
 		}
-		ab, bb := t.aboveBelow(scale, spacing, mid, leadBelow)
+		ab, bb := t.aboveBelow(scale, spacing, mid, leadBelow, opts.RoundNormalMetrics)
 		h := ab + bb
 		if h <= curProbeH {
 			return false
@@ -854,18 +1221,37 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 		if t.box {
 			contentW = t.size.W
 		}
+		// Probe the whole nowrap span before placing its first token, while
+		// keeping the individual text fragments addressable for painting and
+		// selection. Later tokens in the group cannot start a soft line.
+		group := items[t.srcItem].NoWrapGroup
+		insideGroup := joined[ti]
+		probeW := contentW
+		if !insideGroup {
+			for j := ti + 1; j < len(joined) && joined[j]; j++ {
+				n := toks[j]
+				w := n.width
+				if n.box {
+					w = n.size.W
+				}
+				if n.spaceBefore {
+					w += n.spaceWidth
+				}
+				probeW += w
+			}
+		}
 		if len(cur) == 0 {
-			ab, bb := t.aboveBelow(scale, spacing, mid, leadBelow)
-			startLine(contentW, ab+bb)
+			ab, bb := t.aboveBelow(scale, spacing, mid, leadBelow, opts.RoundNormalMetrics)
+			startLine(probeW, ab+bb)
 		} else if growProbe(t) {
 			endLine(false)
-			ab, bb := t.aboveBelow(scale, spacing, mid, leadBelow)
+			ab, bb := t.aboveBelow(scale, spacing, mid, leadBelow, opts.RoundNormalMetrics)
 			startLine(contentW, ab+bb)
 			lineStart = SourcePos{Item: t.srcItem, Off: t.srcStart}
 			srcCursor = lineStart
 		}
 		gap := float32(0)
-		if len(segToks[seg]) > 0 && t.spaceBefore {
+		if !t.placeholder && inlineHasContent(toks, segToks[seg]) && t.spaceBefore {
 			gap = t.spaceWidth
 		}
 		if t.tab {
@@ -878,6 +1264,21 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 			end, _ := tabAdvance(x, tokRunWidth(toks, ti+1, nToks), t.width, &opts)
 			contentW = end - x
 		}
+		if wrap && group == 0 && t.hyphenate && !t.box && !t.space && segW[seg]+gap+contentW > segAvail()+fitEpsilon {
+			if head, tail, ok := splitHyphenatedTok(t, segAvail()-segW[seg]-gap); ok {
+				toks = append(toks, head)
+				place(len(toks)-1, gap, head.width)
+				srcCursor = SourcePos{Item: head.srcItem, Off: head.srcEnd}
+				endLine(false)
+				startLine(tail.width, 0)
+				lineStart = SourcePos{Item: tail.srcItem, Off: tail.srcStart}
+				srcCursor = lineStart
+				t = tail
+				contentW = tail.width
+				gap = 0
+				toks[ti] = tail
+			}
+		}
 		// Character-level fallback (CSS overflow-wrap:break-word): a run with
 		// no break opportunity inside it and wider than a whole slot can only
 		// overflow under word-level wrapping — a pasted URL or a long
@@ -885,7 +1286,7 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 		// fits, filling the current slot first (break as late as possible),
 		// and let the surviving tail fall through to the word-level path.
 		// Runs narrower than a slot are never touched: those still move whole.
-		if wrap && opts.BreakLongWords && !t.box && !t.space && contentW > segAvail() {
+		if wrap && group == 0 && opts.BreakLongWords && !t.box && !t.space && contentW > segAvail() {
 			rem, remW := t, contentW
 			for {
 				avail := segAvail() - segW[seg]
@@ -945,7 +1346,7 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 		}
 		// Preserved whitespace never wraps by itself: at the boundary it
 		// hangs past the slot's edge at the end of the current one.
-		if wrap && len(cur) > 0 && !t.space && segW[seg]+gap+contentW > segAvail() {
+		if wrap && !insideGroup && len(cur) > 0 && !t.space && segW[seg]+gap+probeW > segAvail()+fitEpsilon {
 			// Round the float first: the rest of this line continues in the
 			// next slot that can hold the token, and only when there is none
 			// does the line end. A space at a slot boundary is dropped, the
@@ -953,14 +1354,14 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 			for seg+1 < len(segs) {
 				seg++
 				gap = 0
-				if contentW <= segAvail() {
+				if probeW <= segAvail() {
 					break
 				}
 			}
-			if segW[seg]+gap+contentW > segAvail() {
+			if segW[seg]+gap+probeW > segAvail()+fitEpsilon {
 				endLine(false)
-				ab, bb := t.aboveBelow(scale, spacing, mid, leadBelow)
-				startLine(contentW, ab+bb)
+				ab, bb := t.aboveBelow(scale, spacing, mid, leadBelow, opts.RoundNormalMetrics)
+				startLine(probeW, ab+bb)
 				gap = 0
 				lineStart = SourcePos{Item: t.srcItem, Off: t.srcStart}
 			}
@@ -971,7 +1372,7 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 		place(ti, gap, contentW)
 		srcCursor = SourcePos{Item: t.srcItem, Off: t.srcEnd}
 	}
-	if len(cur) > 0 || (opts.PreserveWhitespace && endsWithBreak) {
+	if len(cur) > 0 || (opts.PreserveWhitespace && endsWithBreak && !opts.TrimTrailingEmptyLine) {
 		endLine(true)
 	}
 	if len(lineIdx) == 0 {
@@ -981,14 +1382,14 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 	// Pass 2 — fragment placement, on the geometry pass 1 resolved. Each slot
 	// of a line is placed on its own and shifted to where that slot sits.
 	out := InlineLayout{}
-	var maxLineW float32
+	var maxLineW, maxContentW float32
 	for li := range lineIdx {
 		ascent, descent := lineAsc[li], lineDesc[li]
 		lineY := lineTop[li]
 		baseline := lineY + ascent
 
 		var frags []InlineFrag
-		lineW := float32(0)
+		lineW, contentW := float32(0), float32(0)
 		for si, segIdxs := range lineSegToks[li] {
 			if len(segIdxs) == 0 {
 				continue
@@ -1020,8 +1421,14 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 				}
 			}
 
-			segFrags, segWidth := placeInlineLine(toks, segIdxs, baseline, lineAsc[li], lineDesc[li], mid, justify, ind,
-				opts.PreserveWhitespace, &opts)
+			var segFrags []InlineFrag
+			var segWidth float32
+			if opts.MetricsOnly {
+				segWidth = inlineLineAdvance(toks, segIdxs, justify, ind, &opts)
+			} else {
+				segFrags, segWidth = placeInlineLine(toks, segIdxs, baseline, lineAsc[li], lineDesc[li], mid, justify, ind,
+					opts.PreserveWhitespace, &opts)
+			}
 			// The slot's left edge and the first-line indent are both a shift
 			// of the whole slot. Tab stops stay measured from the layout's
 			// left edge (Word keeps them paragraph-relative), so content
@@ -1038,6 +1445,9 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 			// Centre / right alignment happens INSIDE the slot: a centred line
 			// beside a floating image centres in what is left of the column.
 			alignRight := (opts.Align == TextAlignEnd && !paragraphRTL) || (opts.Align == TextAlignStart && paragraphRTL)
+			if right := shift + segWidth; right > contentW {
+				contentW = right
+			}
 			if opts.MaxWidth > 0 && (opts.Align == TextAlignCenter || alignRight) {
 				if off := avail - segWidth; off > 0 {
 					if opts.Align == TextAlignCenter {
@@ -1049,13 +1459,20 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 			for fi := range segFrags {
 				segFrags[fi].Rect.X += shift
 			}
-			frags = append(frags, segFrags...)
+			if frags == nil {
+				frags = segFrags // the usual single slot: no copy (placeInlineLine's own slice)
+			} else {
+				frags = append(frags, segFrags...)
+			}
 			if right := shift + segWidth; right > lineW {
 				lineW = right
 			}
 		}
 		if lineW > maxLineW {
 			maxLineW = lineW
+		}
+		if contentW > maxContentW {
+			maxContentW = contentW
 		}
 		out.Lines = append(out.Lines, InlineLine{
 			Frags:      frags,
@@ -1071,6 +1488,7 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 	}
 	out.Height = y
 	out.Width = maxLineW
+	out.ContentWidth = maxContentW
 
 	// Unbounded layouts have no column to align against, so they align to the
 	// widest line instead (the bounded case aligned inside its slots above).
@@ -1089,15 +1507,30 @@ func BuildInlineLayout(items []InlineItem, opts InlineLayoutOptions) InlineLayou
 			}
 		}
 	}
+
 	return out
+}
+
+// contentArea is a text-top / text-bottom box's parent content area: the
+// ascent above and descent below the baseline of the font it carries
+// (whole pixels where the layout rounds normal metrics, as Blink does).
+func (t *inlineTok) contentArea(round bool) (ascent, descent float32) {
+	ascent, descent = inlineAscent(t.sty().font), inlineDescent(t.sty().font)
+	if round {
+		ascent = float32(math.Round(float64(ascent)))
+		descent = float32(math.Round(float64(descent)))
+	}
+	return ascent, descent
 }
 
 // aboveBelow returns the token's extent above and below the baseline. mid is
 // the reference font's ink-center offset above the baseline (used to size
 // vertical-align:middle boxes so the line grows symmetrically around them).
-func (t inlineTok) aboveBelow(scale, spacing, mid float32, leadBelow bool) (above, below float32) {
+func (t *inlineTok) aboveBelow(scale, spacing, mid float32, leadBelow, roundNormal bool) (above, below float32) {
 	if t.box {
 		switch t.valign {
+		case InlineBaselineMiddle:
+			return t.size.H / 2, t.size.H / 2
 		case InlineMiddle:
 			// Box center sits `mid` above the baseline.
 			above = t.size.H/2 + mid
@@ -1106,6 +1539,12 @@ func (t inlineTok) aboveBelow(scale, spacing, mid float32, leadBelow bool) (abov
 				below = 0
 			}
 			return above, below
+		case InlineTextTop:
+			fa, _ := t.contentArea(roundNormal)
+			return fa, t.size.H - fa
+		case InlineTextBottom:
+			_, fd := t.contentArea(roundNormal)
+			return t.size.H - fd, fd
 		default: // baseline / top / bottom
 			if t.valign == InlineBaseline && t.baseline > 0 {
 				// Box aligned by its own text baseline: it extends `baseline`
@@ -1119,11 +1558,29 @@ func (t inlineTok) aboveBelow(scale, spacing, mid float32, leadBelow bool) (abov
 			return t.size.H, 0 // bottom on baseline
 		}
 	}
-	fa := inlineAscent(t.font)
-	fd := inlineDescent(t.font)
-	la, lb := inlineLeading(t.font, scale, spacing, leadBelow)
+	fa := inlineAscent(t.sty().font)
+	fd := inlineDescent(t.sty().font)
+	if t.lh != 0 {
+		scale, spacing = max(t.lh, 0), 0 // -1: line-height normal
+		if t.lh == -2 {
+			scale = -2
+		} // explicit zero
+	}
+	la, lb := inlineLeading(t.sty().font, scale, spacing, leadBelow)
 	above, below = fa+la, fd+lb
-	if t.shift > 0 {
+	if roundNormal && spacing <= 0 {
+		above, below = CSSInlineMetrics(t.sty().font, scale)
+		if scale == 0 {
+			// line-height: normal takes every used font into account.
+			if fa, fb, ok := FallbackNormalExtents(t.sty().font, t.text); ok {
+				above, below = max(above, fa), max(below, fb)
+			}
+		}
+	}
+	if roundNormal {
+		above += t.shift
+		below -= t.shift
+	} else if t.shift > 0 {
 		above += t.shift
 	} else {
 		below -= t.shift
@@ -1149,55 +1606,104 @@ func (t inlineTok) aboveBelow(scale, spacing, mid float32, leadBelow bool) (abov
 // to know about it before the shift happens.
 // asc / desc are the line box's extent above / below baseline, which
 // vertical-align: top / bottom boxes are pinned to.
+// inlineLineAdvance is the width placeInlineLine returns for the same
+// line, without making its fragments (InlineLayoutOptions.MetricsOnly).
+// Placement advances by the same amounts whichever way it merges
+// fragments: a word by its leading gap plus its width (padding included),
+// an atomic box by gap plus its size, a tab to its stop; a placeholder not
+// at all. Keep the two in step (TestInlineMetricsOnlyMatchesFullLayout).
+func inlineLineAdvance(toks []inlineTok, idxs []int, justify, ind float32, opts *InlineLayoutOptions) float32 {
+	logicalIdxs := idxs
+	idxs = visualInlineTokenOrder(toks, idxs, opts)
+	reordered := !sameTokenOrder(logicalIdxs, idxs)
+	var x float32
+	seenContent := false
+	for pos, ti := range idxs {
+		t := &toks[ti]
+		spaceBefore, spaceWidth := t.spaceBefore, t.spaceWidth
+		if reordered && pos > 0 && !spaceBefore {
+			if prev := &toks[idxs[pos-1]]; prev.spaceBefore {
+				spaceBefore, spaceWidth = true, prev.spaceWidth
+			}
+		}
+		gap := float32(0)
+		if seenContent && spaceBefore {
+			gap = spaceWidth + justify
+		}
+		switch {
+		case t.tab:
+			seenContent = true
+			end, _ := tabAdvance(x+gap+ind, lineRunWidth(toks, idxs, pos+1, justify), t.width, opts)
+			x = end - ind
+		case t.box:
+			if t.placeholder {
+				continue
+			}
+			seenContent = true
+			x += gap + t.size.W
+		default:
+			seenContent = true
+			x += gap + t.width
+		}
+	}
+	return x
+}
+
 func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, justify, ind float32, preserve bool, opts *InlineLayoutOptions) ([]InlineFrag, float32) {
 	logicalIdxs := idxs
 	idxs = visualInlineTokenOrder(toks, idxs, opts)
 	reordered := !sameTokenOrder(logicalIdxs, idxs)
 	var frags []InlineFrag
 	var x float32
+	seenContent := false
+	padAfter := false // the last fragment is followed by an element's end edge
 	for pos, ti := range idxs {
 		t := toks[ti]
-		if pos > 0 && !t.spaceBefore {
+		// Bidi reordering can move a token away from the space that preceded
+		// it logically; the visual neighbor's space then sits before it.
+		// Only then — in logical order a token's own spaceBefore is the
+		// truth, and a token that has none (",", ")" right after a styled
+		// run) must not borrow its predecessor's.
+		if reordered && pos > 0 && !t.spaceBefore {
 			prev := toks[idxs[pos-1]]
 			if prev.spaceBefore {
 				t.spaceBefore = true
 				t.spaceWidth = prev.spaceWidth
-				t.spaceFont = prev.spaceFont
-				t.spaceColor = prev.spaceColor
-				t.spaceDeco = prev.spaceDeco
-				t.spaceDecoPaint = prev.spaceDecoPaint
-				t.spaceHref = prev.spaceHref
-				t.spaceLinkSrc = prev.spaceLinkSrc
-				t.spaceBg = prev.spaceBg
+				t.spaceSt = prev.spaceSt
+				t.spaceSpan = prev.spaceSpan
 				t.spaceSrcItem = prev.spaceSrcItem
 				t.spaceSrcStart = prev.spaceSrcStart
 				t.spaceSrcEnd = prev.spaceSrcEnd
 			}
 		}
+		ts, ss := t.sty(), t.ssty()
 		if justify != 0 && !t.box {
 			// Copy-adjust the fonts BEFORE any style comparison below, so
 			// same-style merging still sees equal fonts on a justified line.
-			t.font.WordSpacing += justify
-			t.spaceFont.WordSpacing += justify
+			js, jss := *ts, *ss
+			js.font.WordSpacing += justify
+			jss.font.WordSpacing += justify
+			ts, ss = &js, &jss
 		}
 		gap := float32(0)
-		if pos > 0 && t.spaceBefore {
+		if seenContent && t.spaceBefore {
 			gap = t.spaceWidth + justify
 		}
 		if t.tab {
+			seenContent = true
 			start := x + gap
 			end, stop := tabAdvance(start+ind, lineRunWidth(toks, idxs, pos+1, justify), t.width, opts)
 			end -= ind
-			fa, fd := inlineAscent(t.font), inlineDescent(t.font)
+			fa, fd := inlineAscent(ts.font), inlineDescent(ts.font)
 			frags = append(frags, InlineFrag{
 				Text:          "\t",
 				Tab:           true,
 				Leader:        stop.Leader,
-				Font:          t.font,
-				Color:         t.color,
-				Background:    t.background,
-				Href:          t.href,
-				LinkSource:    t.linkSrc,
+				Font:          ts.font,
+				Color:         ts.color,
+				Background:    ts.background,
+				Href:          ts.href,
+				LinkSource:    ts.linkSrc,
 				BaselineShift: t.shift,
 				Rect:          gfx.Rect{X: start, Y: baseline - fa - t.shift, W: end - start, H: fa + fd},
 				SrcItem:       t.srcItem,
@@ -1213,10 +1719,18 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 			case InlineMiddle:
 				// Center the box on the reference ink midline (baseline - mid).
 				by = baseline - mid - t.size.H/2
+			case InlineBaselineMiddle:
+				by = baseline - t.size.H/2
 			case InlineTop:
 				by = baseline - asc
 			case InlineBottom:
 				by = baseline + desc - t.size.H
+			case InlineTextTop:
+				fa, _ := t.contentArea(opts.RoundNormalMetrics)
+				by = baseline - fa
+			case InlineTextBottom:
+				_, fd := t.contentArea(opts.RoundNormalMetrics)
+				by = baseline + fd - t.size.H
 			default:
 				if t.valign == InlineBaseline && t.baseline > 0 {
 					by = baseline - t.baseline // align the box's own baseline
@@ -1227,16 +1741,22 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 			frags = append(frags, InlineFrag{
 				Box:      true,
 				BoxIndex: t.boxIndex,
-				Rect:     gfx.Rect{X: x + gap, Y: by, W: t.size.W, H: t.size.H},
+				Span:     t.span,
+				Rect:     gfx.Rect{X: x + gap + t.padL, Y: by, W: t.size.W - t.padL - t.padR, H: t.size.H},
 				SrcItem:  t.srcItem,
 				SrcStart: t.srcStart,
 				SrcEnd:   t.srcEnd,
 			})
+			if t.placeholder {
+				continue
+			}
+			seenContent = true
 			x += gap + t.size.W
 			continue
 		}
-		fa := inlineAscent(t.font)
-		fd := inlineDescent(t.font)
+		seenContent = true
+		fa := inlineAscent(ts.font)
+		fd := inlineDescent(ts.font)
 		ink := fa + fd
 		ty := baseline - fa - t.shift
 		// A joining space renders with the style of the item it came from
@@ -1246,15 +1766,21 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 		// word (matching the common "plain space before styled word" and
 		// "styled word after plain space" both resolve correctly because
 		// the space's source is the plain run).
-		if gap > 0 {
+		// Next to right-to-left text the space is a fragment of its own: a
+		// space appended to (or prefixed to) an RTL word is shaped into
+		// its run and lands on the far side of the word, gluing the words
+		// together.
+		bidiSpace := gap > 0 && (hasRTLRune(t.text) || len(frags) > 0 && hasRTLRune(frags[len(frags)-1].Text))
+		if gap > 0 && !bidiSpace {
 			if n := len(frags); n > 0 && !frags[n-1].Box && !frags[n-1].Tab &&
-				gfx.FontStyleEqual(frags[n-1].Font, t.spaceFont) &&
-				frags[n-1].Color == t.spaceColor &&
-				frags[n-1].Decoration == t.spaceDeco &&
-				frags[n-1].DecorationPaint == t.spaceDecoPaint &&
-				frags[n-1].Href == t.spaceHref &&
-				frags[n-1].LinkSource == t.spaceLinkSrc &&
-				frags[n-1].Background == t.spaceBg &&
+				gfx.FontStyleEqual(frags[n-1].Font, ss.font) &&
+				frags[n-1].Color == ss.color &&
+				frags[n-1].Decoration == ss.deco &&
+				frags[n-1].DecorationPaint == ss.decoPaint &&
+				frags[n-1].Href == ss.href &&
+				frags[n-1].LinkSource == ss.linkSrc &&
+				frags[n-1].Background == ss.background &&
+				frags[n-1].Span == t.spaceSpan && !padAfter &&
 				frags[n-1].BaselineShift == 0 {
 				prev := &frags[n-1]
 				prev.Text += " "
@@ -1273,33 +1799,66 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 		// preserve mode the merge additionally requires source contiguity
 		// so fragment text stays an exact source slice.
 		if n := len(frags); n > 0 && !frags[n-1].Box && !frags[n-1].Tab &&
-			gfx.FontStyleEqual(frags[n-1].Font, t.font) &&
-			frags[n-1].Color == t.color &&
-			frags[n-1].Decoration == t.deco &&
-			frags[n-1].DecorationPaint == t.decoPaint &&
-			frags[n-1].Href == t.href &&
-			frags[n-1].LinkSource == t.linkSrc &&
-			frags[n-1].Background == t.background &&
-			frags[n-1].BaselineShift == t.shift {
+			gfx.FontStyleEqual(frags[n-1].Font, ts.font) &&
+			frags[n-1].Color == ts.color &&
+			frags[n-1].Decoration == ts.deco &&
+			frags[n-1].DecorationPaint == ts.decoPaint &&
+			frags[n-1].Href == ts.href &&
+			frags[n-1].LinkSource == ts.linkSrc &&
+			frags[n-1].Background == ts.background &&
+			frags[n-1].Span == t.span && !padAfter && t.padL == 0 && gap == 0 &&
+			frags[n-1].BaselineShift == t.shift &&
+			!(frags[n-1].Text == " " && hasRTLRune(t.text)) {
 			contig := frags[n-1].SrcItem == t.srcItem && frags[n-1].SrcEnd == t.srcStart
 			if (!preserve && !reordered) || contig {
 				prev := &frags[n-1]
 				prev.Text += t.text
-				prev.Rect.W += t.width
+				prev.Rect.W += t.width - t.padR
 				if contig {
 					prev.SrcEnd = t.srcEnd
 				}
 				x += t.width
+				padAfter = t.padR > 0
 				continue
 			}
 		}
+		if gap > 0 && t.padL > 0 {
+			// The space belongs outside the element whose edge follows.
+			x += gap
+			gap = 0
+		}
+		if gap > 0 && (bidiSpace || !t.spaceStyledLike()) {
+			// A space from a differently styled run (the plain space
+			// before a <code> or a link after an inline-block): its own
+			// fragment in its own style — prefixed to the word it would
+			// be drawn in the word's font, underline and background.
+			frags = append(frags, InlineFrag{
+				Text:            " ",
+				Font:            ss.font,
+				Color:           ss.color,
+				Decoration:      ss.deco,
+				DecorationPaint: ss.decoPaint,
+				Href:            ss.href,
+				LinkSource:      ss.linkSrc,
+				Background:      ss.background,
+				Span:            t.spaceSpan,
+				Rect:            gfx.Rect{X: x, Y: baseline - inlineAscent(ss.font), W: gap, H: inlineAscent(ss.font) + inlineDescent(ss.font)},
+				SrcItem:         t.spaceSrcItem,
+				SrcStart:        t.spaceSrcStart,
+				SrcEnd:          t.spaceSrcEnd,
+			})
+			x += gap
+			gap = 0
+			padAfter = false
+		}
+		x += t.padL
 		text := t.text
-		w := t.width
+		w := t.width - t.padL - t.padR
 		srcItem, srcStart, srcEnd := t.srcItem, t.srcStart, t.srcEnd
 		if gap > 0 {
 			// Line/box-leading space with no text fragment to host it.
 			text = " " + t.text
-			w = gap + t.width
+			w = gap + w
 			if t.spaceSrcItem == t.srcItem && t.spaceSrcEnd == t.srcStart &&
 				t.spaceSrcEnd-t.spaceSrcStart == 1 {
 				srcStart = t.spaceSrcStart // " word" is the verbatim slice
@@ -1309,26 +1868,34 @@ func placeInlineLine(toks []inlineTok, idxs []int, baseline, asc, desc, mid, jus
 		}
 		frags = append(frags, InlineFrag{
 			Text:            text,
-			Font:            t.font,
-			Color:           t.color,
-			Decoration:      t.deco,
-			DecorationPaint: t.decoPaint,
-			Href:            t.href,
-			LinkSource:      t.linkSrc,
-			Background:      t.background,
+			Font:            ts.font,
+			Color:           ts.color,
+			Decoration:      ts.deco,
+			DecorationPaint: ts.decoPaint,
+			Href:            ts.href,
+			LinkSource:      ts.linkSrc,
+			Background:      ts.background,
 			BaselineShift:   t.shift,
+			Span:            t.span,
 			Rect:            gfx.Rect{X: x, Y: ty, W: w, H: ink},
 			SrcItem:         srcItem,
 			SrcStart:        srcStart,
 			SrcEnd:          srcEnd,
 		})
-		x += w
+		x += w + t.padR
+		padAfter = t.padR > 0
 	}
 	return frags, x
 }
 
 func visualInlineTokenOrder(toks []inlineTok, idxs []int, opts *InlineLayoutOptions) []int {
 	if len(idxs) < 2 || opts == nil {
+		return idxs
+	}
+	// A left-to-right line with no right-to-left or embedding rune is
+	// already in visual order: skip shaping it again just to find that out
+	// (it was most of laying out a long left-to-right page).
+	if opts.Direction != TextDirectionRTL && !tokensNeedBidi(toks, idxs) {
 		return idxs
 	}
 	type tokenRange struct {
@@ -1357,7 +1924,13 @@ func visualInlineTokenOrder(toks []inlineTok, idxs []int, opts *InlineLayoutOpti
 	if len(text) == 0 {
 		return idxs
 	}
-	stops := TextCaretStops(string(text), opts.BaseFont, opts.Direction)
+	// Each token sits where its own characters are drawn: the leftmost
+	// shaped cluster inside its rune range. (A caret stop at the token's
+	// start offset is ambiguous where a right-to-left run meets a
+	// left-to-right one — the offset has a stop at the end of one run and
+	// at the start of the other.)
+	stops, _ := textCaretGeometry(text, opts.BaseFont, opts.Direction)
+	cells, _ := textShapedCells(text, opts.BaseFont, opts.Direction)
 	caretX := func(offset int) float32 {
 		bestX := float32(0)
 		bestDistance := int(^uint(0) >> 1)
@@ -1377,11 +1950,22 @@ func visualInlineTokenOrder(toks []inlineTok, idxs []int, opts *InlineLayoutOpti
 		return bestX
 	}
 	for i := range ranges {
-		x0, x1 := caretX(ranges[i].start), caretX(ranges[i].end)
-		if x1 < x0 {
-			x0 = x1
+		found := false
+		var x float32
+		for _, c := range cells {
+			if c.end <= ranges[i].start || c.start >= ranges[i].end {
+				continue
+			}
+			cx := min(c.x0, c.x1)
+			if !found || cx < x {
+				x, found = cx, true
+			}
 		}
-		ranges[i].x = x0
+		if !found {
+			x0, x1 := caretX(ranges[i].start), caretX(ranges[i].end)
+			x = min(x0, x1)
+		}
+		ranges[i].x = x
 	}
 	sort.SliceStable(ranges, func(i, j int) bool { return ranges[i].x < ranges[j].x })
 	visual := make([]int, len(ranges))
@@ -1412,6 +1996,7 @@ func tokenizeInline(items []InlineItem, preserve bool) []inlineTok {
 		return tokenizePreserve(items)
 	}
 	var toks []inlineTok
+	styles := itemStyles{items: items}
 	pendingSpace := false
 	var spaceSrc InlineItem // item the pending space character came from
 	var spaceSrcItem, spaceSrcStart, spaceSrcEnd int
@@ -1420,25 +2005,38 @@ func tokenizeInline(items []InlineItem, preserve bool) []inlineTok {
 			return
 		}
 		tok.spaceBefore = true
-		tok.spaceWidth, _ = TextMetrics(" ", spaceSrc.Font)
-		tok.spaceFont = spaceSrc.Font
-		tok.spaceColor = spaceSrc.Color
-		tok.spaceDeco = spaceSrc.Decoration
-		tok.spaceDecoPaint = spaceSrc.DecorationPaint
-		tok.spaceHref = spaceSrc.Href
-		tok.spaceLinkSrc = spaceSrc.LinkSource
-		tok.spaceBg = spaceSrc.Background
+		// Inline whitespace uses glyph advance, without standalone italic ink
+		// overhang; adding that overhang to every space opens visible gaps.
+		tok.spaceWidth = MeasureRunes([]rune{' '}, spaceSrc.Font, nil)
+		tok.spaceSt = styles.at(spaceSrcItem)
+		tok.spaceSpan = spaceSrc.Span
 		tok.spaceSrcItem = spaceSrcItem
 		tok.spaceSrcStart = spaceSrcStart
 		tok.spaceSrcEnd = spaceSrcEnd
 	}
+	ins := insetGlue{}
 	for ii, it := range items {
+		if it.Inset > 0 && !it.Box && it.Text == "" {
+			if tok, ok := ins.edge(&toks, it, ii); ok {
+				stampSpace(&tok)
+				pendingSpace = false
+				toks = append(toks, tok)
+			}
+			continue
+		}
 		if it.Box {
 			tok := inlineTok{box: true, boxIndex: it.BoxIndex, valign: it.VAlign, size: it.Size, baseline: it.Baseline,
-				srcItem: ii, srcStart: 0, srcEnd: 1}
+				placeholder: it.Placeholder,
+				span:        it.Span, st: styles.at(ii), lh: it.LineHeightScale, srcItem: ii, srcStart: 0, srcEnd: 1}
+			if it.StrutOnly {
+				tok.shift = it.BaselineShift
+			}
 			stampSpace(&tok)
+			ins.lead(&tok)
 			toks = append(toks, tok)
-			pendingSpace = false
+			if !it.Placeholder {
+				pendingSpace = false
+			}
 			continue
 		}
 		runes := []rune(it.Text)
@@ -1447,6 +2045,7 @@ func tokenizeInline(items []InlineItem, preserve bool) []inlineTok {
 			r := runes[i]
 			if r == '\n' {
 				toks = append(toks, inlineTok{forceBreak: true, srcItem: ii, srcStart: i, srcEnd: i + 1})
+				ins.last = -1
 				pendingSpace = false
 				i++
 				continue
@@ -1474,21 +2073,20 @@ func tokenizeInline(items []InlineItem, preserve bool) []inlineTok {
 				}
 				segment := word[breakStart:boundary.Offset]
 				tok := inlineTok{
-					text:       string(segment),
-					font:       it.Font,
-					color:      it.Color,
-					deco:       it.Decoration,
-					decoPaint:  it.DecorationPaint,
-					href:       it.Href,
-					linkSrc:    it.LinkSource,
-					background: it.Background,
-					shift:      it.BaselineShift,
-					width:      MeasureRunes(segment, it.Font, nil),
-					srcItem:    ii,
-					srcStart:   start + breakStart,
-					srcEnd:     start + boundary.Offset,
+					text:      string(segment),
+					hyphenate: it.Hyphenate,
+					language:  it.Language,
+					st:        styles.at(ii),
+					shift:     it.BaselineShift,
+					span:      it.Span,
+					lh:        it.LineHeightScale,
+					width:     MeasureRunes(segment, it.Font, nil),
+					srcItem:   ii,
+					srcStart:  start + breakStart,
+					srcEnd:    start + boundary.Offset,
 				}
 				stampSpace(&tok)
+				ins.lead(&tok)
 				toks = append(toks, tok)
 				pendingSpace = false
 				breakStart = boundary.Offset
@@ -1505,11 +2103,59 @@ func tokenizeInline(items []InlineItem, preserve bool) []inlineTok {
 // downstream fragments are exact source slices and the SourcePos caret APIs
 // are precise.
 func tokenizePreserve(items []InlineItem) []inlineTok {
-	var toks []inlineTok
+	// One token per run of spaces or of other characters, per line break
+	// and per tab — and a word splits again at its UAX #14 break
+	// opportunities, which in code (`useState(0);`, `a.b`) follow most
+	// punctuation. Counted first, as an upper bound: a token is a few
+	// hundred bytes, and growing the slice by doubling tripled what a code
+	// block allocated (react.dev's tutorial, 2026-11-27: 0.65 of 1.5 GB).
+	// Punctuation and non-ASCII runes (CJK breaks between ideographs) count
+	// as tokens of their own.
+	n := 0
+	for i := range items {
+		t := items[i].Text
+		n++ // an inset edge or a box
+		prev := byte(0)
+		for j := 0; j < len(t); j++ {
+			c := t[j]
+			switch {
+			case c == ' ':
+				c = 1 // a space run
+			case c >= 0x80:
+				if c >= 0xC0 { // a rune's lead byte
+					n++
+				}
+				prev = 0
+				continue
+			case c == '\n' || c == '\t':
+			case 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '_':
+				c = 2 // a word (any other space breaks the estimate, not the result)
+			default:
+				n++ // punctuation: a break may follow it
+				prev = 0
+				continue
+			}
+			if c != prev || c == '\n' || c == '\t' {
+				n++
+			}
+			prev = c
+		}
+	}
+	toks := make([]inlineTok, 0, n)
+	styles := itemStyles{items: items}
+	ins := insetGlue{}
 	for ii, it := range items {
+		if it.Inset > 0 && !it.Box && it.Text == "" {
+			if tok, ok := ins.edge(&toks, it, ii); ok {
+				toks = append(toks, tok)
+			}
+			continue
+		}
 		if it.Box {
-			toks = append(toks, inlineTok{box: true, boxIndex: it.BoxIndex, valign: it.VAlign, size: it.Size,
-				baseline: it.Baseline, srcItem: ii, srcStart: 0, srcEnd: 1})
+			tok := inlineTok{box: true, boxIndex: it.BoxIndex, valign: it.VAlign, size: it.Size,
+				span: it.Span, baseline: it.Baseline, srcItem: ii, srcStart: 0, srcEnd: 1}
+			ins.lead(&tok)
+			toks = append(toks, tok)
 			continue
 		}
 		runes := []rune(it.Text)
@@ -1517,6 +2163,7 @@ func tokenizePreserve(items []InlineItem) []inlineTok {
 		for i < len(runes) {
 			if runes[i] == '\n' {
 				toks = append(toks, inlineTok{forceBreak: true, srcItem: ii, srcStart: i, srcEnd: i + 1})
+				ins.last = -1
 				i++
 				continue
 			}
@@ -1526,17 +2173,14 @@ func tokenizePreserve(items []InlineItem) []inlineTok {
 			if runes[i] == '\t' {
 				toks = append(toks, inlineTok{
 					tab: true, space: true, text: "\t",
-					font:       it.Font,
-					color:      it.Color,
-					deco:       it.Decoration,
-					decoPaint:  it.DecorationPaint,
-					href:       it.Href,
-					linkSrc:    it.LinkSource,
-					background: it.Background,
-					shift:      it.BaselineShift,
-					width:      MeasureRunes(runes[i:i+1], it.Font, nil),
-					srcItem:    ii, srcStart: i, srcEnd: i + 1,
+					st:      styles.at(ii),
+					shift:   it.BaselineShift,
+					span:    it.Span,
+					lh:      it.LineHeightScale,
+					width:   MeasureRunes(runes[i:i+1], it.Font, nil),
+					srcItem: ii, srcStart: i, srcEnd: i + 1,
 				})
+				ins.last = -1
 				i++
 				continue
 			}
@@ -1551,27 +2195,80 @@ func tokenizePreserve(items []InlineItem) []inlineTok {
 			from := start
 			for _, b := range preserveBreaks(runes[start:i], space) {
 				seg := runes[from : start+b]
-				toks = append(toks, inlineTok{
-					text:       string(seg),
-					font:       it.Font,
-					color:      it.Color,
-					deco:       it.Decoration,
-					decoPaint:  it.DecorationPaint,
-					href:       it.Href,
-					linkSrc:    it.LinkSource,
-					background: it.Background,
-					shift:      it.BaselineShift,
-					width:      MeasureRunes(seg, it.Font, nil),
-					space:      space,
-					srcItem:    ii,
-					srcStart:   from,
-					srcEnd:     start + b,
-				})
+				tok := inlineTok{
+					text:     string(seg),
+					st:       styles.at(ii),
+					shift:    it.BaselineShift,
+					width:    MeasureRunes(seg, it.Font, nil),
+					space:    space,
+					span:     it.Span,
+					lh:       it.LineHeightScale,
+					srcItem:  ii,
+					srcStart: from,
+					srcEnd:   start + b,
+				}
+				ins.lead(&tok)
+				toks = append(toks, tok)
 				from = start + b
 			}
 		}
 	}
 	return toks
+}
+
+// insetGlue glues inline element edges (InlineItem.Inset) to the tokens
+// next to them: a start edge waits for the element's first token and
+// widens it on the left, an end edge widens the last token on the right.
+// An edge with no token to ride on (an empty element, or one ending right
+// after a forced break) becomes an empty box of its width.
+type insetGlue struct {
+	pending float32 // start edges not yet placed
+	span    int32
+	last    int // index of the last content token, -1 after a break
+	started bool
+}
+
+// lead attaches pending start edges to tok (about to be appended).
+func (g *insetGlue) lead(tok *inlineTok) {
+	g.started = true
+	if g.pending > 0 {
+		if tok.box {
+			tok.size.W += g.pending
+			tok.padL = g.pending
+		} else {
+			tok.padL = g.pending
+			tok.width += g.pending
+		}
+		g.pending = 0
+	}
+	g.last = -2 // the token being appended; resolved in edge
+}
+
+// edge handles one Inset item; it returns a token to append when the edge
+// cannot glue to a neighbor.
+func (g *insetGlue) edge(toks *[]inlineTok, it InlineItem, ii int) (inlineTok, bool) {
+	if !it.InsetEnd {
+		g.pending += it.Inset
+		g.span = it.Span
+		return inlineTok{}, false
+	}
+	w := it.Inset
+	if g.pending > 0 {
+		// Nothing since the element started: it is an empty box.
+		w += g.pending
+		g.pending = 0
+	} else if n := len(*toks); g.started && g.last == -2 && n > 0 && !(*toks)[n-1].forceBreak {
+		t := &(*toks)[n-1]
+		if t.box {
+			t.size.W += w
+		} else {
+			t.width += w
+		}
+		t.padR += w
+		return inlineTok{}, false
+	}
+	return inlineTok{box: true, boxIndex: -1, size: gfx.Size{W: w}, span: it.Span,
+		srcItem: ii, srcStart: 0, srcEnd: 0}, true
 }
 
 // preserveBreaks are the ends of the tokens a preserved run splits into:
@@ -1654,8 +2351,8 @@ func splitInlineTok(t inlineTok, avail float32, force bool) (head, tail inlineTo
 	cut := 0
 	for bi := 1; bi < len(boundaries); bi++ {
 		i, end := boundaries[bi-1], boundaries[bi]
-		cw := MeasureRunes(runes[i:end], t.font, nil)
-		if w+cw > avail {
+		cw := MeasureRunes(runes[i:end], t.sty().font, nil)
+		if w+cw+t.padL > avail {
 			break
 		}
 		w += cw
@@ -1672,10 +2369,12 @@ func splitInlineTok(t inlineTok, avail float32, force bool) (head, tail inlineTo
 	}
 	head, tail = t, t
 	head.text = string(runes[:cut])
-	head.width = MeasureRunes(runes[:cut], t.font, nil)
+	head.width = MeasureRunes(runes[:cut], t.sty().font, nil) + t.padL
+	head.padR = 0
 	head.srcEnd = t.srcStart + cut
 	tail.text = string(runes[cut:])
-	tail.width = MeasureRunes(runes[cut:], t.font, nil)
+	tail.width = MeasureRunes(runes[cut:], t.sty().font, nil) + t.padR
+	tail.padL = 0
 	tail.srcStart = t.srcStart + cut
 	tail.spaceBefore = false
 	return head, tail, true
@@ -1715,16 +2414,19 @@ func inlineMidRef(f gfx.Font) float32 {
 }
 
 // inlineHalfLeading is the extra half-leading distributed above/below a text
-// run's ink box to reach its scaled line height (0 when line-height is at or
-// below the ink height).
+// run's ink box to reach its scaled line height. CSS permits negative
+// leading when the requested line height is smaller than the font metrics.
 // inlineLeading is the leading above and below a text line's ink: half each
 // (CSS), or with below set the face's own line gap split and everything line
 // spacing adds past it below the text (a word processor's; see
 // InlineLayoutOptions.LeadingBelow).
 func inlineLeading(f gfx.Font, scale, spacing float32, below bool) (above, under float32) {
 	half := inlineHalfLeading(f, scale, spacing)
-	if !below || half == 0 {
+	if !below {
 		return half, half
+	}
+	if half <= 0 {
+		return 0, 0
 	}
 	gap := (NaturalLineHeight(f) - inlineAscent(f) - inlineDescent(f)) / 2
 	if gap < 0 {
@@ -1740,9 +2442,6 @@ func inlineHalfLeading(f gfx.Font, scale, spacing float32) float32 {
 	lh := lineBox(f, scale, spacing)
 	ink := inlineAscent(f) + inlineDescent(f)
 	half := (lh - ink) / 2
-	if half < 0 {
-		return 0
-	}
 	return half
 }
 
@@ -1785,9 +2484,21 @@ func DrawInlineLine(canvas gfx.Canvas, layout InlineLayout, li int, origin gfx.R
 				H: line.InkAscent + line.InkDescent,
 			}, f.Background)
 		}
-		canvas.DrawText(f.Text, r, f.Color, f.Font)
+
+		baseline := origin.Y + line.Baseline - f.BaselineShift
+		if c, ok := asBaselineCanvas(canvas); ok {
+			if shaped, ok := ShapeSingleLine([]rune(f.Text), f.Font, TextDirectionAuto); ok {
+				c.DrawShapedLineAtBaseline(shaped, r.X, baseline, f.Color, f.Font)
+			} else {
+				canvas.DrawText(f.Text, r, f.Color, f.Font)
+			}
+		} else {
+			canvas.DrawText(f.Text, r, f.Color, f.Font)
+		}
 		if f.Decoration != 0 {
-			drawDecorationRun(canvas, f.Decoration, r.X, r.W, r.Y, r.H, f.Color, f.Font, f.DecorationPaint)
+			text, font, x0 := f.Text, f.Font, r.X
+			ink := func(y0, y1, pad float32) [][2]float32 { return InkGaps(text, font, x0, baseline, y0, y1, pad) }
+			drawDecorationRunInk(canvas, f.Decoration, r.X, r.W, baseline-plainTextBaseline(f.Font, r.H), r.H, f.Color, f.Font, f.DecorationPaint, ink)
 		}
 	}
 }
@@ -1831,4 +2542,168 @@ func (l InlineLayout) LinkSourceAt(origin gfx.Rect, pt gfx.Point) (href string, 
 		}
 	}
 	return "", nil, false
+}
+
+// tokensNeedBidi reports whether any text token of idxs holds a rune that
+// can make the visual order differ from the logical one in a left-to-right
+// paragraph: a right-to-left letter, an Arabic number or an explicit
+// directional control.
+func tokensNeedBidi(toks []inlineTok, idxs []int) bool {
+	for _, i := range idxs {
+		for _, r := range toks[i].text {
+			if r < 0x0590 {
+				continue // Latin, Greek, Cyrillic, … : no RTL class below Hebrew
+			}
+			if runeNeedsBidi(r) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasRTLRune reports a right-to-left letter (or another rune that needs
+// the bidi algorithm) in s.
+func hasRTLRune(s string) bool {
+	for _, r := range s {
+		if r >= 0x0590 && runeNeedsBidi(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func runeNeedsBidi(r rune) bool {
+	props, _ := bidi.LookupRune(r)
+	switch props.Class() {
+	case bidi.R, bidi.AL, bidi.AN, bidi.RLE, bidi.RLO, bidi.RLI, bidi.FSI,
+		bidi.LRE, bidi.LRO, bidi.LRI, bidi.PDF, bidi.PDI:
+		return true
+	}
+	return false
+}
+
+// Blink's inline box uses integer font metrics and floors the ascent half
+// of the leading to whole CSS pixels; the remainder goes below baseline.
+func CSSInlineMetrics(f gfx.Font, scale float32) (above, below float32) {
+	a := float32(math.Round(float64(inlineAscent(f))))
+	d := float32(math.Round(float64(inlineDescent(f))))
+	height := float32(0)
+	if scale == 0 {
+		gap := float32(math.Round(float64(max(0, NaturalLineHeight(f)-inlineAscent(f)-inlineDescent(f)))))
+		height = a + d + gap
+	} else {
+		height = float32(math.Floor(float64(lineBox(f, scale, 0)*64))) / 64
+	}
+	leading := float32(math.Floor(float64((height - a - d) / 2)))
+	return a + leading, height - a - leading
+}
+
+// clampInlineLines keeps the first n lines of l and, when it dropped any,
+// ends the last kept line with "…" — trailing content removed until the
+// ellipsis fits in the line (css-overflow-4 §block-ellipsis).
+func clampInlineLines(l InlineLayout, n int, opts InlineLayoutOptions) InlineLayout {
+	if len(l.Lines) <= n {
+		return l
+	}
+	l.Lines = l.Lines[:n]
+	last := &l.Lines[n-1]
+	l.Height = last.Y + last.Height
+	font, color := opts.BaseFont, gfx.Color{}
+	textAt := -1
+	for i := len(last.Frags) - 1; i >= 0; i-- {
+		if !last.Frags[i].Box && !last.Frags[i].Tab {
+			textAt = i
+			font, color = last.Frags[i].Font, last.Frags[i].Color
+			break
+		}
+	}
+	ew, _ := TextMetrics("…", font)
+	limit := opts.MaxWidth
+	right := func() float32 {
+		var r float32
+		for _, f := range last.Frags {
+			r = max(r, f.Rect.X+f.Rect.W)
+		}
+		return r
+	}
+	for len(last.Frags) > 0 && (limit <= 0 || right()+ew > limit) {
+		f := &last.Frags[len(last.Frags)-1]
+		rs := []rune(f.Text)
+		if f.Box || f.Tab || len(rs) <= 1 {
+			last.Frags = last.Frags[:len(last.Frags)-1]
+			continue
+		}
+		f.Text = string(rs[:len(rs)-1])
+		f.Rect.W, _ = TextMetrics(f.Text, f.Font)
+		if limit <= 0 {
+			break
+		}
+	}
+	// No trailing space before the ellipsis.
+	if k := len(last.Frags) - 1; k >= 0 && !last.Frags[k].Box {
+		f := &last.Frags[k]
+		if t := strings.TrimRight(f.Text, " \u00a0"); t != f.Text {
+			f.Text = t
+			f.Rect.W, _ = TextMetrics(t, f.Font)
+		}
+	}
+	ell := InlineFrag{Text: "…", Font: font, Color: color, SrcItem: -1}
+	ell.Rect = gfx.Rect{X: right(), W: ew}
+	if textAt >= 0 && textAt < len(last.Frags) {
+		ref := last.Frags[textAt]
+		ell.Rect.Y, ell.Rect.H = ref.Rect.Y, ref.Rect.H
+		ell.Decoration, ell.DecorationPaint, ell.Span, ell.BaselineShift = ref.Decoration, ref.DecorationPaint, ref.Span, ref.BaselineShift
+	} else {
+		a, d := inlineAscent(font), inlineDescent(font)
+		ell.Rect.Y, ell.Rect.H = last.Baseline-a, a+d
+	}
+	last.Frags = append(last.Frags, ell)
+	last.Width = right()
+	l.Width, l.ContentWidth = 0, 0
+	for _, ln := range l.Lines {
+		l.Width = max(l.Width, ln.Width)
+		l.ContentWidth = max(l.ContentWidth, ln.Width)
+	}
+	return l
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// inlineJoined marks the tokens with no line-break opportunity before
+// them: a style boundary inside a word (or a no-wrap group) is not one.
+// It depends on the tokens only, not on the width being laid out.
+func inlineJoined(items []InlineItem, toks []inlineTok) []bool {
+	joined := make([]bool, len(toks))
+	for i := 1; i < len(toks); i++ {
+		a, b := &toks[i-1], &toks[i]
+		if a.forceBreak || b.forceBreak {
+			continue
+		}
+		ga, gb := items[a.srcItem].NoWrapGroup, items[b.srcItem].NoWrapGroup
+		if ga != 0 && ga == gb {
+			joined[i] = true
+			continue
+		}
+		if a.box || b.box || b.spaceBefore || a.srcItem == b.srcItem || a.text == "" || b.text == "" {
+			continue
+		}
+		runes := []rune(a.text + b.text)
+		boundary := len([]rune(a.text))
+		joined[i] = true
+		for _, br := range LineBreakBoundaries(runes) {
+			if br.Offset == boundary {
+				joined[i] = false
+				break
+			}
+		}
+	}
+	return joined
 }

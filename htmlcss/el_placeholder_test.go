@@ -15,9 +15,9 @@ func TestPlaceholderAttributeUpdatesBacking(t *testing.T) {
 		t.Fatalf("no element: %#v", res.ByID["f"])
 	}
 	el.ensureBacking()
-	in, ok := el.backing.(*widgets.Input)
+	in, ok := el.ctl().backing.(*widgets.Input)
 	if !ok || in.Placeholder != "Name" {
-		t.Fatalf("initial placeholder: %#v", el.backing)
+		t.Fatalf("initial placeholder: %#v", el.ctl().backing)
 	}
 	el.SetAttr("placeholder", "Multiple")
 	if in.Placeholder != "Multiple" {

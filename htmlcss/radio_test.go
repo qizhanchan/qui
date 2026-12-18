@@ -13,7 +13,7 @@ func collectRadios(w qui.Widget) []*El {
 	var walk func(qui.Widget)
 	walk = func(w qui.Widget) {
 		if e, ok := w.(*El); ok {
-			if _, isRadio := e.backing.(*widgets.RadioButton); isRadio {
+			if _, isRadio := e.ctl().backing.(*widgets.RadioButton); isRadio {
 				out = append(out, e)
 			}
 		}
@@ -41,12 +41,12 @@ func TestRadioInputGroupsByName(t *testing.T) {
 		t.Fatalf("got %d radio-backed elements, want 3 (radios fell back to text inputs?)", len(radios))
 	}
 
-	rb0 := radios[0].backing.(*widgets.RadioButton)
-	rb1 := radios[1].backing.(*widgets.RadioButton)
-	rb2 := radios[2].backing.(*widgets.RadioButton)
+	rb0 := radios[0].ctl().backing.(*widgets.RadioButton)
+	rb1 := radios[1].ctl().backing.(*widgets.RadioButton)
+	rb2 := radios[2].ctl().backing.(*widgets.RadioButton)
 
 	// One shared group.
-	if radios[0].radioGrp == nil || radios[0].radioGrp != radios[1].radioGrp || radios[1].radioGrp != radios[2].radioGrp {
+	if radios[0].ctl().radioGrp == nil || radios[0].ctl().radioGrp != radios[1].ctl().radioGrp || radios[1].ctl().radioGrp != radios[2].ctl().radioGrp {
 		t.Fatal("radios with the same name did not share one RadioGroup")
 	}
 	// Label comes from the value attribute.
@@ -60,12 +60,12 @@ func TestRadioInputGroupsByName(t *testing.T) {
 
 	// Selecting a peer clears the previously-selected one, and pushes state
 	// back onto the elements (e.checked mirrors the group).
-	radios[2].radioGrp.Select(rb2)
+	radios[2].ctl().radioGrp.Select(rb2)
 	if rb0.Checked || rb1.Checked || !rb2.Checked {
 		t.Errorf("after Select(rb2): %v %v %v, want false false true", rb0.Checked, rb1.Checked, rb2.Checked)
 	}
-	if radios[0].checked || !radios[2].checked {
-		t.Errorf("element checked state not synced by group: el0=%v el2=%v", radios[0].checked, radios[2].checked)
+	if radios[0].ctl().checked || !radios[2].ctl().checked {
+		t.Errorf("element checked state not synced by group: el0=%v el2=%v", radios[0].ctl().checked, radios[2].ctl().checked)
 	}
 }
 
@@ -79,7 +79,7 @@ func TestRadioSeparateGroups(t *testing.T) {
 	if len(radios) != 2 {
 		t.Fatalf("got %d radios, want 2", len(radios))
 	}
-	if radios[0].radioGrp == radios[1].radioGrp {
+	if radios[0].ctl().radioGrp == radios[1].ctl().radioGrp {
 		t.Error("radios with different names share a group; they must not")
 	}
 }

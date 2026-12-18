@@ -1,7 +1,6 @@
 package typeset
 
 import (
-	"bytes"
 	"math"
 	"slices"
 	"sort"
@@ -11,11 +10,11 @@ import (
 	"sync/atomic"
 	"unicode"
 
-	"github.com/go-text/typesetting/di"
-	gtfont "github.com/go-text/typesetting/font"
-	gtot "github.com/go-text/typesetting/font/opentype"
-	"github.com/go-text/typesetting/segmenter"
-	"github.com/go-text/typesetting/shaping"
+	"github.com/qizhanchan/qui/third_party/typesetting/di"
+	gtfont "github.com/qizhanchan/qui/third_party/typesetting/font"
+	gtot "github.com/qizhanchan/qui/third_party/typesetting/font/opentype"
+	"github.com/qizhanchan/qui/third_party/typesetting/segmenter"
+	"github.com/qizhanchan/qui/third_party/typesetting/shaping"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
@@ -78,6 +77,8 @@ type shapingFaceKey struct {
 	font       *opentype.Font
 	variations string
 	ppem       uint16
+	opsz       float32 // automatic optical size; explicit opsz overrides it
+	wght       float32 // implied weight axis value (variable fonts only)
 }
 
 // shapingFontmap is the shaper's view of a font chain. Only the first entry
@@ -155,29 +156,41 @@ func SourceHasGlyph(source *opentype.Font, r rune) bool {
 
 var TextShapingState struct {
 	sync.Mutex
-	shaper  shaping.HarfbuzzShaper
+	shapers *lruCache[*gtfont.Face, *shaping.HarfbuzzShaper]
 	seg     shaping.Segmenter
 	fonts   map[*opentype.Font]*gtfont.Font
 	sources map[*gtfont.Font]*opentype.Font
-	faces   map[shapingFaceKey]*gtfont.Face
-	sfntBuf sfnt.Buffer
+	// variable records which parsed fonts have a 'wght' axis.
+	variable map[*gtfont.Font]bool
+	faces    map[shapingFaceKey]*gtfont.Face
+	sfntBuf  sfnt.Buffer
+	// prevFonts / prevVariable hold the parses from before the last
+	// registry change. A parse depends only on its source's bytes, so a
+	// source that survives the change reuses it instead of re-parsing (a
+	// CJK fallback is 20+ MB); entries not reused are released at the
+	// following change.
+	prevFonts    map[*opentype.Font]*gtfont.Font
+	prevVariable map[*gtfont.Font]bool
 }
 
 func init() {
 	TextShapingState.fonts = make(map[*opentype.Font]*gtfont.Font)
+	TextShapingState.variable = nil
 	TextShapingState.sources = make(map[*gtfont.Font]*opentype.Font)
 	TextShapingState.faces = make(map[shapingFaceKey]*gtfont.Face)
-	TextShapingState.shaper.SetFontCacheSize(64)
+	TextShapingState.shapers = newLRUCache[*gtfont.Face, *shaping.HarfbuzzShaper](64, 64)
 }
 
 func invalidateShapingFontCache() {
 	textGlyphCache.Clear()
 	TextShapingState.Lock()
+	TextShapingState.prevFonts = TextShapingState.fonts
+	TextShapingState.prevVariable = TextShapingState.variable
 	TextShapingState.fonts = make(map[*opentype.Font]*gtfont.Font)
+	TextShapingState.variable = nil
 	TextShapingState.sources = make(map[*gtfont.Font]*opentype.Font)
 	TextShapingState.faces = make(map[shapingFaceKey]*gtfont.Face)
-	TextShapingState.shaper = shaping.HarfbuzzShaper{}
-	TextShapingState.shaper.SetFontCacheSize(64)
+	TextShapingState.shapers = newLRUCache[*gtfont.Face, *shaping.HarfbuzzShaper](64, 64)
 	TextShapingState.Unlock()
 }
 
@@ -231,6 +244,13 @@ func LineBreakBoundaries(text []rune) []textBreak {
 	breaks := make([]textBreak, 0, len(text)/4+1)
 	for iter.Next() {
 		line := iter.Line()
+		end := line.Offset + len(line.Text)
+		// Blink's Latin line breaking keeps a doubled solidus attached to
+		// the following word (notably the scheme and host in an address).
+		if end > 1 && end < len(text) && text[end-1] == '/' && text[end-2] == '/' &&
+			(text[end] >= 'a' && text[end] <= 'z' || text[end] >= 'A' && text[end] <= 'Z' || text[end] >= '0' && text[end] <= '9') {
+			continue
+		}
 		breaks = append(breaks, textBreak{
 			Offset:    line.Offset + len(line.Text),
 			Mandatory: line.IsMandatoryBreak,
@@ -276,6 +296,8 @@ func ShapeParagraph(text []rune, fontSpec gfx.Font, requested TextDirection) (sh
 	if fontSpec.Size <= 0 {
 		fontSpec.Size = 14
 	}
+	text = blankWhitespaceControls(text)
+	EnsureRunesCovered(text)
 	if len(text) == 0 {
 		return shapedParagraph{
 			Text:       []rune{},
@@ -370,9 +392,23 @@ func ShapeParagraph(text []rune, fontSpec gfx.Font, requested TextDirection) (sh
 		addTrailingLetterSpacing(runs, len(text), pxToFixed(fontSpec.LetterSpacing))
 	}
 
+	if tofuDebug {
+		noteTofu(runs, text)
+	}
 	var advance fixed.Int26_6
 	for i := range runs {
 		advance += runs[i].Advance
+	}
+	preciseAdvance := float32(advance) / 64
+	// CoreText supplies fractional advances for installed variable fonts. Keep
+	// that precision until line breaking; per-glyph 26.6 rounding compounds
+	// across long paragraphs and changes wrap decisions at the right edge.
+	if webFontMetrics.Load() && len(fontChain) > 0 && TextShapingState.variable[TextShapingState.fonts[fontChain[0]]] {
+		if name, ok := systemTypefaceNames.Load(fontChain[0]); ok {
+			if width, ok := systemTextAdvance(text, name.(string), fontSpec); ok {
+				preciseAdvance = width
+			}
+		}
 	}
 	return shapedParagraph{
 		Text:       append([]rune(nil), text...),
@@ -381,7 +417,7 @@ func ShapeParagraph(text []rune, fontSpec gfx.Font, requested TextDirection) (sh
 		Runs:       runs,
 		graphemes:  graphemes,
 		lineBreaks: LineBreakBoundaries(text),
-		Advance:    float32(advance) / 64,
+		Advance:    preciseAdvance,
 	}, true
 }
 
@@ -478,9 +514,42 @@ func shapeSegmentWithEmojiLocked(input shaping.Input, graphemes []int, fontSpec 
 }
 
 func shapeInputLocked(input shaping.Input) shaping.Output {
-	output := TextShapingState.shaper.Shape(input)
-	requested := FixedToPx(input.Size)
+	// go-text caches HarfBuzz fonts by the underlying font program, ignoring
+	// Face variation coordinates and ppem. Keep one shaper per actual face so
+	// the first shaped weight cannot determine every later weight's advances.
+	shaper, ok := TextShapingState.shapers.Get(input.Face)
+	if !ok {
+		shaper = &shaping.HarfbuzzShaper{}
+		shaper.SetFontCacheSize(1)
+		TextShapingState.shapers.Put(input.Face, shaper, 1)
+	}
+	originalSize := input.Size
+	requested := FixedToPx(originalSize)
+	// Retain fractional design-unit advances until the run is accumulated.
+	// Blink rounds the run, rather than rounding every glyph to 1/64px.
+	if originalSize > 0 && originalSize < fixed.I(8192) {
+		input.Size *= 64
+	}
+	output := shaper.Shape(input)
+	output.Size = originalSize
 	shaperSize := float32(input.Size.Ceil())
+	// go-text's shaper leaves HarfBuzz Ptem unset, which applies AAT trak
+	// at 12pt for every size. Correct that tracking to the requested CSS size.
+	if input.Face.STAT != nil && !input.Face.Trak.IsEmpty() && !input.Direction.IsVertical() {
+		track := input.Face.Trak.Horiz
+		delta := (track.GetTracking(requested, 0) - track.GetTracking(12, 0)) * shaperSize / float32(input.Face.Upem())
+		adjustment := pxToFixed(delta)
+		previous := -1
+		for i := range output.Glyphs {
+			g := &output.Glyphs[i]
+			if g.ClusterIndex != previous {
+				g.Advance += adjustment
+				g.XAdvance += adjustment
+				previous = g.ClusterIndex
+			}
+		}
+		output.RecomputeAdvance()
+	}
 	if requested <= 0 || shaperSize <= 0 || AbsFloat(requested-shaperSize) < 0.0001 {
 		return output
 	}
@@ -488,15 +557,24 @@ func shapeInputLocked(input shaping.Input) shaping.Output {
 	scaleFixed := func(value fixed.Int26_6) fixed.Int26_6 {
 		return fixed.Int26_6(math.Round(float64(float32(value) * ratio)))
 	}
+	var cumulative, rounded fixed.Int26_6
 	for i := range output.Glyphs {
 		glyph := &output.Glyphs[i]
 		glyph.Width = scaleFixed(glyph.Width)
 		glyph.Height = scaleFixed(glyph.Height)
 		glyph.XBearing = scaleFixed(glyph.XBearing)
 		glyph.YBearing = scaleFixed(glyph.YBearing)
-		glyph.Advance = scaleFixed(glyph.Advance)
-		glyph.XAdvance = scaleFixed(glyph.XAdvance)
-		glyph.YAdvance = scaleFixed(glyph.YAdvance)
+		cumulative += glyph.Advance
+		next := scaleFixed(cumulative)
+		glyph.Advance = next - rounded
+		rounded = next
+		if input.Direction.IsVertical() {
+			glyph.YAdvance = glyph.Advance
+			glyph.XAdvance = scaleFixed(glyph.XAdvance)
+		} else {
+			glyph.XAdvance = glyph.Advance
+			glyph.YAdvance = scaleFixed(glyph.YAdvance)
+		}
 		glyph.XOffset = scaleFixed(glyph.XOffset)
 		glyph.YOffset = scaleFixed(glyph.YOffset)
 	}
@@ -576,6 +654,11 @@ func wrapShapedParagraph(paragraph shapedParagraph, maxWidth, firstIndent float3
 		Direction:     paragraph.Direction,
 		BreakPolicy:   policy,
 		TextContinues: false,
+		// Trailing whitespace hangs only at a soft wrap. An unwrapped line
+		// keeps its spaces' advance (CSS white-space:pre / nowrap): trimmed,
+		// a span of only spaces measured narrower than it draws, and text
+		// after it shifted (git diff word highlights of alignment padding).
+		DisableTrailingWhitespaceTrim: maxWidth <= 0,
 	}
 	var wrapper shaping.LineWrapper
 	wrapper.Prepare(config, paragraph.Text, shaping.NewSliceIterator(paragraph.Runs))
@@ -655,10 +738,38 @@ func shapingFaceLocked(source *opentype.Font, spec gfx.Font) (*gtfont.Face, bool
 		variations: canonicalVariationKey(spec.Variations),
 		ppem:       ppem,
 	}
+	if _, explicit := spec.Variations["opsz"]; !explicit {
+		key.opsz = spec.Size
+	}
+	// A variable font's weight axis follows the requested weight (CSS
+	// font-weight drives 'wght' unless font-variation-settings sets it).
+	_, explicitWght := spec.Variations["wght"]
+	if parsed := TextShapingState.fonts[source]; parsed != nil && !explicitWght && TextShapingState.variable[parsed] {
+		key.wght = float32(effectiveWeight(spec))
+	}
 	if face, ok := TextShapingState.faces[key]; ok {
 		return face, true
 	}
 	parsed := TextShapingState.fonts[source]
+	if parsed == nil {
+		if prev := TextShapingState.prevFonts[source]; prev != nil {
+			parsed = prev
+			TextShapingState.fonts[source] = parsed
+			TextShapingState.sources[parsed] = source
+			if TextShapingState.prevVariable[parsed] {
+				if TextShapingState.variable == nil {
+					TextShapingState.variable = map[*gtfont.Font]bool{}
+				}
+				TextShapingState.variable[parsed] = true
+				if !explicitWght {
+					key.wght = float32(effectiveWeight(spec))
+				}
+			}
+			if face, ok := TextShapingState.faces[key]; ok {
+				return face, true
+			}
+		}
+	}
 	if parsed == nil {
 		raw := RawFontBytesFor(source)
 		if len(raw) == 0 {
@@ -666,7 +777,7 @@ func shapingFaceLocked(source *opentype.Font, spec gfx.Font) (*gtfont.Face, bool
 		}
 		// Face 0 only: qui never uses the others, and ParseTTC would
 		// parse every face of a (possibly memory-mapped) collection.
-		loaders, err := gtot.NewLoaders(bytes.NewReader(raw))
+		loaders, err := gtot.NewLoaders(gtot.NewBytesResource(raw))
 		if err != nil || len(loaders) == 0 {
 			return nil, false
 		}
@@ -676,13 +787,31 @@ func shapingFaceLocked(source *opentype.Font, spec gfx.Font) (*gtfont.Face, bool
 		}
 		TextShapingState.fonts[source] = parsed
 		TextShapingState.sources[parsed] = source
+		probe := gtfont.NewFace(parsed)
+		probe.SetVariations([]gtfont.Variation{{Tag: gtot.MustNewTag("wght"), Value: 400}})
+		if len(probe.Coords()) > 0 {
+			if TextShapingState.variable == nil {
+				TextShapingState.variable = map[*gtfont.Font]bool{}
+			}
+			TextShapingState.variable[parsed] = true
+			if !explicitWght {
+				key.wght = float32(effectiveWeight(spec))
+			}
+		}
 	}
 	if source == UISymbolFallback.Load() {
 		uiSymbolShapingFont.Store(parsed)
 	}
 	face := gtfont.NewFace(parsed)
 	face.SetPpem(ppem, ppem)
-	face.SetVariations(shapingVariations(spec.Variations))
+	vars := shapingVariations(spec.Variations)
+	if key.wght > 0 {
+		vars = append(vars, gtfont.Variation{Tag: gtot.MustNewTag("wght"), Value: key.wght})
+	}
+	if key.opsz > 0 {
+		vars = append(vars, gtfont.Variation{Tag: gtot.MustNewTag("opsz"), Value: key.opsz})
+	}
+	face.SetVariations(vars)
 	TextShapingState.faces[key] = face
 	return face, true
 }
@@ -786,4 +915,39 @@ func parseShapingSetting(raw string, defaultValue int64) (gtot.Tag, int64, bool)
 		return 0, 0, false
 	}
 	return gtot.NewTag(raw[0], raw[1], raw[2], raw[3]), value, true
+}
+
+// blankWhitespaceControls returns text with control characters made
+// drawable: the whitespace ones (tab, CR, VT, FF) shape as spaces, every
+// other C0 / C1 control (ESC, NUL, DEL, NEL, …) as U+200B, which the
+// shaper hides like any default-ignorable. No font has glyphs for them,
+// so shaping them as themselves drew .notdef boxes — a tab in a tooltip
+// quoting a compiler error came out as tofu. Blink draws them the same
+// way (tabs as space unless a tab stop sizes them — the inline layout
+// does that itself — the rest as zero-width spaces). '\n' is left alone:
+// callers split paragraphs on it. One rune for one, so cluster offsets
+// are unchanged; text is copied only when it has a control.
+func blankWhitespaceControls(text []rune) []rune {
+	for i, r := range text {
+		if controlReplacement(r) != r {
+			out := append([]rune(nil), text...)
+			for j := i; j < len(out); j++ {
+				out[j] = controlReplacement(out[j])
+			}
+			return out
+		}
+	}
+	return text
+}
+
+func controlReplacement(r rune) rune {
+	switch {
+	case r == '\t' || r == '\r' || r == '\v' || r == '\f':
+		return ' '
+	case r == '\n':
+		return r
+	case r < 0x20 || r >= 0x7F && r <= 0x9F:
+		return 0x200B
+	}
+	return r
 }

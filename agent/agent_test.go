@@ -420,3 +420,102 @@ func TestBindEnvDefaultsToPIDPath(t *testing.T) {
 		t.Errorf("UDSPath = %q, want the PID-derived default %q", got, want)
 	}
 }
+
+// Output budgets (RFC 0008 §3.6): a budgeted read collapses subtrees into
+// markers and says how many nodes it left out; a read that cannot
+// collapse is refused with its size; maxBytes 0 lifts the budget.
+func TestRPC_OutputBudget(t *testing.T) {
+	w := qui.NewTestWindow(qui.Size{W: 400, H: 4000})
+	root := qui.NewContainer(qui.FlexLayout{Direction: qui.Vertical})
+	root.SetSelf(root)
+	for i := 0; i < 300; i++ {
+		b := widgets.NewButton(fmt.Sprintf("Button number %d", i), func() {})
+		b.SetID(fmt.Sprintf("b%d", i))
+		root.AddChild(b)
+	}
+	w.SetRoot(root)
+	root.Layout(qui.Rect{W: 400, H: 4000})
+	_, c := newUDSServer(t, w)
+
+	small := 2048
+	c.MaxBytes = &small
+	snap := call(t, c, "Agent.snapshot", nil)
+	text := snap["text"].(string)
+	if len(text) > small {
+		t.Fatalf("budgeted snapshot is %d bytes", len(text))
+	}
+	if snap["omitted"] == nil || !strings.Contains(text, "more rows") {
+		t.Fatalf("no omitted count / marker in:\n%s", text)
+	}
+	_, err := c.Call(context.Background(), "Accessibility.getFullAXTree", nil, "")
+	if remoteReason(err) != "too_large" {
+		t.Fatalf("getFullAXTree over budget: err = %v, want too_large", err)
+	}
+	unlimited := 0
+	c.MaxBytes = &unlimited
+	full := call(t, c, "Agent.snapshot", nil)
+	if full["omitted"] != nil || !strings.Contains(full["text"].(string), "Button number 299") {
+		t.Fatal("maxBytes 0 did not return the whole snapshot")
+	}
+	if _, err := c.Call(context.Background(), "Accessibility.getFullAXTree", nil, ""); err != nil {
+		t.Fatalf("getFullAXTree unbudgeted: %v", err)
+	}
+}
+
+// A window that shows one page (q-browser's shell around its tab) sends
+// untargeted calls to the page; the target list says so, with the page's
+// URL, title and parent; errors name the window they ran against.
+func TestRPC_DefaultTargetIsTheShownPage(t *testing.T) {
+	th := qui.NewPageThread("agent-test")
+	defer th.Close()
+	ready := make(chan *qui.Window, 1)
+	h := th.NewPageHost(qui.PageHostConfig{Width: 100, Height: 100, Setup: func(w *qui.Window) {
+		b := widgets.NewButton("In page", func() {})
+		b.SetID("inpage")
+		root := qui.NewContainer(qui.FlexLayout{})
+		root.SetSelf(root)
+		root.AddChild(b)
+		w.SetRoot(root)
+		ready <- w
+	}})
+	var page *qui.Window
+	select {
+	case page = <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("page window never built")
+	}
+	page.SetTargetInfo(qui.TargetInfo{URL: "https://example.test/", Title: "Example"})
+	shell := qui.NewTestWindow(qui.Size{W: 200, H: 200})
+	view := qui.NewPageView(h)
+	shell.SetRoot(view)
+	view.Layout(qui.Rect{W: 200, H: 200})
+	_, c := newUDSServer(t, shell)
+
+	infos := call(t, c, "Target.getTargets", nil)["targetInfos"].([]any)
+	var pageInfo, shellInfo map[string]any
+	for _, x := range infos {
+		m := x.(map[string]any)
+		switch m["targetId"] {
+		case page.TargetID():
+			pageInfo = m
+		case shell.TargetID():
+			shellInfo = m
+		}
+	}
+	if pageInfo == nil || pageInfo["type"] != "page" || pageInfo["url"] != "https://example.test/" ||
+		pageInfo["title"] != "Example" || pageInfo["parentId"] != shell.TargetID() || pageInfo["default"] != true {
+		t.Fatalf("page target = %v", pageInfo)
+	}
+	if shellInfo == nil || shellInfo["default"] == true || shellInfo["childTargets"] == nil {
+		t.Fatalf("shell target = %v", shellInfo)
+	}
+	q := call(t, c, "Agent.query", map[string]any{"selector": "#inpage"})
+	if m := q["matches"].([]any); len(m) != 1 {
+		t.Fatalf("untargeted query did not reach the page: %v", q)
+	}
+	_, err := c.Call(context.Background(), "Agent.click", map[string]any{"target": "#nowhere", "timeoutMs": 0}, "")
+	var re *client.RemoteError
+	if !errors.As(err, &re) || re.Data["target"] != page.TargetID() {
+		t.Fatalf("error does not name the window it ran on: %v", err)
+	}
+}

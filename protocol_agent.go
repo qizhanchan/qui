@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -46,7 +47,45 @@ type SnapshotOptions struct {
 	// All keeps hidden nodes and plumbing (no name, value, ID or semantic
 	// role) that the default snapshot flattens away.
 	All bool
+	// MaxBytes is the output budget (0 = unlimited): over it, the deepest
+	// and last subtrees collapse into marker rows naming their @ref, and
+	// names and values are cut to a couple of hundred characters.
+	MaxBytes int
+	// View picks the rendering: "ax" (roles and accessible names, the
+	// native-app view), "dom" (htmlcss documents as elements a CSS
+	// selector can be copied from, RFC 0008 §3.4), or "" — dom when the
+	// window has htmlcss content, else ax.
+	View string
+	// Viewport limits the dom view to what is on screen: a subtree
+	// entirely outside the window becomes one marker row.
+	Viewport bool
 }
+
+// SnapshotIsland renders, in a snapshot view other than ax, the subtree
+// at an AX node that belongs to that view's content (an htmlcss document)
+// and reports true; for any other node it returns false and the AX rules
+// apply.
+type SnapshotIsland func(n *AXNode, depth int, o *OutlineBuilder) bool
+
+// SnapshotView prepares a non-AX snapshot view of w: its island renderer,
+// extra header lines, and a footer read after the walk (what the view
+// left out, in summary). ok is false when w has nothing for the view (no
+// htmlcss content). UI goroutine.
+type SnapshotView func(w *Window, tree *AccessibilityTree, opts SnapshotOptions) (island SnapshotIsland, head string, footer func() string, ok bool)
+
+var snapshotViews sync.Map // name → SnapshotView
+
+// RegisterSnapshotView adds a named Agent.snapshot view; htmlcss
+// registers "dom" from init.
+func RegisterSnapshotView(name string, v SnapshotView) { snapshotViews.Store(name, v) }
+
+// SnapshotAXLine renders an AX node as a snapshot line — what a view
+// prints for the native widgets around its own content.
+func SnapshotAXLine(n *AXNode, maxText int) string { return snapshotLine(n, false, maxText) }
+
+// IsSnapshotSemanticRole reports a role the AX snapshot always shows
+// (button, link, textbox, …): a node that is more than layout.
+func IsSnapshotSemanticRole(role string) bool { return semanticRoles[role] }
 
 // SnapshotText renders the AX tree as an indented outline in the shape of
 // Playwright's aria snapshot — one node per line, `[ref=@N]` to address it:
@@ -57,30 +96,90 @@ type SnapshotOptions struct {
 //
 // UI goroutine only.
 func (w *Window) SnapshotText(opts SnapshotOptions) (string, error) {
-	return snapshotText(w, w.AccessibilityTree(), opts)
+	out, err := snapshotText(w, w.AccessibilityTree(), opts)
+	return out.Text, err
 }
 
-func snapshotText(w *Window, tree *AccessibilityTree, opts SnapshotOptions) (string, error) {
-	var b strings.Builder
+func snapshotText(w *Window, tree *AccessibilityTree, opts SnapshotOptions) (SnapshotOutline, error) {
+	var head strings.Builder
 	if opts.Root == 0 {
 		size := tree.WindowSize
-		fmt.Fprintf(&b, "# %s %q %gx%g", w.TargetID(), w.Title(), size.W, size.H)
-		if tree.DevicePixelRatio != 0 && tree.DevicePixelRatio != 1 {
-			fmt.Fprintf(&b, " dpr=%g", tree.DevicePixelRatio)
+		info := w.TargetInfo()
+		fmt.Fprintf(&head, "# %s %q", w.TargetID(), info.Title)
+		if info.URL != "" {
+			head.WriteString(" " + info.URL)
 		}
-		b.WriteByte('\n')
+		fmt.Fprintf(&head, " %gx%g", size.W, size.H)
+		if tree.DevicePixelRatio != 0 && tree.DevicePixelRatio != 1 {
+			fmt.Fprintf(&head, " dpr=%g", tree.DevicePixelRatio)
+		}
+		head.WriteByte('\n')
 		if len(tree.Accelerators) > 0 {
-			fmt.Fprintf(&b, "# accelerators: %s\n", strings.Join(tree.Accelerators, ", "))
+			fmt.Fprintf(&head, "# accelerators: %s\n", strings.Join(tree.Accelerators, ", "))
+		}
+		// A page window shown in this window has its own tree: say so, so
+		// "the page is missing from the snapshot" reads as "it is over
+		// there" (RFC 0008 principle 1).
+		for _, p := range w.ShownPageWindows() {
+			pi := p.TargetInfo()
+			fmt.Fprintf(&head, "# shows page %s %q", p.TargetID(), pi.Title)
+			if pi.URL != "" {
+				head.WriteString(" " + pi.URL)
+			}
+			head.WriteString(" — snapshot it with target " + p.TargetID() + "\n")
 		}
 	}
 	roots, err := axRoots(tree, opts.Root)
 	if err != nil {
-		return "", err
+		return SnapshotOutline{}, err
 	}
-	for _, r := range roots {
-		writeSnapshotNode(&b, r, 0, opts, true)
+	var island SnapshotIsland
+	footerFn := func() string { return "" }
+	view := "ax"
+	if opts.View != "ax" {
+		var v SnapshotView
+		if x, ok := snapshotViews.Load("dom"); ok {
+			v = x.(SnapshotView)
+		}
+		var extra string
+		var foot func() string
+		ok := false
+		if v != nil {
+			island, extra, foot, ok = v(w, tree, opts)
+		}
+		if ok && foot != nil {
+			footerFn = foot
+		}
+		switch {
+		case ok:
+			view = "dom"
+			head.WriteString(extra)
+		case opts.View == "dom":
+			return SnapshotOutline{}, &ProtocolError{Code: ProtocolInvalidParams, Reason: "invalid_params",
+				Message: "this window has no htmlcss content for the dom view; use view ax"}
+		}
 	}
-	return b.String(), nil
+	// Long names and values are cut only when the whole snapshot does not
+	// fit: a budget is a ceiling, not a reason to shorten what fits.
+	build := func(maxText int) (*OutlineBuilder, string) {
+		o := &OutlineBuilder{MaxText: maxText}
+		for _, r := range roots {
+			writeSnapshotNode(o, r, 0, opts, true, island)
+		}
+		return o, footerFn()
+	}
+	o, footer := build(0)
+	budget := opts.MaxBytes
+	if budget > 0 {
+		budget = max(budget-len(footer), 1)
+		if o.Size()+head.Len() > budget {
+			o, footer = build(budgetTextOutline)
+		}
+	}
+	out := o.Render(head.String(), budget)
+	out.Text += footer
+	out.View = view
+	return out, nil
 }
 
 func snapshotInteresting(n *AXNode) bool {
@@ -88,7 +187,10 @@ func snapshotInteresting(n *AXNode) bool {
 		strings.Contains(n.State, "focused") || len(n.Options) > 0
 }
 
-func writeSnapshotNode(b *strings.Builder, n *AXNode, depth int, opts SnapshotOptions, isRoot bool) {
+func writeSnapshotNode(o *OutlineBuilder, n *AXNode, depth int, opts SnapshotOptions, isRoot bool, island SnapshotIsland) {
+	if island != nil && island(n, depth, o) {
+		return
+	}
 	if !opts.All && !n.Visible && !isRoot {
 		return
 	}
@@ -98,17 +200,14 @@ func writeSnapshotNode(b *strings.Builder, n *AXNode, depth int, opts SnapshotOp
 		if opts.MaxDepth > 0 && depth >= opts.MaxDepth {
 			return
 		}
-		b.WriteString(strings.Repeat("  ", depth))
-		b.WriteString("- ")
-		b.WriteString(snapshotLine(n, isRoot))
-		b.WriteByte('\n')
+		o.Add(depth, n.NodeID, snapshotLine(n, isRoot, o.MaxText))
 		childDepth = depth + 1
 	}
 	for _, c := range n.Children {
 		if show && !opts.All && redundantChild(n, c) {
 			continue
 		}
-		writeSnapshotNode(b, c, childDepth, opts, false)
+		writeSnapshotNode(o, c, childDepth, opts, false, island)
 	}
 }
 
@@ -133,7 +232,7 @@ func redundantChild(parent, c *AXNode) bool {
 	return false
 }
 
-func snapshotLine(n *AXNode, isRoot bool) string {
+func snapshotLine(n *AXNode, isRoot bool, maxText int) string {
 	var b strings.Builder
 	role := n.Role
 	if role == "" {
@@ -141,7 +240,7 @@ func snapshotLine(n *AXNode, isRoot bool) string {
 	}
 	b.WriteString(role)
 	if n.Name != "" {
-		fmt.Fprintf(&b, " %q", n.Name)
+		fmt.Fprintf(&b, " %q", truncateText(n.Name, maxText))
 	}
 	if n.NodeID != 0 {
 		fmt.Fprintf(&b, " [ref=%s]", n.NodeID)
@@ -174,7 +273,7 @@ func snapshotLine(n *AXNode, isRoot bool) string {
 		b.WriteString(" shortcut=" + n.Shortcut)
 	}
 	if n.Value != "" {
-		b.WriteString(": " + strings.ReplaceAll(n.Value, "\n", `\n`))
+		b.WriteString(": " + strings.ReplaceAll(truncateText(n.Value, maxText), "\n", `\n`))
 	}
 	if n.TextState != nil && (n.TextState.SelStart >= 0 || n.TextState.Preedit != "") {
 		fmt.Fprintf(&b, " caret=%d", n.TextState.Caret)
@@ -227,13 +326,13 @@ func agentResolve(ctx context.Context, w *Window, target string, timeout time.Du
 			}
 		}
 		if isRef && len(nodes) == 0 {
-			return nil, noMatchFor(target)
+			return nil, w.noMatchHere(target)
 		}
 		if timeout <= 0 || !time.Now().Before(deadline) {
 			if hidden != nil {
 				return nil, fmt.Errorf("%w: %s", ErrNotVisible, target)
 			}
-			return nil, noMatchFor(target)
+			return nil, w.noMatchHere(target)
 		}
 		select {
 		case <-ctx.Done():
@@ -241,6 +340,25 @@ func agentResolve(ctx context.Context, w *Window, target string, timeout time.Du
 		case <-time.After(agentPollInterval):
 		}
 	}
+}
+
+// noMatchHere is the no_match (or stale_node) error for a target this
+// window does not have, saying which other windows do (RFC 0008 §3.2):
+// the usual cause is addressing the wrong window, and the generic "adjust
+// the selector" hint would send the agent the wrong way. It only reports;
+// nothing is redirected.
+func (w *Window) noMatchHere(target string) error {
+	pe := ProtocolErrorFor(noMatchFor(target))
+	elsewhere := w.matchesElsewhere(target)
+	if pe.Data == nil {
+		pe.Data = map[string]any{}
+	}
+	pe.Data["target"] = w.TargetID()
+	if len(elsewhere) > 0 {
+		pe.Data["matchesIn"] = elsewhere
+		pe.Data["hint"] = fmt.Sprintf("not in %s, but it matches in %s: pass that target (qui-agent -target %s)", w.TargetID(), elsewhere[0].Target, elsewhere[0].Target)
+	}
+	return pe
 }
 
 func waitTimeout(ms *int, def int) time.Duration {
@@ -366,10 +484,12 @@ func agentAct(ctx *ProtocolContext, target string, timeoutMs *int, act func(ref 
 // Params
 
 type agentSnapshotParams struct {
-	Format   string `json:"format,omitempty" desc:"text (default) | json"`
+	Format   string `json:"format,omitempty" desc:"text (default) | json (the AX tree)"`
+	View     string `json:"view,omitempty" desc:"text view: dom (htmlcss documents as tag#id.class[attr] rows — copy a row into a CSS selector) | ax (roles and accessible names); default dom when the window has htmlcss content, else ax"`
 	Root     string `json:"root,omitempty" desc:"selector or @ref: snapshot only this subtree"`
 	MaxDepth int    `json:"maxDepth,omitempty" desc:"0 = unlimited"`
-	All      bool   `json:"all,omitempty" desc:"keep hidden nodes and unnamed plumbing"`
+	All      bool   `json:"all,omitempty" desc:"keep hidden nodes and unnamed plumbing (dom view: hidden subtrees in place, marked [hidden])"`
+	Viewport bool   `json:"viewport,omitempty" desc:"dom view: only what is on screen; each subtree outside the window becomes one marker row"`
 }
 
 type agentSnapshotResult struct {
@@ -377,6 +497,11 @@ type agentSnapshotResult struct {
 	Tree     *AccessibilityTree `json:"tree,omitempty" desc:"format=json: the full nested AX tree (or the root subtree)"`
 	Subtree  *AXNode            `json:"subtree,omitempty"`
 	TreeHash string             `json:"treeHash"`
+	// View is the text view used: dom or ax.
+	View string `json:"view,omitempty" desc:"the text view used: dom | ax"`
+	// Omitted counts the nodes collapsed to fit the call's maxBytes:
+	// marker rows in text, omittedNodes on a node in JSON. 0 = complete.
+	Omitted int `json:"omitted,omitempty" desc:"nodes collapsed to fit maxBytes (0 = the snapshot is complete); read a collapsed subtree with root=@N"`
 }
 
 type agentTarget struct {
@@ -472,9 +597,10 @@ type agentQueryResult struct {
 }
 
 type agentReadyResult struct {
-	ReadyState string    `json:"readyState" desc:"loading | interactive | complete, as document.readyState"`
-	IdleState  IdleState `json:"idleState"`
-	TreeHash   string    `json:"treeHash"`
+	ReadyState string           `json:"readyState" desc:"loading | interactive | complete, as document.readyState"`
+	Documents  []DocumentStatus `json:"documents,omitempty" desc:"every document in the window (htmlcss trees, a host's page) and its load state"`
+	IdleState  IdleState        `json:"idleState"`
+	TreeHash   string           `json:"treeHash"`
 }
 
 type agentWaitOverlayParams struct {
@@ -518,24 +644,55 @@ func agentDomain() ProtocolDomain {
 					}
 					switch p.Format {
 					case "", "text":
-						opts := SnapshotOptions{MaxDepth: p.MaxDepth, All: p.All}
+						if p.View != "" && p.View != "dom" && p.View != "ax" {
+							return &ProtocolError{Code: ProtocolInvalidParams, Reason: "invalid_params", Message: "view must be dom or ax"}
+						}
+						opts := SnapshotOptions{MaxDepth: p.MaxDepth, All: p.All, MaxBytes: ctx.MaxBytes, View: p.View, Viewport: p.Viewport}
 						if root != nil {
 							opts.Root = root.NodeID
 						}
-						out.Text, err = snapshotText(ctx.Window, tree, opts)
+						res, err := snapshotText(ctx.Window, tree, opts)
+						out.Text, out.Omitted, out.View = res.Text, res.OmittedRows, res.View
 						return err
 					case "json":
+						if p.View == "dom" {
+							return &ProtocolError{Code: ProtocolInvalidParams, Reason: "invalid_params", Message: "format json is the AX tree; for the document as JSON use DOM.getDocument"}
+						}
 						if root != nil {
 							out.Subtree = root
-						} else {
-							out.Tree = tree
+							if ctx.MaxBytes > 0 {
+								var cut []*AXNode
+								cut, out.Omitted = foldAXTrees([]*AXNode{root}, ctx.MaxBytes)
+								out.Subtree = cut[0]
+							}
+							return nil
+						}
+						out.Tree = tree
+						if ctx.MaxBytes > 0 {
+							t := *tree
+							roots := append([]*AXNode{tree.Root}, tree.Overlays...)
+							cut, omitted := foldAXTrees(roots, ctx.MaxBytes)
+							t.Root, t.Overlays, out.Omitted = nil, nil, omitted
+							for i, r := range roots {
+								if r == nil {
+									continue
+								}
+								c := cut[0]
+								cut = cut[1:]
+								if i == 0 {
+									t.Root = c
+								} else {
+									t.Overlays = append(t.Overlays, c)
+								}
+							}
+							out.Tree = &t
 						}
 						return nil
 					}
 					return &ProtocolError{Code: ProtocolInvalidParams, Reason: "invalid_params", Message: "format must be text or json"}
 				})
 				return out, err
-			}),
+			}).WithBudget(),
 		NewProtocolCommand("click", "Click a node (auto-waits for it), or a raw window point. button/clickCount cover right and double clicks.",
 			agentClick).WithStrict(),
 		NewProtocolCommand("hover", "Move the pointer onto a node (or a raw point).",
@@ -592,22 +749,6 @@ func agentDomain() ProtocolDomain {
 					return AgentActionResult{}, &ProtocolError{Code: ProtocolInvalidParams, Reason: "invalid_params", Message: `give exactly one of "label" or "value"`}
 				}
 				return agentAct(ctx, p.Target, p.TimeoutMs, func(ref string) error {
-					label := p.Label
-					if p.Value != "" {
-						n, err := firstNode(ctx.Window, ref)
-						if err != nil {
-							return err
-						}
-						for _, o := range n.Options {
-							if o.Value == p.Value || (o.Value == "" && o.Label == p.Value) {
-								label = o.Label
-								break
-							}
-						}
-						if label == "" {
-							return NewProtocolError("no_match", "no option with value %q", p.Value)
-						}
-					}
 					n, err := firstNode(ctx.Window, ref)
 					if err != nil {
 						return err
@@ -617,6 +758,18 @@ func agentDomain() ProtocolDomain {
 							n = inner
 						} else {
 							return NewProtocolError("not_text_target", "%s has no options", ref)
+						}
+					}
+					label := p.Label
+					if p.Value != "" {
+						for _, o := range n.Options {
+							if o.Value == p.Value || (o.Value == "" && o.Label == p.Value) {
+								label = o.Label
+								break
+							}
+						}
+						if label == "" {
+							return NewProtocolError("no_match", "no option with value %q", p.Value)
 						}
 					}
 					if err := ctx.Window.Type(n.NodeID.String(), label, TypeOptions{ScrollIntoView: true}); err != nil {
@@ -681,14 +834,38 @@ func agentDomain() ProtocolDomain {
 				err := agentWaitSelector(ctx.ctx(), ctx.Window, p.Selector, p.State, waitTimeout(p.TimeoutMs, 2000))
 				return agentWaitDone(ctx.Window, err)
 			}).WithStrict(),
-		NewProtocolCommand("waitForReady", "Block until the window has loaded (laid out and painted once: readyState complete) and gone idle. Run it first after starting an app.",
+		NewProtocolCommand("waitForReady", "Block until the window has loaded (laid out and painted once), every document in it is complete (htmlcss: its images are in; a browser page: its load event fired), and it has gone idle. Run it first after starting an app, and after an action that navigates.",
 			func(ctx *ProtocolContext, p agentWaitParams) (agentReadyResult, error) {
 				w := ctx.Window
 				if err := w.WaitReady(waitTimeout(p.TimeoutMs, 5000)); err != nil {
-					return agentReadyResult{ReadyState: w.ReadyState()}, err
+					docs, _ := w.DocumentStatusesSynced()
+					pe := ProtocolErrorFor(err)
+					if pe.Data == nil {
+						pe.Data = map[string]any{}
+					}
+					pe.Data["readyState"] = w.ReadyState()
+					if len(docs) > 0 {
+						pe.Data["documents"] = docs
+					}
+					idle := w.IdleStateSynced()
+					pe.Data["idleState"] = idle
+					incomplete := false
+					for _, d := range docs {
+						incomplete = incomplete || d.ReadyState != DocumentComplete
+					}
+					switch {
+					case w.ReadyState() != DocumentComplete:
+						pe.Data["hint"] = "the window has not laid out and painted its first frame"
+					case incomplete:
+						pe.Data["hint"] = "a document is not complete yet: see documents[].pending"
+					default:
+						pe.Data["hint"] = "loaded, but not settled: see idleState (layout dirty, queued jobs, or an animation that will end)"
+					}
+					return agentReadyResult{}, pe
 				}
 				done, err := agentWaitDone(w, nil)
-				return agentReadyResult{ReadyState: w.ReadyState(), IdleState: done.IdleState, TreeHash: done.TreeHash}, err
+				docs, _ := w.DocumentStatusesSynced()
+				return agentReadyResult{ReadyState: w.ReadyState(), Documents: docs, IdleState: done.IdleState, TreeHash: done.TreeHash}, err
 			}).WithStrict(),
 		NewProtocolCommand("waitForIdle", "Block until no repaint, animation, tickable or job is pending (animators quiet for 0.5s don't count).",
 			func(ctx *ProtocolContext, p agentWaitParams) (agentWaitResult, error) {

@@ -55,6 +55,29 @@ func TestScopedRestyleWalksOnlyParentSubtree(t *testing.T) {
 	}
 }
 
+func TestUnusedInheritedVariableKeepsMeasuredWidgets(t *testing.T) {
+	eng, body, _, _, p1, _, _, _ := scopedFixture(t, `:root{--unused:1px} .consumer{width:var(--unused)}`)
+	before := eng.applied
+	body.SetAttr("style", "--unused:20px")
+	if applied := eng.applied - before; applied != 1 {
+		t.Fatalf("unused inherited variable rebuilt %d widgets, want root only", applied)
+	}
+	// The skipped widgets still inherit the new value when they begin
+	// consuming it after a later DOM mutation.
+	p1.SetClass("consumer")
+	if p1.lastCS.Width != 20 {
+		t.Fatalf("skipped widget kept a stale variable table: width=%g", p1.lastCS.Width)
+	}
+}
+
+func TestInheritedVariableCanCreateGeneratedContent(t *testing.T) {
+	_, body, _, _, p1, _, _, _ := scopedFixture(t, `p::after{content:var(--suffix, none)}`)
+	body.SetAttr("style", `--suffix:"visible"`)
+	if p1.gen().paText != "visible" {
+		t.Fatalf("variable change skipped a previously absent pseudo-element: %q", p1.gen().paText)
+	}
+}
+
 // A descendant selector keyed off an ancestor class re-applies to the
 // whole subtree when the ancestor's class changes.
 func TestScopedRestyleDescendantCascade(t *testing.T) {
@@ -99,14 +122,26 @@ func TestScopedRestyleIndependentScopes(t *testing.T) {
 	}
 }
 
-// A change on the root element (no parent) restyles from the root itself.
+// A change on the root element (no parent) restyles from the root itself,
+// re-matching only what its class can restyle (the descendant
+// invalidation set of .x names p): the root and the four paragraphs, not
+// the sections.
 func TestScopedRestyleRootScope(t *testing.T) {
-	eng, body, _, _, _, _, _, _ := scopedFixture(t, `.x p { color: #ff0000 }`)
+	eng, body, _, _, p1, _, _, p4 := scopedFixture(t, `.x p { color: #ff0000 }`)
 
 	before := eng.styled
 	body.SetClass("x")
-	if walked := eng.styled - before; walked != 7 {
-		t.Fatalf("root change walked %d elements, want all 7", walked)
+	if walked := eng.styled - before; walked != 5 {
+		t.Fatalf("root change walked %d elements, want 5 (root + 4 p)", walked)
+	}
+	for _, p := range []*El{p1, p4} {
+		if c := p.lastCS.Color; c.R < 0.9 {
+			t.Errorf("p color = %+v, want red after .x on the root", c)
+		}
+	}
+	body.SetClass("")
+	if c := p1.lastCS.Color; c.R > 0.5 {
+		t.Errorf("p color = %+v after removing .x, want not red", c)
 	}
 }
 
@@ -194,4 +229,105 @@ func TestStyleAttrRestyleScope(t *testing.T) {
 		t.Fatalf("[style] selector not re-matched: p color %+v", c)
 	}
 	_ = eng2
+}
+
+// Toggling only pointer-events (sites do it on every scroll to suppress
+// hover) retargets hit testing without re-applying any element, so the
+// subtree keeps its measurements and nothing repaints.
+func TestPointerEventsToggleSkipsApply(t *testing.T) {
+	eng, _, s1, _, p1, p2, _, _ := scopedFixture(t, `p { color: #333 }`)
+	before := eng.applied
+	s1.SetAttr("style", "pointer-events: none;")
+	if n := eng.applied - before; n != 0 {
+		t.Fatalf("pointer-events toggle re-applied %d elements, want 0", n)
+	}
+	for _, e := range []*El{s1, p1, p2} {
+		if !e.PointerTransparent() || !e.lastCS.PointerNone {
+			t.Fatalf("%s not pointer-transparent after pointer-events:none", e.tag)
+		}
+	}
+	s1.SetAttr("style", "")
+	if n := eng.applied - before; n != 0 {
+		t.Fatalf("pointer-events reset re-applied %d elements, want 0", n)
+	}
+	if p1.PointerTransparent() || p1.lastCS.PointerNone {
+		t.Fatal("p1 still pointer-transparent after pointer-events reset")
+	}
+	// A visual change in the same attribute still applies.
+	s1.SetAttr("style", "pointer-events: none; color: #f00")
+	if eng.applied == before {
+		t.Fatal("a color change alongside pointer-events was not applied")
+	}
+}
+
+// A pointer-events toggle reaches inheriting descendants without
+// recomputing their cascade, and stops at a descendant that declares its
+// own value.
+func TestPointerEventsToggleSkipsDescendantCascade(t *testing.T) {
+	eng, _, s1, _, p1, p2, _, _ := scopedFixture(t, `p { color: #333 } .own { pointer-events: auto }`)
+	p2.SetClass("own")
+	s1.SetAttr("style", "pointer-events: none;")
+	if !p1.PointerTransparent() || p2.PointerTransparent() {
+		t.Fatalf("p1 transparent=%v (want true), p2 with own auto transparent=%v (want false)",
+			p1.PointerTransparent(), p2.PointerTransparent())
+	}
+	if p1.lastCS.Color != p2.lastCS.Color {
+		t.Fatal("descendant style lost its cascade values")
+	}
+	_ = eng
+}
+
+func TestHasRuleDoesNotWidenUnselectedAttributes(t *testing.T) {
+	eng, _, section, _, p, _, _, _ := scopedFixture(t, `div:has(.selected){color:red}`)
+	before := eng.styled
+	section.SetAttr("style", "height:90px")
+	if got := eng.styled - before; got != 1 {
+		t.Fatalf("unselected style attribute walked %d elements", got)
+	}
+	before = eng.styled
+	p.SetAttr("aria-expanded", "true")
+	if got := eng.styled - before; got != 1 {
+		t.Fatalf("unselected ARIA attribute walked %d elements", got)
+	}
+	p.RemoveAttr("aria-expanded")
+	eng.SetCSS(`div:has([aria-expanded=true]){color:red}`)
+	p.SetAttr("aria-expanded", "true")
+	if section.lastCS.Color.R < .9 {
+		t.Fatal("attribute selected inside :has did not restyle ancestor")
+	}
+}
+
+func TestHasRuleDoesNotWidenOtherSelectedAttributes(t *testing.T) {
+	eng, _, section, _, p, _, _, _ := scopedFixture(t, `div:has([data-other]){color:red}p[data-active]{color:blue}`)
+	before := eng.styled
+	p.SetAttr("data-active", "")
+	if walked := eng.styled - before; walked > 3 {
+		// At most the local parent's walk (invalidation sets keep the
+		// siblings no rule names off it).
+		t.Fatalf("unrelated :has widened local attribute to %d elements", walked)
+	}
+	if p.lastCS.Color.B < .9 {
+		t.Fatal("local attribute selector did not update")
+	}
+	p.SetAttr("data-other", "")
+	if section.lastCS.Color.R < .9 {
+		t.Fatal("attribute used by :has did not restyle ancestors")
+	}
+}
+
+func TestHasRuleClassIdentityInvalidation(t *testing.T) {
+	eng, _, section, _, p, _, _, _ := scopedFixture(t, `div:has(.selected){color:red}.local{background:blue}`)
+	before := eng.styled
+	p.SetClass("local")
+	if got := eng.styled - before; got > 3 {
+		t.Fatalf("unrelated class walked %d elements", got)
+	}
+	p.SetClass("local selected")
+	if section.lastCS.Color.R < .9 {
+		t.Fatal("new class did not invalidate :has ancestor")
+	}
+	p.SetClass("local")
+	if section.lastCS.Color.R > .9 {
+		t.Fatal("removed class did not invalidate :has ancestor")
+	}
 }

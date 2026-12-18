@@ -216,11 +216,11 @@ func TestListMarkerAlignsWithItemText(t *testing.T) {
 func TestListBulletKeepsMarkerString(t *testing.T) {
 	for style, want := range map[string]string{"disc": "•", "circle": "◦", "square": "▪"} {
 		li, _ := renderList(t, style, "ul")
-		if li.marker != want {
-			t.Errorf("list-style-type %q marker string = %q, want %q", style, li.marker, want)
+		if li.gen().marker != want {
+			t.Errorf("list-style-type %q marker string = %q, want %q", style, li.gen().marker, want)
 		}
-		if li.listTag != "ul" {
-			t.Errorf("list-style-type %q listTag = %q, want ul", style, li.listTag)
+		if li.gen().listTag != "ul" {
+			t.Errorf("list-style-type %q listTag = %q, want ul", style, li.gen().listTag)
 		}
 	}
 }

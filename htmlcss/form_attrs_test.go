@@ -137,8 +137,8 @@ func styleOf(t *testing.T, w qui.Widget) *qui.Style {
 		t.Fatalf("widget %T is not an *El", w)
 	}
 	el.ensureBacking()
-	if el.backing != nil {
-		return el.backing.Style()
+	if el.ctl().backing != nil {
+		return el.ctl().backing.Style()
 	}
 	return el.Style()
 }

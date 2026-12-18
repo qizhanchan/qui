@@ -18,6 +18,29 @@ type VectorSource interface {
 	Rasterize(width, height int, tint Color) image.Image
 }
 
+// OnceVectorSource is a VectorSource whose picture is drawn once and not
+// kept: RasterizeInto renders it into dst (zeroed, with its origin at
+// (0,0)) at dst's size. A canvas draws such a source through a pooled
+// bitmap instead of asking for an image the source would keep — for a
+// picture that is replaced before it is drawn again (a mask image a page
+// sets anew every video frame), where a kept bitmap per picture is only
+// garbage.
+type OnceVectorSource interface {
+	VectorSource
+	RasterizeInto(dst *image.RGBA, tint Color)
+}
+
+// RegionVectorSource is a OnceVectorSource that can render part of its
+// picture: RasterizeRegion renders what lies at origin of the picture
+// drawn at w×h into dst (zeroed, its origin at (0,0)), dst's size — a
+// canvas whose clip shows a small part of a large picture rasterizes that
+// part, as Chromium plays a display list back only over the rect a tile
+// needs.
+type RegionVectorSource interface {
+	OnceVectorSource
+	RasterizeRegion(dst *image.RGBA, w, h int, origin image.Point, tint Color)
+}
+
 // DrawVector is a thin shim that forwards to the canvas's own DrawVector
 // method. Kept as a free function for the historical call sites (svg
 // examples, widget helpers, embedded apps) that pre-date DrawVector
@@ -121,6 +144,28 @@ type Canvas interface {
 	DrawVector(src VectorSource, rect Rect, tint Color)
 }
 
+// RoundRectClipper is an optional Canvas capability: clip to a rounded
+// rectangle without the offscreen layer ClipPath needs.
+//
+// ClipPath has to push a layer the size of the clipped box, rasterize a
+// mask over all of it and composite it back — three passes over every
+// pixel of the box, every frame. For a rounded rectangle only the corners
+// need a mask: inside the corner boxes' complement the shape covers its
+// bounds exactly. A rasterizing canvas therefore draws the content
+// straight into its target under a rectangular clip and afterwards blends
+// just the corner pixels back toward what was underneath (Skia's
+// clipRRect, which needs no layer either). Overflow clipping doesn't
+// isolate its content in CSS, so this is also the correct composition.
+//
+// path must be bounds with its corners rounded by the elliptical radii
+// rx, ry (TL, TR, BR, BL; already overlap-scaled): the curve of each
+// corner stays inside its rx×ry box. Like ClipPath, wrap the call in
+// Save/RestoreTo. Canvases that can't take the fast path fall back to
+// ClipPath(path).
+type RoundRectClipper interface {
+	ClipRoundRect(path *Path, bounds Rect, rx, ry [4]float32)
+}
+
 // ClipAware is implemented by Canvas (the state stack carries the
 // current clip). The interface stays exported because external widgets
 // (webview's GL scissor, ScrollView dirty-region short-circuit) use it
@@ -132,6 +177,16 @@ type ClipAware interface {
 	// ClipBoundsLogical is the same clip in LOGICAL coordinates — what
 	// widgets that intersect it against their own Bounds() must use.
 	ClipBoundsLogical() Rect
+}
+
+// CanvasWrapper is implemented by a canvas that wraps another to intercept
+// a few methods (the scroll cache's probe canvases): Unwrap returns the
+// wrapped canvas, so capability probes for optional drawing interfaces —
+// typeset's baseline-anchored shaped lines — still find what the inner
+// canvas implements. A wrapper must not override the drawing a probe
+// reaches through it.
+type CanvasWrapper interface {
+	UnwrapCanvas() Canvas
 }
 
 // Renderer drives per-frame rendering and exposes a canvas.

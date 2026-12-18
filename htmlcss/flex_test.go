@@ -140,3 +140,24 @@ func TestFlexAutoMarginCenter(t *testing.T) {
 		t.Errorf("margin:0 auto centered X=%v, want ~%v", mid.X, wantX)
 	}
 }
+
+// `flex: 1 1 0px; width: 100%` starts from a zero basis: the percentage
+// width is only the basis of an auto basis. GitHub's page layout wrapped
+// its sidebar under the content when the width won.
+func TestFlexZeroBasisIgnoresPercentWidthWhenWrapping(t *testing.T) {
+	_, res := renderWeb(t, `<body style="margin:0"><div style="display:flex;flex-wrap:wrap;width:400px"><div id=c style="flex:1 1 0px;width:100%;min-width:1px;display:flex;flex-direction:column"><div style="width:900px">wide</div></div><div id=p style="flex:0 1 auto;display:flex"><div style="width:100px">pane</div></div></div></body>`)
+	c, p := res.ByID["c"].Bounds(), res.ByID["p"].Bounds()
+	if p.Y != c.Y || c.W != 300 || p.X != 300 {
+		t.Fatalf("content %v, pane %v: want one line, content 300 wide, pane at x 300", c, p)
+	}
+}
+
+// max-height: 0 collapses (an accordion panel); qui's own zero maximum
+// means "none", so the explicit zero must survive.
+func TestExplicitZeroMaxHeightCollapses(t *testing.T) {
+	_, res := renderWeb(t, `<body style="margin:0"><div id=p style="max-height:0;overflow:hidden"><div style="height:200px">panel</div></div><div id=n>next</div></body>`)
+	p, n := res.ByID["p"].Bounds(), res.ByID["n"].Bounds()
+	if p.H > 0.5 || n.Y > 0.5 {
+		t.Fatalf("panel %v, next %v: want a collapsed panel", p, n)
+	}
+}

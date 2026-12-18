@@ -1,6 +1,7 @@
 package widgets
 
 import (
+	"image"
 	"testing"
 
 	. "github.com/qizhanchan/qui"
@@ -102,5 +103,24 @@ func TestTransformedOverlayInvalidatesPaintBounds(t *testing.T) {
 	w.PopOverlay()
 	if got := w.IdleState().DirtyRegion; got != want {
 		t.Fatalf("dirty region after pop = %+v, want %+v", got, want)
+	}
+}
+
+// A box translated farther than its own size, painted through a dirty
+// clip at where it now shows: its background must paint. drawContent runs
+// with the transform already on the canvas, so the clip is in the box's
+// untransformed space — comparing it with the transformed PaintBounds
+// culled the box (a script-driven transition left it invisible).
+func TestTranslatedBoxPaintsInsideDirtyClip(t *testing.T) {
+	box := NewBox(nil)
+	box.Style().Background = Color{R: 0, G: 0, B: 1, A: 1}
+	box.Layout(Rect{X: 0, Y: 0, W: 20, H: 20})
+	box.Transform = &BoxTransform{TX: 100, SX: 1, SY: 1}
+	img := image.NewRGBA(image.Rect(0, 0, 160, 40))
+	c := NewImageCanvas(img)
+	c.ClipRect(Rect{X: 95, Y: 0, W: 40, H: 40})
+	box.Draw(c)
+	if px := img.RGBAAt(110, 10); px.B < 200 {
+		t.Fatalf("translated box not painted under the dirty clip: %v", px)
 	}
 }

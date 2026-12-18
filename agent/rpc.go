@@ -26,7 +26,16 @@ type rpcRequest struct {
 	// Target picks the window for one call without attaching a session
 	// (qui extension; HTTP callers use it, CDP clients attach instead).
 	Target string `json:"target,omitempty"`
+	// MaxBytes is the call's output budget (qui extension, RFC 0008 §3.6):
+	// absent = the transport's default (defaultRPCMaxBytes for one-shot
+	// POST /rpc calls, unlimited on a WebSocket session, so CDP clients
+	// such as the DevTools frontend get whole results); 0 = unlimited.
+	MaxBytes *int `json:"maxBytes,omitempty"`
 }
+
+// defaultRPCMaxBytes is the output budget of a one-shot call that names
+// none: what an agent reads in one go without drowning in it.
+const defaultRPCMaxBytes = 64 << 10
 
 type rpcResponse struct {
 	ID        json.RawMessage
@@ -260,7 +269,7 @@ func (s *Server) dispatch(ctx context.Context, sess *session, req rpcRequest) (a
 		return nil, &qui.ProtocolError{Code: qui.ProtocolMethodNotFound, Reason: "unsupported",
 			Message: fmt.Sprintf("'%s' wasn't found", req.Method), Data: map[string]any{"hint": "GET /json/protocol lists every method"}}
 	}
-	pctx := &qui.ProtocolContext{Context: ctx, Session: sess}
+	pctx := &qui.ProtocolContext{Context: ctx, Session: sess, MaxBytes: budgetFor(sess, req)}
 	if !cmd.AppLevel {
 		w, err := s.windowFor(sess, req.Target)
 		if err != nil {
@@ -268,7 +277,40 @@ func (s *Server) dispatch(ctx context.Context, sess *session, req rpcRequest) (a
 		}
 		pctx.Window = w
 	}
-	return cmd.Call(pctx, req.Params)
+	res, err := cmd.Call(pctx, req.Params)
+	if err != nil && pctx.Window != nil {
+		// Say which window the call ran against, so a failure on the
+		// wrong (default) target reads as such.
+		pe := qui.ProtocolErrorFor(err)
+		if pe.Data == nil {
+			pe.Data = map[string]any{}
+		}
+		if _, ok := pe.Data["target"]; !ok {
+			pe.Data["target"] = pctx.Window.TargetID()
+		}
+		return nil, pe
+	}
+	if err != nil || pctx.MaxBytes <= 0 || cmd.Budgeted || cmd.LargeResult {
+		return res, err
+	}
+	// A command that cannot collapse its own output is held to the budget
+	// whole: refused with its size, never cut mid-structure.
+	if b, merr := json.Marshal(res); merr == nil && len(b) > pctx.MaxBytes {
+		return nil, &qui.ErrTooLarge{Method: req.Method, Bytes: len(b), MaxBytes: pctx.MaxBytes}
+	}
+	return res, nil
+}
+
+// budgetFor is the call's output budget: the request's maxBytes, else the
+// transport default (one-shot calls only).
+func budgetFor(sess *session, req rpcRequest) int {
+	if req.MaxBytes != nil {
+		return max(*req.MaxBytes, 0)
+	}
+	if sess == nil || sess.conn == nil {
+		return defaultRPCMaxBytes
+	}
+	return 0
 }
 
 // windowFor picks the target window: the session's attached target, an
@@ -280,7 +322,9 @@ func (s *Server) windowFor(sess *session, explicit string) (*qui.Window, error) 
 	}
 	wins := s.windows()
 	if id != "" {
-		for _, w := range wins {
+		// A page window (RFC 0005) is addressable by id but never the
+		// default target.
+		for _, w := range append(wins, qui.PageWindows()...) {
 			if w.TargetID() == id {
 				return w, nil
 			}
@@ -291,6 +335,13 @@ func (s *Server) windowFor(sess *session, explicit string) (*qui.Window, error) 
 	case 0:
 		return nil, qui.NewProtocolError("target_closed", "no window is open")
 	case 1:
+		// The window is a shell around one page (q-browser's tab on its
+		// page thread): the page is what a call means (RFC 0008 §3.2). The
+		// chosen target heads every snapshot and rides on every error, and
+		// the shell stays reachable by its id.
+		if pages := wins[0].ShownPageWindows(); len(pages) == 1 {
+			return pages[0], nil
+		}
 		return wins[0], nil
 	}
 	ids := make([]string, 0, len(wins))

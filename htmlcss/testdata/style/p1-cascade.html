@@ -1,0 +1,69 @@
+<!doctype html>
+<html><head><style>
+/* RFC 0006 P1: cascade fixes (merged/01 M6, L1, M3, H2). */
+body { color: rgb(34, 34, 34); }
+
+/* M6: layer order — a later layer beats an earlier one for normal
+   declarations ... */
+@layer base, theme;
+@layer theme { #l1 { color: rgb(0, 128, 0); } }
+@layer base { #l1 { color: rgb(255, 0, 0); } }
+/* ... and the order reverses for !important. */
+@layer base { #l2 { color: rgb(0, 128, 0) !important; } }
+@layer theme { #l2 { color: rgb(255, 0, 0) !important; } }
+/* Any layer's !important beats unlayered !important. */
+#l3 { color: rgb(255, 0, 0) !important; }
+@layer base { #l3 { color: rgb(0, 128, 0) !important; } }
+/* A sublayer ranks below its parent layer's own rules (post-order). */
+@layer outer {
+  #l4 { color: rgb(0, 128, 0); }
+  @layer inner { #l4 { color: rgb(255, 0, 0); } }
+}
+/* Nested names are prefixed: outer.inner is not the top-level inner,
+   which is declared later and so wins. */
+@layer inner { #l5 { color: rgb(0, 128, 0); } }
+@layer outer { @layer inner { #l5 { color: rgb(255, 0, 0); } } }
+/* Dotted names declare the parent first: a.b < a. */
+@layer a.b { #l6 { color: rgb(0, 128, 0) !important; } }
+@layer a { #l6 { color: rgb(255, 0, 0) !important; } }
+/* A sublayer of a later layer still ranks above an earlier layer. */
+@layer first { #l7 { margin-left: 3px; } }
+@layer second.sub { #l7 { margin-left: 9px; } }
+
+/* L1: the UA sheet's !important beats the author's !important
+   (audio:not([controls]) { display: none !important }). */
+audio { display: block !important; }
+
+/* M3: a custom property in a cycle is invalid even when a fallback
+   lets its own substitution finish. */
+#v1 { --a: var(--a, rgb(255, 0, 0)); color: var(--a, rgb(0, 128, 0)); }
+#v2 { --one: var(--two); --two: var(--three, red); --three: var(--one);
+      color: var(--two, rgb(0, 128, 0)); }
+#v3 { --x: var(--y, rgb(0, 0, 255)); color: var(--x); }
+#v4 { --p: var(--q, 3px); --q: var(--p); margin-left: var(--p, 6px); }
+
+/* H2: env() — UA-defined names are 0 on a desktop window, an unknown
+   one takes its fallback, or invalidates the declaration. */
+#e1 { padding-left: max(16px, env(safe-area-inset-left));
+      padding-top: env(safe-area-inset-top, 20px);
+      padding-right: env(not-a-variable, 7px);
+      padding-bottom: calc(env(safe-area-inset-bottom) + 3px);
+      margin-left: env(not-a-variable);
+      margin-top: env(keyboard-inset-height, 9px); }
+#e2 { --gap: env(safe-area-inset-right, 5px); margin-right: calc(var(--gap) + 2px); }
+</style></head><body>
+<div id="l1">layer order</div>
+<div id="l2">important layer order</div>
+<div id="l3">layered important</div>
+<div id="l4">sublayer</div>
+<div id="l5">nested name</div>
+<div id="l6">dotted name</div>
+<div id="l7">later sublayer</div>
+<audio id="au"></audio>
+<div id="v1">self cycle</div>
+<div id="v2">three cycle</div>
+<div id="v3">unset fallback</div>
+<div id="v4">cycle in a fallback</div>
+<div id="e1">env</div>
+<div id="e2">env in a custom property</div>
+</body></html>

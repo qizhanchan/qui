@@ -13,14 +13,27 @@ import (
 	_ "golang.org/x/image/webp"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/qizhanchan/qui"
 	"github.com/qizhanchan/qui/widgets"
 )
 
+// QuirksMode is a document's rendering mode.
+type QuirksMode uint8
+
+const (
+	NoQuirksMode QuirksMode = iota
+	LimitedQuirksMode
+	QuirksModeFull
+)
+
 // Options tune box construction.
 type Options struct {
+	// Web styles the document in web-compatibility mode (Chrome's CSS
+	// semantics) even when SetWebCompat's process default is off.
+	Web bool
 	// BaseDir resolves relative <img src> paths. Empty = current dir.
 	BaseDir string
 	// Window, when set, lets <select> build a real Select widget (which
@@ -29,6 +42,41 @@ type Options struct {
 	// ViewportWidth overrides the width used to evaluate @media queries
 	// (one-shot at parse). 0 → use the Window width, else a desktop default.
 	ViewportWidth float32
+	// ViewportHeight is what vh units resolve against (0 keeps the last
+	// value; vw follows ViewportWidth).
+	ViewportHeight float32
+	// ClassicScrollbarWidth is the width reserved by scrollbar-gutter:stable.
+	// Zero models overlay scrollbars, which consume no layout space.
+	ClassicScrollbarWidth float32
+	// DocumentRoot builds the tree from the <html> element instead of
+	// <body>, the way a browser lays out a whole document: body is an
+	// ordinary block inside it (its UA 8px margin applies) and the root
+	// carries html's own styles. Apps leave it off and treat body as the
+	// window's root.
+	DocumentRoot bool
+	// Quirks is the document's mode (HTML § 13.2.6.4.1, from its DOCTYPE):
+	// in QuirksMode and LimitedQuirksMode a line's strut — the block's own
+	// font and line-height — only counts on lines with text directly in
+	// the block (the quirks spec's line height calculation quirk).
+	Quirks QuirksMode
+	// Resources, when set, loads the document's external images (remote
+	// URLs and anything else the host resolves). See ResourceLoader.
+	Resources ResourceLoader
+	// FontFamilies maps authored family names (lowercase) to host-scoped registrations.
+	FontFamilies map[string]string
+	// ScriptDOM builds the elements that never render — <head>, <script>,
+	// <style>, <meta>, <link>, <title> — as hidden (display:none) elements
+	// too, so a script engine sees the whole document: document.head,
+	// meta tags, JSON data blocks, the running script's own element.
+	// Script and style text is kept verbatim.
+	ScriptDOM bool
+}
+
+// minIsAuto reports a min-width / min-height value of `auto` (the
+// initial value, so also an absent one).
+func minIsAuto(v string) bool {
+	v = strings.TrimSpace(strings.ToLower(v))
+	return v == "" || v == "auto"
 }
 
 // textLikeInline are inline elements whose content folds into the parent
@@ -38,6 +86,10 @@ var textLikeInline = map[string]bool{
 	"small": true, "code": true, "label": true, "u": true, "mark": true,
 	"abbr": true, "sub": true, "sup": true, "a": true, "br": true,
 	"s": true, "del": true, "strike": true, "ins": true,
+	"time": true, "cite": true, "q": true, "dfn": true, "kbd": true,
+	"samp": true, "var": true, "bdi": true, "bdo": true, "data": true,
+	"font": true, "big": true, "tt": true, "nobr": true, "acronym": true,
+	"output": true, "ruby": true, "rt": true, "rp": true,
 }
 
 // inlineVAlignOf maps an element's computed vertical-align to the engine's
@@ -49,10 +101,16 @@ func inlineVAlignOf(cs *ComputedStyle) qui.InlineVAlign {
 	switch strings.ToLower(strings.TrimSpace(cs.raw["vertical-align"])) {
 	case "middle":
 		return qui.InlineMiddle
-	case "top", "text-top":
+	case "-webkit-baseline-middle":
+		return qui.InlineBaselineMiddle
+	case "top":
 		return qui.InlineTop
-	case "bottom", "text-bottom":
+	case "bottom":
 		return qui.InlineBottom
+	case "text-top":
+		return qui.InlineTextTop
+	case "text-bottom":
+		return qui.InlineTextBottom
 	default:
 		return qui.InlineBaseline
 	}
@@ -121,18 +179,6 @@ func decodeDataURIImage(uri string) image.Image {
 // listMarker returns the bullet / number string for a <li>, honoring
 // list-style-type (inherited from the parent list). Empty string means no
 // marker (list-style-type: none, or the li isn't directly inside a list).
-// listStyleFromShorthand extracts the list-style-type keyword from a
-// `list-style` shorthand value (ignoring position / image parts).
-func listStyleFromShorthand(v string) string {
-	for _, f := range strings.Fields(strings.ToLower(v)) {
-		switch f {
-		case "none", "disc", "circle", "square", "decimal":
-			return f
-		}
-	}
-	return ""
-}
-
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if strings.TrimSpace(v) != "" {
@@ -144,24 +190,40 @@ func firstNonEmpty(vals ...string) string {
 
 // chooseLayout maps computed display to a qui layout engine.
 func chooseLayout(cs *ComputedStyle) qui.Layout {
-	if cs.Display == "flex" {
+	if isFlexDisplay(cs.Display) {
 		// column-gap separates items in a row and row-gap the lines a
 		// row wraps into; a column flips them
 		gap, cross := cs.ColumnGap, cs.RowGap
 		if cs.FlexDirection == qui.Vertical {
 			gap, cross = cross, gap
 		}
+		// A column wraps only at a definite height: with an auto one the
+		// container grows to its items (one line), as Chrome lays out
+		// go.dev's `flex-flow: column wrap` menus.
+		wrap := cs.Wrap
+		if wrap && cs.FlexDirection == qui.Vertical && !cs.HasHeight && cs.HeightPct == 0 &&
+			cs.MaxHeight == 0 && cs.MaxHeightPct == 0 &&
+			!(cs.HasTop && cs.HasBottom && (cs.Position == "absolute" || cs.Position == "fixed")) {
+			wrap = false
+		}
 		return qui.FlexLayout{
-			Direction:    cs.FlexDirection,
+			CSSSizing: cs.web, Direction: cs.FlexDirection,
 			Justify:      cs.Justify,
 			AlignItems:   cs.AlignItems,
 			Gap:          gap,
 			CrossGap:     cross,
-			Wrap:         cs.Wrap,
+			Wrap:         wrap,
 			AlignContent: cs.AlignContent,
 		}
 	}
-	return qui.FlowLayout{Align: cs.TextAlign}
+	if n, w := columnDimensions(cs); n > 1 || w > 0 {
+		gap := cs.FontSize
+		if v, ok := cs.raw["column-gap"]; ok && v != "normal" {
+			gap = cs.ColumnGap
+		}
+		return qui.ColumnsLayout{Count: n, Width: w, Gap: gap}
+	}
+	return qui.FlowLayout{Align: cs.physicalTextAlign()}
 }
 
 // --- style application ---
@@ -227,21 +289,64 @@ func applyBox(box *widgets.Box, cs *ComputedStyle, forceContainingBlock bool) {
 		box.Transform = &widgets.BoxTransform{
 			TX: t.tx, TY: t.ty, Rotate: t.rotate, SX: t.sx, SY: t.sy,
 			KX: t.kx, KY: t.ky, Matrix: t.matrix,
-			OX: t.ox, OY: t.oy, HasOrigin: t.hasOrigin,
+			OX: t.ox, OY: t.oy, OXPx: t.oxPx, OYPx: t.oyPx, HasOrigin: t.hasOrigin,
+		}
+		if ops := t.ops; len(ops) > 0 {
+			box.Transform.Resolve = func(w, h float32) qui.Matrix { return resolveTransformOps(ops, w, h) }
+			setResolve3D(box.Transform, ops)
 		}
 	} else {
 		// Reused El: a dropped `transform` must clear, not linger.
 		box.Transform = nil
 	}
+	// perspective / perspective-origin project the children's 3D transforms.
+	box.Perspective, box.HasPerspectiveOrigin = 0, false
+	if v := strings.TrimSpace(cs.raw["perspective"]); v != "" && !strings.EqualFold(v, "none") {
+		if d, ok := parseLength(v, cs.FontSize, 0); ok && d >= 0 {
+			box.Perspective = max(d, 1)
+			if o, ok := parseTransformOrigin(cs.raw["perspective-origin"], cs.FontSize); ok && strings.TrimSpace(cs.raw["perspective-origin"]) != "" {
+				box.PerspectiveOX, box.PerspectiveOY, box.PerspectiveOXPx, box.PerspectiveOYPx = o.fx, o.fy, o.px, o.py
+				box.HasPerspectiveOrigin = true
+			}
+		}
+	}
 	// Reset first (reused El): a dropped `overflow` must stop clipping.
 	box.ClipChildren = cs.OverflowClip
 	box.Filter = cs.Filter // CSS filter: blur()/drop-shadow() (nil clears)
+	box.BackdropFilter = cs.BackdropFilter
+	box.BlendMode = cs.MixBlend
+	applyPositioning(box, cs, forceContainingBlock)
+	applyStacking(box, cs)
+	// A focusable box (:focus styling) is an interactive control — make its
+	// text content non-selectable so a click focuses the box itself rather
+	// than being captured by a selectable child Label.
+	if box.Focus != nil || box.FocusVisible != nil {
+		disableTextSelection(box)
+	}
+}
+
+// positionedBox is what applyPositioning needs from a widget.
+type positionedBox interface {
+	SetViewportPositioning(qui.ViewportPositioning)
+	SetPositionOffset(qui.Point)
+	SetOutOfFlow(bool)
+	SetEstablishesAbsContainingBlock(bool)
+	SetAbsolutePosition(qui.AbsolutePosition)
+}
+
+// applyPositioning maps CSS position + insets onto the box: a relative
+// offset, or out-of-flow placement for absolute / fixed.
+func applyPositioning(box positionedBox, cs *ComputedStyle, forceContainingBlock bool) {
 	// Positioning. Compute the final state first, then commit each controlled
 	// property once. Clearing and re-setting an unchanged absolute position
 	// would otherwise create spurious layout invalidations on every restyle.
 	positionOffset := qui.Point{}
 	outOfFlow := false
-	establishesContainingBlock := forceContainingBlock
+	// A transform or a filter makes the box the containing block of its
+	// absolute (and fixed) descendants, positioned or not (CSS Transforms 1
+	// §2, Filter Effects 1 §4): react.dev's rotated photo cards hang an
+	// `absolute inset-0` shadow layer on themselves.
+	establishesContainingBlock := forceContainingBlock || cs.Transform != nil || cs.Filter != nil
 	absolutePosition := qui.AbsolutePosition{}
 	switch cs.Position {
 	case "relative":
@@ -251,6 +356,30 @@ func applyBox(box *widgets.Box, cs *ComputedStyle, forceContainingBlock bool) {
 			Y: relOffset(cs.HasTop, cs.Top, cs.HasBottom, cs.Bottom),
 		}
 		establishesContainingBlock = true
+	case "sticky":
+		// In flow; a document viewport shifts it while scrolling
+		// (qui.StickyRect) by these insets. A containing block, being
+		// positioned.
+		establishesContainingBlock = true
+		var anchor qui.AnchorSide
+		if cs.HasLeft {
+			absolutePosition.Left, anchor = cs.Left, anchor|qui.AnchorLeft
+		}
+		if cs.HasRight {
+			absolutePosition.Right, anchor = cs.Right, anchor|qui.AnchorRight
+		}
+		if cs.HasTop {
+			absolutePosition.Top, anchor = cs.Top, anchor|qui.AnchorTop
+		}
+		if cs.HasBottom {
+			absolutePosition.Bottom, anchor = cs.Bottom, anchor|qui.AnchorBottom
+		}
+		// Percentages resolve against the sticky view rectangle (the
+		// scrollport), in qui.StickyRect: GitHub's PR header is
+		// `sticky; top: -100%` — it scrolls away, not pins at 0.
+		absolutePosition.TopPct, absolutePosition.RightPct = cs.InsetPct[0], cs.InsetPct[1]
+		absolutePosition.BottomPct, absolutePosition.LeftPct = cs.InsetPct[2], cs.InsetPct[3]
+		absolutePosition.Anchor = anchor
 	case "absolute", "fixed":
 		// Out of flow; positioned relative to the nearest positioned ancestor
 		// (Container.layoutAbsoluteDescendants). Being positioned, it is also a
@@ -281,17 +410,87 @@ func applyBox(box *widgets.Box, cs *ComputedStyle, forceContainingBlock bool) {
 		absolutePosition.BottomPct, absolutePosition.LeftPct = cs.InsetPct[2], cs.InsetPct[3]
 		absolutePosition.WidthPct, absolutePosition.HeightPct = cs.WidthPct, cs.HeightPct
 		absolutePosition.Anchor = anchor
+		absolutePosition.InlineStatic = cs.InlineStatic
+		cbRTL := cs.ParentDirection == "rtl"
+		absolutePosition.RTL = cbRTL
+		flipX, flipY := cs.selfStartFlips()
+		absolutePosition.JustifySelf, absolutePosition.JustifyOverflow = absSelfAlign(cs.JustifySelfValue, true, cbRTL, flipX)
+		absolutePosition.AlignSelf, absolutePosition.AlignOverflow = absSelfAlign(cs.raw["align-self"], false, cbRTL, flipY)
+		if cs.GridStaticAlign != "" && anchor&(qui.AnchorTop|qui.AnchorBottom) == 0 {
+			// At its static position (no block insets): aligned as the
+			// grid's items are, and like a grid item not kept inside the
+			// area when it is larger (Chrome centers a 40px box on an 8px
+			// track).
+			a, ov := absSelfAlign(cs.GridStaticAlign, false, cbRTL, flipY)
+			if ov == qui.OverflowAlignDefault {
+				ov = qui.OverflowAlignUnsafe
+			}
+			absolutePosition.AlignSelf, absolutePosition.AlignOverflow = a, ov
+		}
 	}
+	vpp := qui.ViewportNone
+	switch cs.Position {
+	case "fixed":
+		vpp = qui.ViewportFixed
+	case "sticky":
+		vpp = qui.ViewportSticky
+	}
+	box.SetViewportPositioning(vpp)
 	box.SetPositionOffset(positionOffset)
 	box.SetOutOfFlow(outOfFlow)
 	box.SetEstablishesAbsContainingBlock(establishesContainingBlock)
 	box.SetAbsolutePosition(absolutePosition)
-	// A focusable box (:focus styling) is an interactive control — make its
-	// text content non-selectable so a click focuses the box itself rather
-	// than being captured by a selectable child Label.
-	if box.Focus != nil || box.FocusVisible != nil {
-		disableTextSelection(box)
+}
+
+// absSelfAlign resolves an absolutely positioned box's justify-self
+// (inline, horizontal) or align-self to a physical qui.SelfAlign
+// (css-align-3 §6.1, §6.2): auto is normal; start / end follow the
+// containing block's direction, self-start / self-end the box's own; the
+// baselines fall back to the containing block's start / end.
+func absSelfAlign(v string, inline, cbRTL, selfFlip bool) (qui.SelfAlign, qui.OverflowAlign) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	ov := qui.OverflowAlignDefault
+	switch {
+	case strings.HasPrefix(v, "safe "):
+		ov, v = qui.OverflowAlignSafe, strings.TrimSpace(v[5:])
+	case strings.HasPrefix(v, "unsafe "):
+		ov, v = qui.OverflowAlignUnsafe, strings.TrimSpace(v[7:])
 	}
+	start, end := qui.SelfAlignStart, qui.SelfAlignEnd
+	sides := func(rtl bool) (qui.SelfAlign, qui.SelfAlign) {
+		if inline && rtl {
+			return end, start
+		}
+		return start, end
+	}
+	cbStart, cbEnd := sides(cbRTL)
+	selfStart, selfEnd := start, end
+	if selfFlip {
+		selfStart, selfEnd = end, start
+	}
+	switch v {
+	case "center":
+		return qui.SelfAlignCenter, ov
+	case "stretch":
+		return qui.SelfAlignStretch, ov
+	case "start", "flex-start", "baseline", "first baseline":
+		return cbStart, ov
+	case "end", "flex-end", "last baseline":
+		return cbEnd, ov
+	case "self-start":
+		return selfStart, ov
+	case "self-end":
+		return selfEnd, ov
+	case "left":
+		if inline {
+			return start, ov
+		}
+	case "right":
+		if inline {
+			return end, ov
+		}
+	}
+	return qui.SelfAlignNormal, ov
 }
 
 // relOffset resolves a relative-position axis offset: the start side
@@ -364,7 +563,8 @@ func defaultButtonStates(cs *ComputedStyle) (hover, active *qui.Style) {
 // relative to the resting style base.
 func boxDecorationsDiffer(base, v *ComputedStyle) bool {
 	return v.HasBackground != base.HasBackground || v.Background != base.Background ||
-		v.BorderWidth != base.BorderWidth || v.BorderColor != base.BorderColor ||
+		(v.BorderWidth != base.BorderWidth || ((v.BorderWidth > 0 || base.BorderWidth > 0) && v.BorderColor != base.BorderColor)) ||
+		v.SideWidths != base.SideWidths || ((v.HasSideBorders || base.HasSideBorders) && v.SideColors != base.SideColors) ||
 		v.Radius != base.Radius
 }
 
@@ -448,6 +648,7 @@ func applyCommonStyle(st *qui.Style, cs *ComputedStyle) {
 	// the CONTENT box, so add padding+border to reach the outer box that
 	// qui.Style.Width/Height denote. border-box adds nothing (already outer).
 	extraH, extraV := cs.boxSizingExtra()
+	st.WidthSet, st.HeightSet = cs.HasWidth, cs.HasHeight
 	if cs.HasWidth {
 		st.Width = cs.Width + extraH
 	}
@@ -459,11 +660,35 @@ func applyCommonStyle(st *qui.Style, cs *ComputedStyle) {
 	// border compensation the absolute sizes get above.
 	st.WidthPct = cs.WidthPct
 	st.HeightPct = cs.HeightPct
-	st.PctExtra = qui.Size{W: extraH, H: extraV}
+	st.PctExtra = qui.Size{W: extraH + cs.WidthPctOffset, H: extraV + cs.HeightPctOffset}
+	st.AspectRatio, st.AspectBorderBox = cs.AspectRatio, cs.BoxSizing == "border-box"
 	st.MarginLeftAuto = cs.MarginLeftAuto
 	st.MarginRightAuto = cs.MarginRightAuto
 	st.MarginTopAuto = cs.MarginTopAuto
 	st.MarginBottomAuto = cs.MarginBottomAuto
+	st.Float, st.Clear = qui.FloatNone, qui.ClearNone
+	switch cs.Float {
+	case "left":
+		st.Float = qui.FloatLeft
+	case "right":
+		st.Float = qui.FloatRight
+	}
+	switch cs.Clear {
+	case "left":
+		st.Clear = qui.ClearLeft
+	case "right":
+		st.Clear = qui.ClearRight
+	case "both":
+		st.Clear = qui.ClearBoth
+	}
+	st.NewFormattingContext = cs.newFormattingContext()
+	// Web-compat: a flex item's min-width/min-height of `auto` is its
+	// content size (scroll containers' is 0).
+	st.FlexAutoMinWidth, st.FlexAutoMinHeight = false, false
+	if cs.web && !cs.OverflowScroll && !cs.OverflowClip {
+		st.FlexAutoMinWidth = minIsAuto(cs.rawIn("min-width"))
+		st.FlexAutoMinHeight = minIsAuto(cs.rawIn("min-height"))
+	}
 	if cs.MinWidth > 0 {
 		st.MinWidth = cs.MinWidth + extraH
 	}
@@ -482,6 +707,18 @@ func applyCommonStyle(st *qui.Style, cs *ComputedStyle) {
 	st.MinHeightPct = cs.MinHeightPct
 	st.MaxWidthPct = cs.MaxWidthPct
 	st.MaxHeightPct = cs.MaxHeightPct
+	// PctExtra carries width / height's own calc offset: min / max take
+	// theirs instead.
+	st.MinWidthPctOffset = cs.MinWidthPctOffset - cs.WidthPctOffset
+	st.MaxWidthPctOffset = cs.MaxWidthPctOffset - cs.WidthPctOffset
+	st.MinHeightPctOffset = cs.minHeightPctOffset - cs.HeightPctOffset
+	st.MaxHeightPctOffset = cs.maxHeightPctOffset - cs.HeightPctOffset
+	// Chrome's table algorithm determines a cell's used width; max-width
+	// must not shrink that cell inside the column after tracks are solved.
+	// Doing so also wraps its text at the smaller cap and inflates rows.
+	if cs.web && cs.Display == "table-cell" {
+		st.MaxWidth, st.MaxWidthPct = 0, 0
+	}
 	// Flex sizing is reset every restyle — El instances are reused across
 	// renders (and across conditionally-swapped subtrees), so a dropped
 	// flex-grow / flex-basis / align-self must clear rather than linger.
@@ -494,8 +731,15 @@ func applyCommonStyle(st *qui.Style, cs *ComputedStyle) {
 	// non-shrink 0 case) and order go through the FlexItem interface, which
 	// Style can't express (Shrink==0 collapses with "unset" → CSS default 1).
 	st.AlignSelf = cs.AlignSelf
+	st.JustifySelf = cs.JustifySelf
 	if cs.HasFlexBasis {
 		st.Basis = cs.FlexBasis
+	}
+	st.BasisPct, st.BasisExtra, st.BasisExtraV = cs.FlexBasisPct, 0, 0
+	if cs.FlexBasisPct > 0 {
+		// flex-basis sizes the content box like width does (content-box).
+		st.BasisExtra = cs.FlexBasisPctOffset + extraH
+		st.BasisExtraV = cs.FlexBasisPctOffset + extraV
 	}
 	st.BasisAuto = cs.FlexBasisAuto
 	if cs.HasShadow {
@@ -558,6 +802,7 @@ func applyControlColors(w qui.Widget, cs *ComputedStyle, native **qui.StateStyle
 			c.HoverStyle = &st
 		}
 	case *widgets.Select:
+		c.NoAppearance = cs.raw["appearance"] == "none" || cs.raw["-webkit-appearance"] == "none"
 		if cs.HasColor {
 			qui.UpdateStyle(c, func(style *qui.Style) { style.Foreground = cs.Color })
 		}
@@ -776,6 +1021,7 @@ func applyTextStyle(lbl *widgets.Label, text string, cs *ComputedStyle, o textLa
 		text = transformText(text, cs.TextTransform)
 	}
 	lbl.SetText(text)
+	lbl.TextShadows = cs.TextShadows
 	qui.UpdateStyle(lbl, func(st *qui.Style) {
 		st.Foreground = cs.Color
 		st.Font = fontFrom(cs)
@@ -792,12 +1038,14 @@ func applyTextStyle(lbl *widgets.Label, text string, cs *ComputedStyle, o textLa
 		}
 	})
 	p := lbl.Paragraph
+	p.CSSBaseline = cs.web
 	p.Wrap = !cs.NoWrap && !o.noWrap
 	// CSS default is overflow-wrap:normal — a word with no break opportunity
 	// overflows. The native Label default is the opposite (always break), so
 	// this must be set on every restyle, not only when BreakWord is on.
 	p.BreakLongWords = cs.BreakWord
-	p.Align = cs.TextAlign
+	p.Align = cs.resolvedTextAlign()
+	p.Direction = cs.paragraphDirection()
 	p.Decoration = cs.decoration()
 	p.DecorationPaint = cs.decorationPaint()
 	if cs.Ellipsis {
@@ -809,7 +1057,7 @@ func applyTextStyle(lbl *widgets.Label, text string, cs *ComputedStyle, o textLa
 	if cs.LineHeight > 0 {
 		p.LineHeightScale = cs.LineHeight
 	}
-	p.FirstIndent = cs.TextIndent
+	p.FirstIndent, p.FirstIndentPercent = cs.TextIndent, cs.TextIndentPct
 	if p == lbl.Paragraph {
 		return
 	}
@@ -817,26 +1065,42 @@ func applyTextStyle(lbl *widgets.Label, text string, cs *ComputedStyle, o textLa
 	layoutChanged := p.Wrap != lbl.Paragraph.Wrap || p.BreakLongWords != lbl.Paragraph.BreakLongWords ||
 		p.Align != lbl.Paragraph.Align || p.Ellipsis != lbl.Paragraph.Ellipsis ||
 		p.MaxLines != lbl.Paragraph.MaxLines || p.LineHeightScale != lbl.Paragraph.LineHeightScale ||
-		p.FirstIndent != lbl.Paragraph.FirstIndent || p.Direction != lbl.Paragraph.Direction
+		p.FirstIndent != lbl.Paragraph.FirstIndent || p.FirstIndentPercent != lbl.Paragraph.FirstIndentPercent ||
+		p.Direction != lbl.Paragraph.Direction ||
+		p.CSSBaseline != lbl.Paragraph.CSSBaseline
 	lbl.Paragraph = p
 	if layoutChanged {
 		lbl.InvalidateLayout()
 	} else if win := lbl.Window(); win != nil {
-		win.InvalidateRect(qui.PaintBoundsInWindow(lbl))
+		win.InvalidateRect(qui.DamageBoundsInWindow(lbl))
 	}
 }
 
 // --- helpers ---
 
+// zeroFontSize stands for a computed font-size of 0. The text layer reads
+// a zero size as "unspecified" (its 14px default), but `font-size: 0` is a
+// real size (css-fonts-4 §2.5) — the usual way to collapse the whitespace
+// between inline-blocks — so it shapes at a size far below a device pixel.
+const zeroFontSize = 1.0 / 1024
+
 func fontFrom(cs *ComputedStyle) qui.Font {
+	size := cs.FontSize
+	if size <= 0 {
+		size = zeroFontSize
+	}
 	return qui.Font{
 		Family:        cs.FontFamily,
-		Size:          cs.FontSize,
+		Fallbacks:     cs.fallbackList(),
+		Size:          size,
 		Weight:        cs.FontWeight,
 		Italic:        cs.Italic,
 		LetterSpacing: cs.LetterSpacing,
 		WordSpacing:   cs.WordSpacing,
 		Features:      cs.FontFeatures(),
+		Variations:    cs.FontVariationMap(),
+		SmallCaps:     cs.SmallCaps && cs.NoSynthesis&qui.SynthesisSmallCaps == 0,
+		NoSynthesis:   cs.NoSynthesis,
 	}
 }
 
@@ -844,6 +1108,19 @@ func fontFrom(cs *ComputedStyle) qui.Font {
 // into a single Label (all children are text / text-like inline).
 // textContent returns the concatenated descendant text.
 func textContent(n *Node) string {
+	// A <style>, a <script>, a <td> of one line: the one text node's own
+	// string, not a copy of it (megabytes for an inlined sheet).
+	switch len(n.Children) {
+	case 0:
+		if n.Type == TextNode {
+			return n.Text
+		}
+		return ""
+	case 1:
+		if c := n.Children[0]; c.Type == TextNode {
+			return c.Text
+		}
+	}
 	var sb strings.Builder
 	var walk func(*Node)
 	walk = func(x *Node) {
@@ -861,7 +1138,9 @@ func textContent(n *Node) string {
 
 // collapseText collapses runs of whitespace to single spaces and trims.
 func collapseText(s string) string {
-	return strings.TrimSpace(strings.Join(strings.Fields(s), " "))
+	// Only HTML's ASCII white space collapses: a no-break space (U+00A0)
+	// or an ideographic space is content (CSS Text § 4.1.1).
+	return strings.Join(strings.FieldsFunc(s, func(r rune) bool { return r < 0x80 && isSpace(byte(r)) }), " ")
 }
 
 // collapseFor applies the element's white-space rule to its text content:
@@ -886,6 +1165,44 @@ func collapseFor(s string, cs *ComputedStyle) string {
 	}
 }
 
+// collapseInlineFor applies an inline text piece's white-space rule:
+// pre / pre-wrap keep it verbatim, pre-line keeps its newlines (segment
+// breaks) and collapses the spaces around them, and everything else
+// collapses (css-text-3 §white-space-phase-1).
+func collapseInlineFor(s string, cs *ComputedStyle) string {
+	switch {
+	case cs != nil && cs.PreserveWS:
+		return s
+	case cs != nil && cs.PreserveNL:
+		return collapsePreLine(s)
+	}
+	return collapseInline(s)
+}
+
+// collapsePreLine is white-space: pre-line for an inline piece: every
+// newline stays a forced break, the spaces and tabs next to it are
+// removed, other space runs collapse to one space, and a space at the
+// piece's start or end is kept (as collapseInline keeps it) as the gap to
+// the neighbouring piece.
+func collapsePreLine(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	lines := strings.Split(s, "\n")
+	for i, ln := range lines {
+		c := collapseInline(ln)
+		if ln == "" {
+			c = ""
+		}
+		if i > 0 {
+			c = strings.TrimLeft(c, " ")
+		}
+		if i < len(lines)-1 {
+			c = strings.TrimRight(c, " ")
+		}
+		lines[i] = c
+	}
+	return strings.Join(lines, "\n")
+}
+
 // collapseInline collapses whitespace runs to a single space but keeps a
 // leading/trailing space when present — this preserves the word gaps
 // between adjacent inline pieces ("text <a>link</a> more") that a full
@@ -896,7 +1213,9 @@ func collapseInline(s string) string {
 	}
 	leading := isSpace(s[0])
 	trailing := isSpace(s[len(s)-1])
-	core := strings.Join(strings.Fields(s), " ")
+	// Only ASCII white space collapses (as in collapseText): a no-break
+	// space is content — editors type U+00A0 to keep a trailing space.
+	core := strings.Join(strings.FieldsFunc(s, func(r rune) bool { return r < 0x80 && isSpace(byte(r)) }), " ")
 	if core == "" {
 		return " " // whitespace-only node → a single separating space
 	}
@@ -920,4 +1239,45 @@ func findTag(n *Node, tag string) *Node {
 		}
 	}
 	return nil
+}
+
+// applyStacking marks positioned boxes and the boxes that form a stacking
+// context, so painting and hit testing layer them (widgets/stacking.go).
+func applyStacking(box *widgets.Box, cs *ComputedStyle) {
+	switch cs.Position {
+	case "relative", "absolute", "fixed", "sticky":
+		box.Positioned = true
+	default:
+		// A flex / grid item with a z-index stacks like a positioned box
+		// (go.dev's static header, z-index: 10 in a flex body, keeps its
+		// menus above the page).
+		box.Positioned = cs.ZIndexItem && cs.ZIndexSet
+	}
+	op := cs.Opacity
+	box.StackingContext = box.Positioned && cs.ZIndexSet ||
+		cs.Position == "fixed" || cs.Position == "sticky" ||
+		// Any opacity below 1, 0 included, makes a stacking context
+		// (css-color-4 §11.2).
+		(cs.HasOpacity && op < 1) || cs.Transform != nil || cs.Filter != nil ||
+		cs.ClipPath != nil || cs.Mask != nil || cs.BackdropFilter != nil || cs.MixBlend != qui.BlendSrcOver ||
+		strings.EqualFold(strings.TrimSpace(cs.raw["isolation"]), "isolate")
+}
+
+func columnDimensions(cs *ComputedStyle) (int, float32) {
+	count, width := cs.raw["column-count"], cs.raw["column-width"]
+	for _, t := range strings.Fields(cs.raw["columns"]) {
+		if _, err := strconv.Atoi(t); err == nil {
+			if count == "" {
+				count = t
+			}
+		} else if t != "auto" && width == "" {
+			width = t
+		}
+	}
+	n, err := strconv.Atoi(count)
+	if err != nil || n < 1 || n > 1000 {
+		n = 0
+	}
+	w, _ := parseLength(width, cs.FontSize, 0)
+	return n, max(w, 0)
 }

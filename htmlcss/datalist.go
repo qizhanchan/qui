@@ -80,7 +80,7 @@ func findDatalist(n *Node, id string) *Node {
 // the programmatic equivalent of pointing `list` at a `<datalist>`. Pass nil
 // to turn autocompletion off.
 func (e *El) SetSuggestions(items []string) {
-	e.suggestions = items
+	e.ctlMut().suggestions = items
 	if len(items) == 0 {
 		e.closeSuggestions()
 	}
@@ -104,24 +104,28 @@ func matchSuggestions(items []string, typed string) []string {
 }
 
 // suggestOpen reports whether the suggestion popup is currently showing.
-func (e *El) suggestOpen() bool { return e.suggestPopup != nil }
+func (e *El) suggestOpen() bool { return e.ctl().suggestPopup != nil }
 
 // refreshSuggestions re-filters and re-shows the popup for the current text.
 // Called from the field's change handler, so it tracks every keystroke,
 // paste and IME commit. A filter that matches nothing closes the popup rather
 // than showing an empty box.
 func (e *El) refreshSuggestions(typed string) {
-	if len(e.suggestions) == 0 || e.suggestApplying {
+	if len(e.ctl().suggestions) == 0 || e.ctl().suggestApplying {
 		return
 	}
-	matches := matchSuggestions(e.suggestions, typed)
+	matches := matchSuggestions(e.ctl().suggestions, typed)
 	if len(matches) == 0 {
 		e.closeSuggestions()
 		return
 	}
-	e.suggestMatches = matches
-	e.suggestIdx = -1 // nothing highlighted until the user arrows into the list
-	e.suggestOff = 0  // a new filter starts at the top
+	e.ctlMut().suggestMatches = matches
+	if e.ctl().suggestIdx != -1 {
+		e.ctlMut().suggestIdx = -1
+	} // nothing highlighted until the user arrows into the list
+	if e.ctl().suggestOff != 0 {
+		e.ctlMut().suggestOff = 0
+	} // a new filter starts at the top
 	e.showSuggestions()
 }
 
@@ -133,7 +137,7 @@ func (e *El) showSuggestions() {
 	if win == nil && e.engine != nil {
 		win = e.engine.opts.Window
 	}
-	if win == nil || len(e.suggestMatches) == 0 {
+	if win == nil || len(e.ctl().suggestMatches) == 0 {
 		return
 	}
 	e.closeSuggestions()
@@ -152,14 +156,14 @@ func (e *El) showSuggestions() {
 	// field's retained bounds are in content coordinates, and the popup is a
 	// window-level overlay.
 	anchor := qui.InteractionBoundsOf(e)
-	if in, ok := e.backing.(*widgets.Input); ok {
+	if in, ok := e.ctl().backing.(*widgets.Input); ok {
 		if b := qui.InteractionBoundsOf(in); b.W > 0 {
 			anchor = b
 		}
 	}
 
 	var current qui.Widget
-	for i, match := range e.suggestMatches {
+	for i, match := range e.ctl().suggestMatches {
 		idx, value := i, match
 		// Rows are flat list items, not buttons: rebuild States so the
 		// default button chrome (border + radius + fill) is gone and only the
@@ -170,7 +174,7 @@ func (e *El) showSuggestions() {
 			Foreground: pal.Text,
 			Padding:    qui.Insets{Top: 5, Right: 10, Bottom: 5, Left: 10},
 		}
-		if idx == e.suggestIdx {
+		if idx == e.ctl().suggestIdx {
 			flat.Background = highlight
 			current = row
 		}
@@ -199,12 +203,16 @@ func (e *El) showSuggestions() {
 	popup := widgets.NewPopup(list)
 	popup.MaxSize = qui.Size{W: w, H: budget}
 	popup.ShowAt(win, max(min(anchor.X, winSize.W-w), 0), y)
-	popup.OnClose = func() { e.suggestPopup = nil }
-	e.suggestPopup = popup
+	popup.OnClose = func() {
+		if e.ctl().suggestPopup != nil {
+			e.ctlMut().suggestPopup = nil
+		}
+	}
+	e.ctlMut().suggestPopup = popup
 	if popup.Scrolls() {
 		// Keep the offset across rebuilds (each ↑/↓ rebuilds the list) and
 		// bring the highlighted row into view.
-		popup.ScrollTo(e.suggestOff)
+		popup.ScrollTo(e.ctl().suggestOff)
 		if current != nil {
 			popup.ScrollChildIntoView(current)
 		}
@@ -237,12 +245,14 @@ func suggestPlaceY(winH, top, bottom, natH float32) (y, budget float32) {
 
 // closeSuggestions dismisses the popup if it is showing.
 func (e *El) closeSuggestions() {
-	if e.suggestPopup == nil {
+	if e.ctl().suggestPopup == nil {
 		return
 	}
-	p := e.suggestPopup
-	e.suggestPopup = nil
-	e.suggestOff = p.ScrollOffset()
+	p := e.ctl().suggestPopup
+	if e.ctl().suggestPopup != nil {
+		e.ctlMut().suggestPopup = nil
+	}
+	e.ctlMut().suggestOff = p.ScrollOffset()
 	p.OnClose = nil
 	p.Close()
 }
@@ -256,12 +266,16 @@ func (e *El) closeSuggestions() {
 // suggestApplying suppresses only the re-filter that the change wrapper
 // triggers, which would otherwise reopen the popup on the committed value.
 func (e *El) applySuggestion(value string) {
-	e.suggestApplying = true
+	if e.ctl().suggestApplying != true {
+		e.ctlMut().suggestApplying = true
+	}
 	e.SetInputValue(value)
-	if in, ok := e.backing.(*widgets.Input); ok {
+	if in, ok := e.ctl().backing.(*widgets.Input); ok {
 		in.NotifyTextChanged()
 	}
-	e.suggestApplying = false
+	if e.ctl().suggestApplying != false {
+		e.ctlMut().suggestApplying = false
+	}
 	e.closeSuggestions()
 }
 
@@ -278,7 +292,7 @@ func (e *El) handleSuggestKey(ke qui.KeyEvent) bool {
 	// ↓ with a closed list opens it (browser behavior), provided the field
 	// has suggestions to offer.
 	if !e.suggestOpen() {
-		if ke.Key == qui.KeyDown && len(e.suggestions) > 0 && e.inputHasFocus() {
+		if ke.Key == qui.KeyDown && len(e.ctl().suggestions) > 0 && e.inputHasFocus() {
 			e.refreshSuggestions(e.inputText())
 			return e.suggestOpen()
 		}
@@ -292,8 +306,8 @@ func (e *El) handleSuggestKey(ke qui.KeyEvent) bool {
 		e.moveSuggestion(-1)
 		return true
 	case qui.KeyEnter:
-		if e.suggestIdx >= 0 && e.suggestIdx < len(e.suggestMatches) {
-			e.applySuggestion(e.suggestMatches[e.suggestIdx])
+		if e.ctl().suggestIdx >= 0 && e.ctl().suggestIdx < len(e.ctl().suggestMatches) {
+			e.applySuggestion(e.ctl().suggestMatches[e.ctl().suggestIdx])
 			return true
 		}
 		// Nothing highlighted: close and let the field handle Enter (submit).
@@ -309,32 +323,32 @@ func (e *El) handleSuggestKey(ke qui.KeyEvent) bool {
 // moveSuggestion walks the highlight, wrapping at both ends, and rebuilds the
 // popup so the new row is the one tinted.
 func (e *El) moveSuggestion(delta int) {
-	n := len(e.suggestMatches)
+	n := len(e.ctl().suggestMatches)
 	if n == 0 {
 		return
 	}
-	next := e.suggestIdx + delta
+	next := e.ctl().suggestIdx + delta
 	switch {
 	case next < 0:
 		next = n - 1
 	case next >= n:
 		next = 0
 	}
-	e.suggestIdx = next
+	e.ctlMut().suggestIdx = next
 	e.showSuggestions()
 }
 
 // inputText / inputHasFocus read the backing field, which is where a text
 // input's value and focus actually live.
 func (e *El) inputText() string {
-	if in, ok := e.backing.(*widgets.Input); ok {
+	if in, ok := e.ctl().backing.(*widgets.Input); ok {
 		return in.Text
 	}
 	return ""
 }
 
 func (e *El) inputHasFocus() bool {
-	if in, ok := e.backing.(*widgets.Input); ok {
+	if in, ok := e.ctl().backing.(*widgets.Input); ok {
 		return in.Focused()
 	}
 	return false

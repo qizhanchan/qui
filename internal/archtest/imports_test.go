@@ -25,43 +25,59 @@ var allowed = map[string][]string{
 	"": {"internal/gfx", "internal/typeset", "internal/render", "internal/platform/..."},
 
 	// The internal layers, bottom up.
-	"internal/gfx":          {},
-	"internal/typeset":      {"internal/gfx", "internal/platform/contract", "internal/platform/macos"},
-	"internal/render":       {"internal/gfx", "internal/typeset", "internal/wgpu"},
-	"internal/wgpu":         {},
+	"internal/gfx":     {},
+	"internal/typeset": {"internal/gfx", "internal/platform/contract", "internal/platform/macos", "third_party/typesetting/..."},
+	"internal/render":  {"internal/gfx", "internal/typeset", "internal/wgpu", "third_party/typesetting/..."},
+	"internal/wgpu":    {},
+	// vraster is the sparse-strip vector rasterizer and scene encoding
+	// (docs/rfc/0011-svg-rebuild.zh.md): self-contained, so a GPU backend
+	// and the CPU one consume the same strips.
+	"internal/vraster":      {},
 	"internal/platform/...": {"internal/platform/..."},
 	"internal/archtest":     {},
 
 	// Exporters build on the internal layers directly.
-	"pdf": {"internal/gfx", "internal/typeset", "internal/platform/macos"},
-	"svg": {"", "internal/gfx", "internal/typeset"},
+	"pdf": {"internal/gfx", "internal/typeset", "internal/platform/macos", "third_party/typesetting/..."},
+	"svg": {"", "internal/gfx", "internal/typeset", "internal/vraster"},
 	// gpu is the public face of the WebGPU binding (docs/rfc/0003-webgpu.zh.md).
 	"gpu": {"internal/wgpu"},
 
 	// Everything else goes through root's public API.
-	"widgets":          {""},
-	"reactive":         {""},
-	"reactive/html":    {"", "reactive", "htmlcss", "widgets"},
-	"htmlcss":          {"", "svg", "widgets"},
-	"scene3d":          {"", "widgets", "gpu"},
-	"icons":            {"svg"},
-	"i18n":             {""},
-	"anim":             {""},
-	"fonts/...":        {""},
-	"webview":          {""},
-	"graphs":           {},
-	"graphs/chart":     {"", "graphs"},
-	"graphs/diagram":   {"", "pdf", "svg"},
-	"physics":          {},
-	"physics/...":      {"physics"},
-	"media":            {"", "media/internal/..."},
-	"media/...":        {"media/internal/..."},
-	"agent":            {"", "agent/internal/..."},
-	"agent/...":        {"agent/internal/..."},
-	"cmd/...":          nil, // binaries and examples may import anything
-	"examples/...":     nil,
-	"tools/...":        nil,
-	"graphs/*/cmd/...": nil,
+	"widgets":        {""},
+	"reactive":       {""},
+	"reactive/html":  {"", "reactive", "htmlcss", "widgets"},
+	"htmlcss":        {"", "svg", "widgets", "htmlcss/internal/..."},
+	"scene3d":        {"", "widgets", "gpu"},
+	"icons":          {"svg"},
+	"i18n":           {""},
+	"anim":           {""},
+	"fonts/...":      {""},
+	"webview":        {""},
+	"graphs":         {},
+	"graphs/chart":   {"", "graphs"},
+	"graphs/diagram": {"", "pdf", "svg"},
+	"physics":        {},
+	"physics/...":    {"physics"},
+	"media":          {"", "media/internal/..."},
+	"media/...":      {"media/internal/..."},
+	// htmlmedia renders <video> / <audio> in htmlcss on top of media.
+	"media/htmlmedia":  {"", "htmlcss", "media", "widgets", "svg"},
+	"htmlcss/canvas2d": {"", "htmlcss", "svg"},
+	// RFC 0006 selector parser: a leaf; minitok is its test-only tokenizer.
+	"htmlcss/internal/selector":         {"htmlcss/internal/csssyntax"},
+	"htmlcss/internal/selector/minitok": {"htmlcss/internal/selector"},
+	// htmlcss's other engine layers (css-syntax, property table, value
+	// grammar): leaves that import, at most, each other.
+	"htmlcss/internal/...": {"htmlcss/internal/..."},
+	"agent":                {"", "agent/internal/..."},
+	"agent/...":            {"agent/internal/..."},
+	// Our maintained copy of github.com/go-text/typesetting (ORIGIN.md):
+	// self-contained, imported only by the text layers above.
+	"third_party/typesetting/...": {"third_party/typesetting/..."},
+	"cmd/...":                     nil, // binaries and examples may import anything
+	"examples/...":                nil,
+	"tools/...":                   nil,
+	"graphs/*/cmd/...":            nil,
 }
 
 // configs are the environments whose build-tagged imports are checked.

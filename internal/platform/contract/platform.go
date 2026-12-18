@@ -266,6 +266,21 @@ type Surface interface {
 	Present()
 }
 
+// VsyncSource is the optional display-refresh clock of a Surface: the
+// timing of the display's latest refresh, as a display link reports it.
+// The engine times frames on this grid (a browser's BeginFrame time) and
+// presents at most one frame per refresh; without it, frames are timed on
+// a clock learned from the gaps between them.
+type VsyncSource interface {
+	// VsyncInfo reports one point of the display's refresh grid: how long
+	// ago the refresh numbered seq was — negative while it is still ahead
+	// (a display link reports the refresh its frame will show at) — and
+	// the refresh period. Refresh numbers advance by one per period. ok is
+	// false when nothing is known (no display link, or it has not fired
+	// yet).
+	VsyncInfo() (age, period time.Duration, seq uint64, ok bool)
+}
+
 // MetalSurface is the optional CAMetalLayer presentation path of a
 // Surface (cocoa). The WebGPU renderer draws into the layer's
 // drawables and presents them itself; Present and PresentCPU are then not
@@ -291,6 +306,16 @@ type SurfaceTarget struct {
 	HWND       unsafe.Pointer
 	XDisplay   unsafe.Pointer // Display* (X11)
 	XWindow    uint64
+}
+
+// GeometryHandler is an optional Handler capability: one callback for a
+// window geometry change that moves the logical and physical size
+// together (an interactive resize, a zoom). The engine records both and
+// paints ONE frame, where the three separate callbacks would each paint
+// one — during a macOS live resize, synchronously, inside AppKit's
+// tracking loop, so every resize event cost three full frames.
+type GeometryHandler interface {
+	OnGeometry(w, h, fbW, fbH int)
 }
 
 // Handler receives everything a platform window produces. The

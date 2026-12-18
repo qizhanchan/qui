@@ -31,6 +31,12 @@ type CPUBackend struct {
 	base   *image.RGBA
 	layers *layerStack
 
+	// aa is the antialiased clip every draw goes through (clip_rrect.go),
+	// set by the canvas frontend from its current state frame; inAA marks
+	// a draw already under it.
+	aa   *gfx.AAClip
+	inAA bool
+
 	// Deferred opaque fills (backend_cpu_defer.go).
 	deferFills bool
 	pending    []pendingFill
@@ -65,6 +71,7 @@ func (b *CPUBackend) flushAll() {
 // hands us a fresh pointer via SetBase on resize).
 func (b *CPUBackend) Begin(_ gfx.Size) {
 	b.flushAll()
+	b.aa, b.inAA = nil, false
 	if b.layers == nil {
 		b.layers = newLayerStack()
 		return
@@ -114,7 +121,7 @@ func (b *CPUBackend) PushLayer(physBounds, clip image.Rectangle, paint gfx.Paint
 		b.layers.push(layerFrame{paint: paint})
 		return
 	}
-	off := image.NewRGBA(physBounds)
+	off := gfx.GetRGBA(physBounds, true)
 	b.layers.push(layerFrame{outer: outer, img: off, paint: paint,
 		clip: clip.Intersect(outer.Bounds())})
 }
@@ -131,7 +138,15 @@ func (b *CPUBackend) PopLayer(mask *image.Alpha) {
 	if f.outer == nil || f.img == nil {
 		return
 	}
+	// The composite is a draw onto the parent, under the AA clip in force
+	// where the layer was saved (the frontend set b.aa to it).
+	if g := b.aaBeginOn(f.outer, f.clip); g != nil {
+		defer b.aaEnd(g)
+	}
 	src := f.img
+	// The layer image (and a filter's output) is per-frame scratch: back
+	// to the pool once composited.
+	defer gfx.PutRGBA(f.img)
 	if f.paint.ColorFilter != nil {
 		gfx.ApplyColorFilterInPlace(src, f.paint.ColorFilter)
 	}
@@ -139,6 +154,9 @@ func (b *CPUBackend) PopLayer(mask *image.Alpha) {
 		src = f.paint.ImageFilter.ApplyImage(src)
 		if src == nil {
 			return
+		}
+		if src != f.img {
+			defer gfx.PutRGBA(src)
 		}
 	}
 	// Confine the composite to the clip the layer was pushed under. A
@@ -152,12 +170,18 @@ func (b *CPUBackend) PopLayer(mask *image.Alpha) {
 	if f.outer == b.base {
 		b.flushPending(f.clip)
 	}
+	if len(f.holes) > 0 {
+		b.punchHoles(f, mask)
+	}
 	compositeLayerClipped(f.outer, src, mask, f.paint, f.clip)
 }
 
 // Clear sets the entire active target to `color`. Ignores clip —
 // matches the old Canvas.Clear semantics (the ENTIRE current target).
 func (b *CPUBackend) Clear(color gfx.Color) {
+	if g := b.aaBegin(b.activeBounds()); g != nil {
+		defer b.aaEnd(g)
+	}
 	if b.replaceTarget() {
 		if c, ok := opaqueRGBA(color); ok {
 			b.deferReplace(b.base.Bounds(), c)
@@ -177,6 +201,9 @@ func (b *CPUBackend) Clear(color gfx.Color) {
 
 // ClearRect makes dst transparent.
 func (b *CPUBackend) ClearRect(dst image.Rectangle) {
+	if g := b.aaBegin(dst); g != nil {
+		defer b.aaEnd(g)
+	}
 	if b.replaceTarget() {
 		b.deferReplace(dst, colorTransparent)
 		return
@@ -187,12 +214,66 @@ func (b *CPUBackend) ClearRect(dst image.Rectangle) {
 	}
 	if dst = dst.Intersect(img.Bounds()); !dst.Empty() {
 		clearPixels(img, dst)
+		if b.layers != nil {
+			if f := b.layers.peek(); f != nil && f.img == img {
+				f.holes = append(f.holes, dst)
+			}
+		}
+	}
+}
+
+// punchHoles carries a popped layer's ClearRect holes into its parent:
+// cleared where the layer's clip (and mask) let the layer show, and
+// recorded on the parent layer so they reach the base.
+func (b *CPUBackend) punchHoles(f layerFrame, mask *image.Alpha) {
+	for _, h := range f.holes {
+		h = h.Intersect(f.clip).Intersect(f.outer.Bounds())
+		if h.Empty() {
+			continue
+		}
+		if f.outer == b.base {
+			b.flushPending(h)
+		}
+		if mask == nil {
+			clearPixels(f.outer, h)
+		} else {
+			eraseUnderMask(f.outer, h, mask)
+		}
+		if b.layers != nil {
+			if p := b.layers.peek(); p != nil && p.img == f.outer {
+				p.holes = append(p.holes, h)
+			}
+		}
+	}
+}
+
+// eraseUnderMask scales dst's premultiplied pixels in r by 1 - coverage:
+// gone where the mask covers fully, kept outside it, faded on its edge.
+func eraseUnderMask(dst *image.RGBA, r image.Rectangle, mask *image.Alpha) {
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			if !(image.Point{X: x, Y: y}.In(mask.Rect)) {
+				continue
+			}
+			m := uint32(mask.Pix[mask.PixOffset(x, y)])
+			if m == 0 {
+				continue
+			}
+			i := dst.PixOffset(x, y)
+			keep := 255 - m
+			for k := 0; k < 4; k++ {
+				dst.Pix[i+k] = uint8(uint32(dst.Pix[i+k]) * keep / 255)
+			}
+		}
 	}
 }
 
 // FillRect writes color into dst (already clipped by the frontend to
 // the intersection of physical rect, physical clip, and target bounds).
 func (b *CPUBackend) FillRect(dst image.Rectangle, color gfx.Color) {
+	if g := b.aaBegin(dst); g != nil {
+		defer b.aaEnd(g)
+	}
 	if dst.Empty() {
 		return
 	}
@@ -215,6 +296,9 @@ func (b *CPUBackend) FillRect(dst image.Rectangle, color gfx.Color) {
 
 // FillRoundedRect emits an AA rounded fill. Physical coordinates.
 func (b *CPUBackend) FillRoundedRect(rect gfx.Rect, radius float32, clip gfx.Rect, color gfx.Color) {
+	if g := b.aaBegin(outPix(rect).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(outPix(rect).Intersect(outPix(clip)))
 	if img == nil {
 		return
@@ -290,6 +374,9 @@ func (b *CPUBackend) FillRoundedRect(rect gfx.Rect, radius float32, clip gfx.Rec
 
 // StrokeRect paints a hollow rectangle outline.
 func (b *CPUBackend) StrokeRect(rect gfx.Rect, clip gfx.Rect, color gfx.Color, width float32) {
+	if g := b.aaBegin(outPix(gfx.Rect{X: rect.X - width, Y: rect.Y - width, W: rect.W + 2*width, H: rect.H + 2*width}).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(outPix(gfx.Rect{X: rect.X - width, Y: rect.Y - width, W: rect.W + 2*width, H: rect.H + 2*width}).Intersect(outPix(clip)))
 	if img == nil || width <= 0 {
 		return
@@ -311,6 +398,9 @@ func (b *CPUBackend) StrokeRect(rect gfx.Rect, clip gfx.Rect, color gfx.Color, w
 
 // StrokeRoundedRect paints an outlined rounded rectangle.
 func (b *CPUBackend) StrokeRoundedRect(rect gfx.Rect, radius float32, clip gfx.Rect, color gfx.Color, width float32) {
+	if g := b.aaBegin(outPix(gfx.Rect{X: rect.X - width, Y: rect.Y - width, W: rect.W + 2*width, H: rect.H + 2*width}).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(outPix(gfx.Rect{X: rect.X - width, Y: rect.Y - width, W: rect.W + 2*width, H: rect.H + 2*width}).Intersect(outPix(clip)))
 	if img == nil || width <= 0 {
 		return
@@ -410,6 +500,9 @@ func (b *CPUBackend) strokeThickRoundedRect(rect gfx.Rect, radius float32, clipP
 // physical → logical so shader sampling stays in the original coord
 // space; consumed only when paint.Shader != nil.
 func (b *CPUBackend) FillPath(subs [][]gfx.Point, clip image.Rectangle, paint gfx.Paint, invMatrix gfx.Matrix) {
+	if g := b.aaBegin(pointsBounds(subs, 1).Intersect(clip)); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(pointsBounds(subs, 0).Intersect(clip))
 	if img == nil {
 		return
@@ -425,6 +518,9 @@ func (b *CPUBackend) FillPath(subs [][]gfx.Point, clip image.Rectangle, paint gf
 // already in physical coords, so the transform passed to StrokePolyline
 // is identity.
 func (b *CPUBackend) StrokePath(subs [][]gfx.Point, closedFlags []bool, clip image.Rectangle, width float32, paint gfx.Paint) {
+	if g := b.aaBegin(pointsBounds(subs, width*2+paint.MiterLimit*width).Intersect(clip)); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(pointsBounds(subs, width*2+paint.MiterLimit*width).Intersect(clip))
 	if img == nil {
 		return
@@ -449,6 +545,9 @@ func (b *CPUBackend) StrokePath(subs [][]gfx.Point, closedFlags []bool, clip ima
 
 // DrawLine paints a single straight-line segment.
 func (b *CPUBackend) DrawLine(p1, p2 gfx.Point, clip gfx.Rect, color gfx.Color, width float32, cap gfx.StrokeCap) {
+	if g := b.aaBegin(pointsBounds([][]gfx.Point{{p1, p2}}, width*2).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(pointsBounds([][]gfx.Point{{p1, p2}}, width*2).Intersect(outPix(clip)))
 	if img == nil {
 		return
@@ -458,6 +557,9 @@ func (b *CPUBackend) DrawLine(p1, p2 gfx.Point, clip gfx.Rect, color gfx.Color, 
 
 // DrawPolyline paints an open polyline using round caps by default.
 func (b *CPUBackend) DrawPolyline(pts []gfx.Point, clip gfx.Rect, color gfx.Color, width float32) {
+	if g := b.aaBegin(pointsBounds([][]gfx.Point{pts}, width*2).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(pointsBounds([][]gfx.Point{pts}, width*2).Intersect(outPix(clip)))
 	if img == nil || len(pts) < 2 {
 		return
@@ -475,18 +577,24 @@ func (b *CPUBackend) DrawPolyline(pts []gfx.Point, clip gfx.Rect, color gfx.Colo
 // DrawShadow projects elevation drop shadows via
 // separable box blur on an alpha buffer, then composites tinted.
 func (b *CPUBackend) DrawShadow(rect gfx.Rect, radius float32, spec gfx.ElevationSpec, shadowColor gfx.Color, clip gfx.Rect) {
+	if g := b.aaBegin(outPix(clip)); g != nil {
+		defer b.aaEnd(g)
+	}
 	// Reuse the existing implementation attached to ImageCanvas. The
 	// image target argument is our active buffer.
 	img := b.target(outPix(clip))
 	if img == nil {
 		return
 	}
-	drawShadowImplRaw(img, rect, radius, spec, shadowColor, rectToPixelRect(clip))
+	drawShadowImplRaw(img, rect, radius, spec, shadowColor, rectToPixelRectOut(clip))
 }
 
 // DrawText renders `text` inside `rect`, clipped to `clip`. Uses the
 // same clip-then-SubImage trick the pre-refactor drawTextClipped did.
 func (b *CPUBackend) DrawText(text string, rect gfx.Rect, clip gfx.Rect, color gfx.Color, fontSpec gfx.Font) {
+	if g := b.aaBegin(outPix(gfx.Rect{X: rect.X - rect.H, Y: rect.Y - rect.H, W: rect.W + 2*rect.H, H: 3 * rect.H}).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(outPix(clip))
 	if img == nil || text == "" {
 		return
@@ -507,6 +615,9 @@ func (b *CPUBackend) DrawText(text string, rect gfx.Rect, clip gfx.Rect, color g
 
 // DrawImage blits `img` into `dst` with bilinear resample.
 func (b *CPUBackend) DrawImage(img image.Image, dst gfx.Rect, clip gfx.Rect) {
+	if g := b.aaBegin(outPix(dst).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	target := b.target(outPix(dst).Intersect(outPix(clip)))
 	if target == nil || img == nil || dst.W <= 0 || dst.H <= 0 {
 		return
@@ -520,6 +631,26 @@ func (b *CPUBackend) DrawImage(img image.Image, dst gfx.Rect, clip gfx.Rect) {
 	}
 	src := img.Bounds()
 	if src.Empty() {
+		return
+	}
+	// Decoded on demand: sample the decode cache's copy near the drawing
+	// scale, never the original (image_scale_cache.go).
+	if _, deferred := img.(gfx.DeferredImage); deferred {
+		if scaled, _ := scaledForDraw(img, gfx.ScaleMatrix(dst.W/float32(src.Dx()), dst.H/float32(src.Dy()))); scaled != nil {
+			img = scaled
+			src = img.Bounds()
+		}
+	}
+	// An image that lands pixel for pixel (a retained layer composited at
+	// device scale) is a plain source-over copy, not a resample.
+	if ix, iy, ok := wholePixelOrigin(dst); ok && src.Dx() == int(math.Round(float64(dst.W))) &&
+		src.Dy() == int(math.Round(float64(dst.H))) && near1(float64(dst.W), float64(src.Dx())) && near1(float64(dst.H), float64(src.Dy())) {
+		sp := image.Point{X: src.Min.X + clipped.Min.X - ix, Y: src.Min.Y + clipped.Min.Y - iy}
+		if rgba, ok := img.(*image.RGBA); ok {
+			drawOverRGBA(target, clipped, rgba, sp) // blit_over.go
+			return
+		}
+		stddraw.Draw(target, clipped, img, sp, stddraw.Over)
 		return
 	}
 	sx := float64(dst.W) / float64(src.Dx())
@@ -549,10 +680,14 @@ func (b *CPUBackend) DrawImage(img image.Image, dst gfx.Rect, clip gfx.Rect) {
 // inverse is affine, one destination pixel always maps to the same
 // parallelogram in source space, so its half-extent is a constant.
 func (b *CPUBackend) DrawImageTransformed(img image.Image, m gfx.Matrix, clip gfx.Rect) {
+	if g := b.aaBegin(transformedImageBounds(img, m).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	target := b.target(outPix(clip))
 	if target == nil || img == nil {
 		return
 	}
+	img, m = scaledForDraw(img, m) // image_scale_cache.go
 	src := img.Bounds()
 	sw, sh := float32(src.Dx()), float32(src.Dy())
 	if sw <= 0 || sh <= 0 {
@@ -631,14 +766,18 @@ func transformedEdgeCoverage(inv gfx.Matrix, x, y int, sw, sh float32) float32 {
 // texels — the silhouette itself comes from the coverage mask instead.
 type premulSampler struct {
 	rgba    *image.RGBA
+	ycc     *image.YCbCr // decoded JPEGs: opaque, read without boxing a color per texel
 	generic image.Image
 	b       image.Rectangle
 }
 
 func newPremulSampler(img image.Image) premulSampler {
 	s := premulSampler{generic: img, b: img.Bounds()}
-	if r, ok := img.(*image.RGBA); ok {
-		s.rgba = r
+	switch t := img.(type) {
+	case *image.RGBA:
+		s.rgba = t
+	case *image.YCbCr:
+		s.ycc = t
 	}
 	return s
 }
@@ -662,6 +801,13 @@ func (s premulSampler) texel(ix, iy int) (r, g, b, a float32) {
 		o := s.rgba.PixOffset(s.b.Min.X+ix, s.b.Min.Y+iy)
 		p := s.rgba.Pix[o : o+4 : o+4]
 		return float32(p[0]), float32(p[1]), float32(p[2]), float32(p[3])
+	}
+	if s.ycc != nil {
+		x, y := s.b.Min.X+ix, s.b.Min.Y+iy
+		yy := s.ycc.Y[s.ycc.YOffset(x, y)]
+		co := s.ycc.COffset(x, y)
+		r, g, b := color.YCbCrToRGB(yy, s.ycc.Cb[co], s.ycc.Cr[co])
+		return float32(r), float32(g), float32(b), 255
 	}
 	cr, cg, cb, ca := s.generic.At(s.b.Min.X+ix, s.b.Min.Y+iy).RGBA()
 	// RGBA() yields premultiplied 16-bit; scale to 0–255.
@@ -735,17 +881,39 @@ func rectToPixelRectOut(r gfx.Rect) image.Rectangle {
 
 // DrawVector rasterizes `src` at `dst`'s physical size then blits.
 func (b *CPUBackend) DrawVector(src gfx.VectorSource, dst gfx.Rect, clip gfx.Rect, tint gfx.Color) {
+	if g := b.aaBegin(outPix(dst).Intersect(outPix(clip))); g != nil {
+		defer b.aaEnd(g)
+	}
 	target := b.target(outPix(dst).Intersect(outPix(clip)))
 	if target == nil || src == nil {
 		return
 	}
-	dstPix := rectToPixelRect(dst).Intersect(target.Bounds())
+	// Rasterize at the whole destination size and copy the visible part: a
+	// vector partly off the target (scrolled half into view, or painted
+	// into a strip of a cache) must not be squeezed into what shows.
+	dstPix := rectToPixelRect(dst)
 	if dstPix.Empty() {
 		return
 	}
 	pxClip := rectToPixelRect(clip).Intersect(target.Bounds())
 	clipped := dstPix.Intersect(pxClip)
 	if clipped.Empty() {
+		return
+	}
+	if rs, ok := src.(gfx.RegionVectorSource); ok && clipped != dstPix {
+		// Drawn once, and only partly shown: just that part.
+		img := gfx.GetRGBA(image.Rect(0, 0, clipped.Dx(), clipped.Dy()), true)
+		rs.RasterizeRegion(img, dstPix.Dx(), dstPix.Dy(), clipped.Min.Sub(dstPix.Min), tint)
+		xdraw.Draw(target, clipped, img, image.Point{}, xdraw.Over)
+		gfx.PutRGBA(img)
+		return
+	}
+	if once, ok := src.(gfx.OnceVectorSource); ok {
+		// Drawn once: through a pooled bitmap, nothing kept.
+		img := gfx.GetRGBA(image.Rect(0, 0, dstPix.Dx(), dstPix.Dy()), true)
+		once.RasterizeInto(img, tint)
+		xdraw.Draw(target, clipped, img, clipped.Min.Sub(dstPix.Min), xdraw.Over)
+		gfx.PutRGBA(img)
 		return
 	}
 	raster := src.Rasterize(dstPix.Dx(), dstPix.Dy(), tint)
@@ -775,6 +943,10 @@ func pixelRectToRect(r image.Rectangle) gfx.Rect {
 // ImageCanvas.drawShadowImpl — pulled out so the CPU backend can call
 // it without going through the old ImageCanvas receiver.
 func drawShadowImplRaw(img *image.RGBA, rect gfx.Rect, radius float32, spec gfx.ElevationSpec, shadowColor gfx.Color, clipPix image.Rectangle) {
+	if spec.Inset {
+		drawInsetShadowRaw(img, rect, radius, spec, shadowColor, clipPix)
+		return
+	}
 	if img == nil || spec.Opacity <= 0 {
 		return
 	}
@@ -807,22 +979,6 @@ func drawShadowImplRaw(img *image.RGBA, rect gfx.Rect, radius float32, spec gfx.
 		return
 	}
 
-	srcAlpha := make([]uint8, bufW*bufH)
-	stampRoundedAlpha(srcAlpha, bufW, bufH, margin, shadowRect.W, shadowRect.H, shadowRadius)
-
-	dstAlpha := make([]uint8, bufW*bufH)
-	if blur > 0 {
-		sigma := float64(blur) / 2.0
-		boxR := int(math.Round((math.Sqrt(1+3*sigma*sigma) - 1) / 2))
-		if boxR < 1 {
-			boxR = 1
-		}
-		gfx.BoxBlurH(srcAlpha, dstAlpha, bufW, bufH, boxR)
-		gfx.BoxBlurV(dstAlpha, srcAlpha, bufW, bufH, boxR)
-		gfx.BoxBlurH(srcAlpha, dstAlpha, bufW, bufH, boxR)
-		gfx.BoxBlurV(dstAlpha, srcAlpha, bufW, bufH, boxR)
-	}
-
 	imgBounds := img.Bounds()
 	effBounds := imgBounds.Intersect(clipPix)
 	if effBounds.Empty() {
@@ -831,6 +987,61 @@ func drawShadowImplRaw(img *image.RGBA, rect gfx.Rect, radius float32, spec gfx.
 	dstX0 := int(math.Round(float64(shadowRect.X) - float64(margin)))
 	dstY0 := int(math.Round(float64(shadowRect.Y) - float64(margin)))
 
+	// Only the part of the shadow that can reach the visible pixels is
+	// rasterized: a window onto the full buffer, padded by the blur's
+	// reach so the blur sees the same neighborhood it would in the full
+	// buffer. A tall page box (a whole document's card) would otherwise
+	// allocate and blur its entire height every frame.
+	boxR := 0
+	if blur > 0 {
+		sigma := float64(blur) / 2.0
+		boxR = int(math.Round((math.Sqrt(1+3*sigma*sigma) - 1) / 2))
+		if boxR < 1 {
+			boxR = 1
+		}
+	}
+	// A shadow small enough to keep is blurred once, whole, and reused
+	// (a sticky header's shadow is recomposited every scroll frame, a
+	// card's shadow by every tile it reaches): shadowMaskCache.
+	if m, ok := cachedShadowMask(shadowRect, shadowRadius, rect, radius, spec.Knockout, blur, boxR, margin, dstX0, dstY0, bufW, bufH); ok {
+		blendShadowMask(img, m, dstX0, dstY0, effBounds, shadowColor, alpha)
+		return
+	}
+	pad := 2*boxR + 2
+	wx0 := max(effBounds.Min.X-dstX0-pad, 0)
+	wy0 := max(effBounds.Min.Y-dstY0-pad, 0)
+	wx1 := min(effBounds.Max.X-dstX0+pad, bufW)
+	wy1 := min(effBounds.Max.Y-dstY0+pad, bufH)
+	if wx1 <= wx0 || wy1 <= wy0 {
+		return
+	}
+	bufW, bufH = wx1-wx0, wy1-wy0
+	dstX0 += wx0
+	dstY0 += wy0
+
+	srcAlpha := gfx.GetPix(bufW*bufH, false) // stampShadowAlpha clears it
+	defer gfx.PutPix(srcAlpha)
+	stampShadowAlpha(srcAlpha, bufW, bufH, dstX0, dstY0, shadowRect, shadowRadius)
+
+	dstAlpha := gfx.GetPix(bufW*bufH, false) // blur scratch, fully written
+	defer gfx.PutPix(dstAlpha)
+	if blur > 0 {
+		gfx.BoxBlurH(srcAlpha, dstAlpha, bufW, bufH, boxR)
+		gfx.BoxBlurV(dstAlpha, srcAlpha, bufW, bufH, boxR)
+		gfx.BoxBlurH(srcAlpha, dstAlpha, bufW, bufH, boxR)
+		gfx.BoxBlurV(dstAlpha, srcAlpha, bufW, bufH, boxR)
+	}
+
+	// CSS outset shadows are clipped to the outside of the original border
+	// box even when its background is transparent. Apply after blurring.
+	if spec.Knockout {
+		hole := gfx.GetPix(bufW*bufH, false)
+		defer gfx.PutPix(hole)
+		stampShadowAlpha(hole, bufW, bufH, dstX0, dstY0, rect, radius)
+		for i, coverage := range hole {
+			srcAlpha[i] = uint8(uint32(srcAlpha[i]) * uint32(255-coverage) / 255)
+		}
+	}
 	r := uint32(shadowColor.R * 255)
 	g := uint32(shadowColor.G * 255)
 	bch := uint32(shadowColor.B * 255)
@@ -953,3 +1164,66 @@ var (
 	_ = color.RGBA{}
 	_ = stddraw.Src
 )
+
+// drawInsetShadowRaw blurs the complement of the offset, spread-inset
+// shape, then clips it to the original rounded border box.
+func drawInsetShadowRaw(img *image.RGBA, rect gfx.Rect, radius float32, spec gfx.ElevationSpec, color gfx.Color, clip image.Rectangle) {
+	if img == nil || spec.Opacity <= 0 || color.A <= 0 {
+		return
+	}
+	bounds := img.Bounds().Intersect(clip).Intersect(rectToPixelRectOut(rect))
+	if bounds.Empty() {
+		return
+	}
+	blur := max(spec.Blur, 0)
+	boxR := 0
+	if blur > 0 {
+		sigma := float64(blur) / 2
+		boxR = max(1, int(math.Round((math.Sqrt(1+3*sigma*sigma)-1)/2)))
+	}
+	pad := 2*boxR + 2
+	area := bounds.Inset(-pad)
+	w, h := area.Dx(), area.Dy()
+	mask := make([]uint8, w*h)
+	inner := gfx.Rect{X: rect.X + spec.X + spec.Spread, Y: rect.Y + spec.Y + spec.Spread, W: rect.W - 2*spec.Spread, H: rect.H - 2*spec.Spread}
+	if inner.W > 0 && inner.H > 0 {
+		stampShadowAlpha(mask, w, h, area.Min.X, area.Min.Y, inner, max(0, radius-spec.Spread))
+	}
+	for i := range mask {
+		mask[i] = 255 - mask[i]
+	}
+	if boxR > 0 {
+		tmp := make([]uint8, len(mask))
+		gfx.BoxBlurH(mask, tmp, w, h, boxR)
+		gfx.BoxBlurV(tmp, mask, w, h, boxR)
+		gfx.BoxBlurH(mask, tmp, w, h, boxR)
+		gfx.BoxBlurV(tmp, mask, w, h, boxR)
+	}
+	inside := make([]uint8, len(mask))
+	stampShadowAlpha(inside, w, h, area.Min.X, area.Min.Y, rect, radius)
+	alpha := color.A * spec.Opacity
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			i := (y-area.Min.Y)*w + x - area.Min.X
+			a := uint32(float32(uint32(mask[i])*uint32(inside[i])) / 255 * alpha)
+			if a == 0 {
+				continue
+			}
+			inv := 255 - a
+			idx := img.PixOffset(x, y)
+			p := img.Pix[idx : idx+4]
+			p[0] = uint8((uint32(color.R*255)*a + uint32(p[0])*inv) / 255)
+			p[1] = uint8((uint32(color.G*255)*a + uint32(p[1])*inv) / 255)
+			p[2] = uint8((uint32(color.B*255)*a + uint32(p[2])*inv) / 255)
+			p[3] = uint8(a + uint32(p[3])*inv/255)
+		}
+	}
+}
+
+// wholePixelOrigin reports r's origin when it sits on whole device pixels.
+func wholePixelOrigin(r gfx.Rect) (int, int, bool) {
+	x, y := math.Round(float64(r.X)), math.Round(float64(r.Y))
+	return int(x), int(y), near1(float64(r.X), x) && near1(float64(r.Y), y)
+}
+
+func near1(a, b float64) bool { return math.Abs(a-b) < 0.01 }

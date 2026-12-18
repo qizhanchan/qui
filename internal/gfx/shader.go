@@ -23,6 +23,17 @@ type Shader interface {
 	ColorAt(x, y float32) Color
 }
 
+// BatchShader is a Shader that samples many points in one call: out[i]
+// gets what ColorAt(pts[i].X, pts[i].Y) returns, exactly. A rasterizer
+// hands it a row of pixels at a time, which takes the per-pixel interface
+// calls — one for each shader wrapped around another — out of a fill, and
+// lets a shader do once what is the same for a whole row. ColorsAt may
+// overwrite pts.
+type BatchShader interface {
+	Shader
+	ColorsAt(pts []Point, out []Color)
+}
+
 // GradientStop is one anchor of a gradient — a position on [0, 1]
 // (with 0 meaning "at start", 1 meaning "at end") paired with the
 // color the gradient hits there. Callers are expected to supply
@@ -98,6 +109,31 @@ type ConicGradient struct {
 	Center Point
 	Angle  float32
 	Stops  []GradientStop
+	// LUT, when set, is Stops sampled at ConicLUTSize even steps around
+	// the circle (see NewConicLUT). Painters that rebuild the gradient per
+	// frame keep one LUT per gradient so ColorAt skips the stop search.
+	LUT *ConicLUT
+}
+
+// ConicLUTSize is the angular resolution of a ConicLUT: about 0.35° per
+// entry, interpolated linearly, so even hard stops stay sharp to well
+// under a pixel at ordinary radii.
+const ConicLUTSize = 1024
+
+// ConicLUT is a conic gradient's stops sampled around the full circle;
+// entry ConicLUTSize repeats entry 0's position (t = 1).
+type ConicLUT [ConicLUTSize + 1]Color
+
+// NewConicLUT samples stops at ConicLUTSize+1 evenly spaced positions.
+func NewConicLUT(stops []GradientStop) *ConicLUT {
+	if len(stops) == 0 {
+		return nil
+	}
+	lut := new(ConicLUT)
+	for i := range lut {
+		lut[i] = sampleGradientStops(stops, float32(i)/ConicLUTSize)
+	}
+	return lut
 }
 
 // ColorAt samples the conic gradient at logical (x, y).
@@ -109,13 +145,26 @@ func (g ConicGradient) ColorAt(x, y float32) Color {
 		return g.Stops[0].Color
 	}
 	// Angle from center: 0 at 12 o'clock, increasing clockwise.
-	a := float32(math.Atan2(float64(x-g.Center.X), float64(g.Center.Y-y))) - g.Angle
+	a := atan2f(x-g.Center.X, g.Center.Y-y) - g.Angle
 	twoPi := float32(2 * math.Pi)
-	a = float32(math.Mod(float64(a), float64(twoPi)))
-	if a < 0 {
-		a += twoPi
+	// Atan2 is within ±π, so a few wraps normalize any start angle
+	// without math.Mod's float64 division.
+	if a < 0 || a >= twoPi {
+		a = float32(math.Mod(float64(a), float64(twoPi)))
+		if a < 0 {
+			a += twoPi
+		}
 	}
-	return sampleGradientStops(g.Stops, a/twoPi)
+	t := a / twoPi
+	if g.LUT != nil {
+		f := t * ConicLUTSize
+		i := int(f)
+		if i >= ConicLUTSize {
+			return g.LUT[ConicLUTSize]
+		}
+		return LerpColor(g.LUT[i], g.LUT[i+1], f-float32(i))
+	}
+	return sampleGradientStops(g.Stops, t)
 }
 
 // sampleGradientStops interpolates the color at parametric position t
@@ -145,7 +194,12 @@ func sampleGradientStops(stops []GradientStop, t float32) Color {
 				return hi.Color
 			}
 			u := (t - lo.Offset) / span
-			return LerpColor(lo.Color, hi.Color, u)
+			a, b := lo.Color, hi.Color
+			alpha := a.A + (b.A-a.A)*u
+			if alpha <= 0 {
+				return Color{}
+			}
+			return Color{R: (a.R*a.A*(1-u) + b.R*b.A*u) / alpha, G: (a.G*a.A*(1-u) + b.G*b.A*u) / alpha, B: (a.B*a.A*(1-u) + b.B*b.A*u) / alpha, A: alpha}
 		}
 	}
 	return last.Color
@@ -167,10 +221,30 @@ func SolidShader(c Color) Shader { return solidShader{c: c} }
 type ImageFit uint8
 
 const (
-	ImageStretch ImageFit = iota // fill the box (100% 100%), aspect ignored
-	ImageCover                   // scale to cover, cropping overflow (center)
-	ImageContain                 // scale to fit inside, letterboxing (center)
+	ImageStretch   ImageFit = iota // fill the box (100% 100%), aspect ignored
+	ImageCover                     // scale to cover, cropping overflow (center)
+	ImageContain                   // scale to fit inside, letterboxing (center)
+	ImageNone                      // natural size, centered, cropped (CSS object-fit: none)
+	ImageScaleDown                 // the smaller of none and contain (CSS object-fit: scale-down)
 )
+
+// FitScale returns the scale an image of iw×ih takes in a w×h box under
+// fit (css-images-3 §5.5), and whether the box crops it. Stretch has no
+// single scale; it returns 0.
+func FitScale(fit ImageFit, iw, ih, w, h float32) (scale float32, crop bool) {
+	contain := min(w/iw, h/ih)
+	switch fit {
+	case ImageCover:
+		return max(w/iw, h/ih), true
+	case ImageContain:
+		return contain, false
+	case ImageNone:
+		return 1, true
+	case ImageScaleDown:
+		return min(1, contain), false
+	}
+	return 0, false
+}
 
 // imageShader samples an image onto Bounds per Fit. Pixels outside the mapped
 // region (contain letterbox) return transparent; edges clamp otherwise.
@@ -198,11 +272,8 @@ func (s imageShader) ColorAt(x, y float32) Color {
 		dispW, dispH := iw*sc, ih*sc
 		u = (nx*s.bounds.W + (dispW-s.bounds.W)/2) / dispW
 		v = (ny*s.bounds.H + (dispH-s.bounds.H)/2) / dispH
-	case ImageContain:
-		sc := s.bounds.W / iw
-		if h := s.bounds.H / ih; h < sc {
-			sc = h
-		}
+	case ImageContain, ImageNone, ImageScaleDown:
+		sc, _ := FitScale(s.fit, iw, ih, s.bounds.W, s.bounds.H)
 		dispW, dispH := iw*sc, ih*sc
 		px := nx*s.bounds.W - (s.bounds.W-dispW)/2
 		py := ny*s.bounds.H - (s.bounds.H-dispH)/2
@@ -234,4 +305,37 @@ func (s imageShader) ColorAt(x, y float32) Color {
 // ImageShader returns a Shader that samples img onto bounds with the given fit.
 func ImageShader(img image.Image, bounds Rect, fit ImageFit) Shader {
 	return imageShader{img: img, bounds: bounds, fit: fit}
+}
+
+// atan2f is math.Atan2 in float32 through a minimax polynomial for atan
+// on [0, 1] (max error about 1e-5 rad): a conic gradient evaluates it per
+// pixel, and the float64 library routine dominated large conic fills.
+func atan2f(y, x float32) float32 {
+	ax, ay := x, y
+	if ax < 0 {
+		ax = -ax
+	}
+	if ay < 0 {
+		ay = -ay
+	}
+	if ax == 0 && ay == 0 {
+		return 0
+	}
+	swap := ay > ax
+	z := ay / ax
+	if swap {
+		z = ax / ay
+	}
+	z2 := z * z
+	r := z * (0.99997726 + z2*(-0.33262347+z2*(0.19354346+z2*(-0.11643287+z2*(0.05265332+z2*(-0.01172120))))))
+	if swap {
+		r = math.Pi/2 - r
+	}
+	if x < 0 {
+		r = math.Pi - r
+	}
+	if y < 0 {
+		r = -r
+	}
+	return r
 }

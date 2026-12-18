@@ -31,6 +31,13 @@ type FrameDamageSource interface {
 	FrameDamage() image.Rectangle
 }
 
+// FrameDamageRectsSource is a FrameDamageSource that also knows the
+// separate rectangles the last frame changed (the window's paint clips and
+// the area a ScrollPixels moved): nil when it only knows FrameDamage.
+type FrameDamageRectsSource interface {
+	FrameDamageRects() []image.Rectangle
+}
+
 // MetalLayerRenderer draws into a CAMetalLayer the window hands it before
 // each frame (SetMetalLayer, nil to detach). SetMetalLayer reports whether
 // the renderer can use the layer; false means no usable GPU device, and
@@ -92,6 +99,21 @@ type PixelScroller interface {
 // upload just those. Window calls it between Begin and End.
 type DamageRectsRenderer interface {
 	SetDamageRects(rects []image.Rectangle)
+}
+
+// ImmediateCanvas is a canvas that knows whether its draws write pixels
+// now (RastersImmediately) or are recorded, keeping references to the
+// images drawn until the recording is played. A canvas that does not
+// implement it may record.
+type ImmediateCanvas interface {
+	RastersImmediately() bool
+}
+
+// MovedDamageRenderer learns the area a frame's ScrollPixels moved
+// (physical pixels; empty when none), separately from the paint clips of
+// SetDamageRects.
+type MovedDamageRenderer interface {
+	SetMovedDamage(r image.Rectangle)
 }
 
 // AutoRenderer asks the window for the best presentation it has: the

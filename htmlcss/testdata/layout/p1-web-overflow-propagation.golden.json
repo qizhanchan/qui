@@ -1,0 +1,10 @@
+{
+ "fixture": "p1-web-overflow-propagation",
+ "chrome": "Chrome/158.0.8127.36",
+ "viewport": [640, 480],
+ "boxes": {
+  "body": [0,0,640,110],
+  "c": [0,20,30,10],
+  "f": [0,30,50,80]
+ }
+}

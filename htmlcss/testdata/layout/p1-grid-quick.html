@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: GoRegular; src: url("../../../widgets/scripts/web/go-regular.ttf"); }
+/* 04 G2, G3, G17, G18: grid justify-content distributes the columns
+   (normal stretches the auto ones); only tracks whose maximum is `auto`
+   stretch, on both axes; a flex factor sum below 1 counts as 1; the
+   min-content width places the items before sizing the columns. */
+body { margin: 0; padding: 0; font: 16px/20px GoRegular; }
+.case { height: 60px; border-top: 1px solid #ccc; }
+.g { display: grid; width: 400px; grid-template-columns: auto auto; }
+.i { height: 20px; background: #ccc; }
+.w40 { width: 40px; }
+</style></head><body>
+<div class="case"><div class="g"><div id="a1" class="i"><div class="w40"></div></div><div id="a2" class="i"><div class="w40"></div></div></div></div>
+<div class="case"><div class="g" style="justify-content: center"><div id="b1" class="i w40"></div><div id="b2" class="i w40"></div></div></div>
+<div class="case"><div class="g" style="justify-content: end"><div id="c1" class="i w40"></div><div id="c2" class="i w40"></div></div></div>
+<div class="case"><div class="g" style="justify-content: space-between"><div id="d1" class="i w40"></div><div id="d2" class="i w40"></div></div></div>
+<div class="case"><div class="g" style="justify-content: start"><div id="e1" class="i"><div class="w40"></div></div><div id="e2" class="i"><div class="w40"></div></div></div></div>
+<div class="case"><div class="g" style="grid-template-columns: min-content auto fit-content(100px)"><div id="f1" class="i">aa</div><div id="f2" class="i">bb</div><div id="f3" class="i">cc</div></div></div>
+<div class="case" style="height: 130px"><div class="g" style="height: 120px; grid-template-rows: auto min-content 20px"><div id="h1" class="i" style="height: auto">x</div><div id="h2" class="i" style="height: auto">x</div><div id="h3" class="i" style="height: auto">x</div><div id="h4" class="i" style="height: auto">x</div><div id="h5" class="i" style="height: auto">x</div></div></div>
+<div class="case"><div class="g" style="grid-template-columns: .5fr"><div id="k1" class="i"></div></div></div>
+<div class="case"><div class="g" style="grid-template-columns: .25fr .25fr 50px"><div id="k2" class="i"></div><div id="k3" class="i"></div><div id="k4" class="i"></div></div></div>
+<div class="case" style="width: 10px"><div id="m" style="float: left; display: grid; grid-template-columns: auto auto"><div id="m1" class="i">aaa bbb</div><div id="m2" class="i">ccc ddd</div><div id="m3" class="i" style="grid-column: span 2">eeeeeeeeeeeeeeee</div></div></div>
+<div class="case" style="width: 10px"><div id="n" style="float: left; display: grid; grid-template-columns: auto auto"><div id="n1" class="i">aaa bbb</div><div id="n2" class="i">ccc ddd</div></div></div>
+</body></html>

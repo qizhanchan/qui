@@ -35,6 +35,10 @@ type CheckBox struct {
 	// changed the control — a browser's synthetic click. Optional.
 	OnKeyActivate func()
 	spaceArmed    bool // Space went down on this control; its keyup acts
+	// NoPressToggle: a mouse press does not toggle; the owner runs the
+	// click's activation (a scripted document toggles when it dispatches
+	// the click, so a listener can cancel it — HTML legacy-pre-activation).
+	NoPressToggle bool
 
 	// Color knobs. Zero A on any field falls back to the raw HTML
 	// default (see NewCheckBox); assign a theme token for a designed
@@ -269,7 +273,9 @@ func (c *CheckBox) Handle(event Event) bool {
 			c.Invalidate()
 		case EventMouseDown:
 			if c.Bounds().Contains(Point{X: e.X, Y: e.Y}) && e.Button == MouseButtonLeft {
-				c.toggle()
+				if !c.NoPressToggle {
+					c.toggle()
+				}
 				return true
 			}
 		}

@@ -13,9 +13,9 @@ func TestInputPasswordMasks(t *testing.T) {
 	res := RenderDoc(`<body><input id="p" type="password" value="secret"></body>`, ``, Options{})
 	el := res.ByID["p"].(*El)
 	el.ensureBacking()
-	in, ok := el.backing.(*widgets.Input)
+	in, ok := el.ctl().backing.(*widgets.Input)
 	if !ok {
-		t.Fatalf("password input backing = %T, want *widgets.Input", el.backing)
+		t.Fatalf("password input backing = %T, want *widgets.Input", el.ctl().backing)
 	}
 	if !in.Password {
 		t.Error("password input should have Password=true")
@@ -30,9 +30,9 @@ func TestInputRangeSlider(t *testing.T) {
 	res := RenderDoc(`<body><input id="r" type="range" min="0" max="10" value="7"></body>`, ``, Options{})
 	el := res.ByID["r"].(*El)
 	el.ensureBacking()
-	sl, ok := el.backing.(*widgets.Slider)
+	sl, ok := el.ctl().backing.(*widgets.Slider)
 	if !ok {
-		t.Fatalf("range input backing = %T, want *widgets.Slider", el.backing)
+		t.Fatalf("range input backing = %T, want *widgets.Slider", el.ctl().backing)
 	}
 	if sl.Min != 0 || sl.Max != 10 {
 		t.Errorf("slider range = [%v,%v], want [0,10]", sl.Min, sl.Max)
@@ -61,7 +61,7 @@ func TestLabelForTogglesCheckbox(t *testing.T) {
 
 	cb := res.ByID["cb"].(*El)
 	cb.ensureBacking()
-	box := cb.backing.(*widgets.CheckBox)
+	box := cb.ctl().backing.(*widgets.CheckBox)
 	if box.Checked {
 		t.Fatal("checkbox should start unchecked")
 	}
@@ -72,10 +72,10 @@ func TestLabelForTogglesCheckbox(t *testing.T) {
 			label = e
 		}
 	})
-	if label == nil || label.onClick == nil {
+	if label == nil || label.ev().onClick == nil {
 		t.Fatal("label[for] should have a click handler")
 	}
-	label.onClick()
+	label.ev().onClick()
 	if !box.Checked {
 		t.Error("clicking label[for=cb] should check the checkbox")
 	}
@@ -146,6 +146,8 @@ func TestInputButtonTypesRenderAsButtons(t *testing.T) {
 		{`<input id="b" type="submit">`, "Submit"},
 		{`<input id="b" type="reset">`, "Reset"},
 		{`<input id="b" type="submit" value="Send it">`, "Send it"},
+		{`<input id="b" type="submit" value="">`, ""},
+		{`<input id="b" type="reset" value="">`, ""},
 		{`<input id="b" type="button" value="Poke">`, "Poke"},
 	}
 	for _, c := range cases {
@@ -154,8 +156,8 @@ func TestInputButtonTypesRenderAsButtons(t *testing.T) {
 		if el.isControl() {
 			t.Errorf("%s: should not be a backing control", c.html)
 		}
-		if el.backing != nil {
-			t.Errorf("%s: unexpected editable backing %T", c.html, el.backing)
+		if el.ctl().backing != nil {
+			t.Errorf("%s: unexpected editable backing %T", c.html, el.ctl().backing)
 		}
 		if el.text != c.wantLabel {
 			t.Errorf("%s: label = %q, want %q", c.html, el.text, c.wantLabel)
@@ -166,7 +168,7 @@ func TestInputButtonTypesRenderAsButtons(t *testing.T) {
 			t.Errorf("%s: expected borrowed button chrome (face + border)", c.html)
 		}
 		res.Root.Layout(qui.Rect{X: 0, Y: 0, W: 300, H: 100})
-		if el.textLabel == nil || el.textLabel.Selectable {
+		if (c.wantLabel != "" && el.textLabel == nil) || (el.textLabel != nil && el.textLabel.Selectable) {
 			t.Errorf("%s: button label should be a non-selectable face", c.html)
 		}
 	}
@@ -212,7 +214,7 @@ func TestInputSubmitAndReset(t *testing.T) {
 	if !clear.runBuiltinClick() {
 		t.Fatal("reset input did not perform its built-in click action")
 	}
-	if in := nameEl.backing.(*widgets.Input); in.GetText() != "alice" {
+	if in := nameEl.ctl().backing.(*widgets.Input); in.GetText() != "alice" {
 		t.Errorf("after reset, name = %q, want the default alice", in.GetText())
 	}
 }
@@ -231,12 +233,12 @@ func TestInputDisabledAttr(t *testing.T) {
 	res := RenderDoc(`<body><input id="d" disabled><input id="e"></body>`, ``, Options{})
 	d := res.ByID["d"].(*El)
 	d.ensureBacking()
-	if in, ok := d.backing.(*widgets.Input); !ok || in.Enabled() {
+	if in, ok := d.ctl().backing.(*widgets.Input); !ok || in.Enabled() {
 		t.Error("input with disabled attr should be disabled")
 	}
 	e := res.ByID["e"].(*El)
 	e.ensureBacking()
-	if in, ok := e.backing.(*widgets.Input); !ok || !in.Enabled() {
+	if in, ok := e.ctl().backing.(*widgets.Input); !ok || !in.Enabled() {
 		t.Error("input without disabled attr should be enabled")
 	}
 }
@@ -265,8 +267,8 @@ func TestInputFileRendersAsButton(t *testing.T) {
 	if el.isControl() {
 		t.Error("file input should not be a backing editable control")
 	}
-	if el.backing != nil {
-		t.Errorf("file input should have no editable backing, got %T", el.backing)
+	if el.ctl().backing != nil {
+		t.Errorf("file input should have no editable backing, got %T", el.ctl().backing)
 	}
 	if !el.isFileInput() {
 		t.Error("isFileInput should report true")
@@ -289,7 +291,9 @@ func TestInputFileRendersAsButton(t *testing.T) {
 func TestInputFileChosenLabelAndValue(t *testing.T) {
 	res := RenderDoc(`<body><input id="f" type="file" name="doc"></body>`, ``, Options{})
 	el := res.ByID["f"].(*El)
-	el.fileValue = "/tmp/photos/holiday.png"
+	if el.ctl().fileValue != "/tmp/photos/holiday.png" {
+		el.ctlMut().fileValue = "/tmp/photos/holiday.png"
+	}
 	res.Root.Layout(qui.Rect{X: 0, Y: 0, W: 300, H: 100})
 	// applyComputed recomputes the label from fileValue on the next restyle.
 	el.applyComputed(el.lastCS)
@@ -321,7 +325,7 @@ func TestAcceptExtensions(t *testing.T) {
 func TestInputColorRendersAsSwatch(t *testing.T) {
 	res := RenderDoc(`<body><input id="c" type="color" value="#3366ff"></body>`, ``, Options{})
 	el := res.ByID["c"].(*El)
-	if el.isControl() || el.backing != nil {
+	if el.isControl() || el.ctl().backing != nil {
 		t.Error("color input should not be an editable backing control")
 	}
 	res.Root.Layout(qui.Rect{X: 0, Y: 0, W: 300, H: 100})
@@ -374,9 +378,9 @@ func TestInputDateFormatHint(t *testing.T) {
 	res := RenderDoc(`<body><input id="d" type="date"></body>`, ``, Options{})
 	el := res.ByID["d"].(*El)
 	el.ensureBacking()
-	in, ok := el.backing.(*widgets.Input)
+	in, ok := el.ctl().backing.(*widgets.Input)
 	if !ok {
-		t.Fatalf("date input backing = %T, want *widgets.Input", el.backing)
+		t.Fatalf("date input backing = %T, want *widgets.Input", el.ctl().backing)
 	}
 	if in.Placeholder != "YYYY-MM-DD" {
 		t.Errorf("date placeholder = %q, want YYYY-MM-DD", in.Placeholder)
@@ -512,5 +516,38 @@ func TestColorPaletteSwatchesKeepFill(t *testing.T) {
 		if b.StateLayerColor.A != 0 {
 			t.Error("swatch must have no hover/focus tint overlay")
 		}
+	}
+}
+
+// A button's content is centered vertically, and on the inline axis where
+// text-align puts it: centered by the UA sheet, at the padding edge under
+// an author's `text-align: left` (a menu item that is a <button>).
+func TestButtonContentFollowsTextAlign(t *testing.T) {
+	res := RenderDoc(`<body>
+		<button id="c">Edit file</button>
+		<button id="l" style="text-align: left">Edit file</button>
+		<button id="r" style="text-align: right">Edit file</button>
+	</body>`, `button { display: block; width: 300px; padding: 4px 8px 4px 32px; border: 0 }`, Options{})
+	sz := res.Root.Measure(qui.Size{W: 600})
+	res.Root.Layout(qui.Rect{W: 600, H: sz.H})
+	at := func(id string) (x, w float32) {
+		b := res.ByID[id].(*El)
+		kids := b.ChildList()
+		if len(kids) == 0 {
+			t.Fatalf("#%s has no content box", id)
+		}
+		return kids[0].Bounds().X - b.Bounds().X, kids[0].Bounds().W
+	}
+	cx, w := at("c")
+	lx, _ := at("l")
+	rx, _ := at("r")
+	if want := 32 + (300-32-8-w)/2; cx < want-1 || cx > want+1 {
+		t.Errorf("default button content at x=%v, want centered at %v", cx, want)
+	}
+	if lx < 31 || lx > 33 {
+		t.Errorf("text-align:left button content at x=%v, want 32 (the padding edge)", lx)
+	}
+	if want := 300 - 8 - w; rx < want-1 || rx > want+1 {
+		t.Errorf("text-align:right button content at x=%v, want %v", rx, want)
 	}
 }

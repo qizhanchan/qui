@@ -1,6 +1,10 @@
 package qui
 
-import "github.com/qizhanchan/qui/internal/platform/contract"
+import (
+	"os"
+
+	"github.com/qizhanchan/qui/internal/platform/contract"
+)
 
 // WindowPopup is a borderless, transparent window owned by another window
 // of the app: a popup freed from its owner's bounds — a chooser opened
@@ -160,4 +164,96 @@ func (w *Window) WorkAreaAt(pt Point) (Rect, bool) {
 		}
 	}
 	return fallback, fallback.W > 0 && fallback.H > 0
+}
+
+// Popup windows are pooled per owner: an OS window plus a GPU context per
+// context menu or completion list is too slow. The pool lives on the owner
+// (LocalValue) because owners may run on different threads (page windows,
+// RFC 0005).
+type popupPoolKey struct{}
+
+// popupCapableKey memoizes on an owner whether it gets popup windows.
+type popupCapableKey struct{}
+
+type popupPoolState struct {
+	list   []*Window
+	hooked bool
+}
+
+// popupPoolMax bounds the windows parked per owner.
+const popupPoolMax = 4
+
+// AcquirePopupWindow returns a hidden WindowPopup owned by owner: a parked
+// one when there is one, else a new one (NewPopupWindow). Give it back
+// with ReleasePopupWindow. ErrPopupWindowUnsupported where the backend
+// has none (or QUI_POPUP_WINDOWS=0): use an in-window overlay instead.
+func AcquirePopupWindow(owner *Window) (*Window, error) {
+	if owner == nil || os.Getenv("QUI_POPUP_WINDOWS") == "0" {
+		return nil, ErrPopupWindowUnsupported
+	}
+	st, _ := owner.LocalValue(popupPoolKey{}).(*popupPoolState)
+	if st == nil {
+		st = &popupPoolState{}
+		owner.SetLocalValue(popupPoolKey{}, st)
+	}
+	if n := len(st.list); n > 0 {
+		w := st.list[n-1]
+		st.list = st.list[:n-1]
+		return w, nil
+	}
+	w, err := NewPopupWindow(owner, 1, 1)
+	if err != nil {
+		return nil, err
+	}
+	if !st.hooked {
+		st.hooked = true
+		// Owned windows close with their owner; forget the parked ones.
+		owner.OnClose(func() {
+			owner.SetLocalValue(popupPoolKey{}, nil)
+			owner.SetLocalValue(popupCapableKey{}, nil)
+		})
+	}
+	return w, nil
+}
+
+// ReleasePopupWindow hides w, empties it and parks it for owner's next
+// AcquirePopupWindow (or closes it when the pool is full).
+func ReleasePopupWindow(owner, w *Window) {
+	if w == nil {
+		return
+	}
+	w.Hide()
+	w.SetRoot(nil)
+	var st *popupPoolState
+	if owner != nil {
+		st, _ = owner.LocalValue(popupPoolKey{}).(*popupPoolState)
+	}
+	if st == nil || !st.hooked || len(st.list) >= popupPoolMax {
+		w.Close()
+		return
+	}
+	st.list = append(st.list, w)
+}
+
+// PopupWindowsAvailable reports whether owner gets popup windows
+// (AcquirePopupWindow succeeds), memoized per owner — for a popup that
+// places itself differently in its own window (against the display) than
+// as an overlay (against the window).
+func PopupWindowsAvailable(owner *Window) bool {
+	if owner == nil {
+		return false
+	}
+	if os.Getenv("QUI_POPUP_WINDOWS") == "0" {
+		return false
+	}
+	if ok, known := owner.LocalValue(popupCapableKey{}).(bool); known {
+		return ok
+	}
+	w, err := AcquirePopupWindow(owner)
+	ok := err == nil
+	if ok {
+		ReleasePopupWindow(owner, w)
+	}
+	owner.SetLocalValue(popupCapableKey{}, ok)
+	return ok
 }

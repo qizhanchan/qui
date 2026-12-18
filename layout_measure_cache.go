@@ -3,6 +3,7 @@ package qui
 import (
 	"fmt"
 	"log"
+	"sync/atomic"
 )
 
 // Measure caching.
@@ -43,18 +44,21 @@ const measureCacheSize = 16
 
 // layoutEpoch is bumped for changes that can alter any widget's measured
 // size without passing through its own InvalidateLayout.
-var layoutEpoch uint64
+var layoutEpoch atomic.Uint64
 
 // invalidateAllMeasures discards every cached measurement in the process.
-func invalidateAllMeasures() { layoutEpoch++ }
+func invalidateAllMeasures() { layoutEpoch.Add(1) }
 
 type measureEpoch struct{ layout, theme, font, locale uint64 }
 
 func currentMeasureEpoch() measureEpoch {
-	return measureEpoch{layoutEpoch, ThemeGeneration(), FontRegistryGeneration(), LocaleGeneration()}
+	return measureEpoch{layoutEpoch.Load(), ThemeGeneration(), FontRegistryGeneration(), LocaleGeneration()}
 }
 
-type measureEntry struct{ avail, size Size }
+type measureEntry struct {
+	avail, size Size
+	indef       bool // measured with percentage widths indefinite
+}
 
 // measureCache is a widget's memo of Measure results. version changes on
 // every invalidation, so a Measure that was in flight when its subtree
@@ -64,35 +68,55 @@ type measureCache struct {
 	version uint64
 	entries []measureEntry
 	next    int // ring position once entries is full
+	// intrinsic memoizes the widget's content-derived min- and
+	// max-content widths (see cachedIntrinsic), under the same validity
+	// rules as entries: [kind][percentages indefinite].
+	intrinsic [2][2]intrinsicEntry
+}
+
+// intrinsicEntry is one memoized intrinsic width.
+type intrinsicEntry struct {
+	v  float32
+	ok bool
 }
 
 func (c *measureCache) invalidate() {
 	c.version++
 	c.entries = c.entries[:0]
 	c.next = 0
+	c.intrinsic = [2][2]intrinsicEntry{}
 }
 
-func (c *measureCache) lookup(avail Size, epoch measureEpoch) (Size, bool) {
-	if c.epoch != epoch {
-		c.epoch = epoch
-		c.entries = c.entries[:0]
-		c.next = 0
+// syncEpoch drops everything cached under an older measure epoch.
+func (c *measureCache) syncEpoch(epoch measureEpoch) bool {
+	if c.epoch == epoch {
+		return true
+	}
+	c.epoch = epoch
+	c.entries = c.entries[:0]
+	c.next = 0
+	c.intrinsic = [2][2]intrinsicEntry{}
+	return false
+}
+
+func (c *measureCache) lookup(avail Size, epoch measureEpoch, indef bool) (Size, bool) {
+	if !c.syncEpoch(epoch) {
 		return Size{}, false
 	}
 	for _, e := range c.entries {
-		if e.avail == avail {
+		if e.avail == avail && e.indef == indef {
 			return e.size, true
 		}
 	}
 	return Size{}, false
 }
 
-func (c *measureCache) store(avail, size Size) {
+func (c *measureCache) store(avail, size Size, indef bool) {
 	if len(c.entries) < measureCacheSize {
-		c.entries = append(c.entries, measureEntry{avail, size})
+		c.entries = append(c.entries, measureEntry{avail, size, indef})
 		return
 	}
-	c.entries[c.next] = measureEntry{avail, size}
+	c.entries[c.next] = measureEntry{avail, size, indef}
 	c.next = (c.next + 1) % measureCacheSize
 }
 
@@ -129,7 +153,8 @@ func MeasureChild(w Widget, avail Size) Size {
 	if wo, ok := w.(WidthOnlyMeasurer); ok && wo.MeasuresByWidthOnly() {
 		key.H = 0
 	}
-	if size, hit := c.lookup(key, epoch); hit {
+	indef := IntrinsicWidthMeasurement(w)
+	if size, hit := c.lookup(key, epoch, indef); hit {
 		if layoutCacheVerify.Load() {
 			verifyMeasure(w, avail, size)
 		}
@@ -140,9 +165,94 @@ func MeasureChild(w Widget, avail Size) Size {
 	// Only keep a result nothing invalidated while it was being computed
 	// (a descendant's Measure may adjust state and InvalidateLayout).
 	if c.version == version && c.epoch == currentMeasureEpoch() {
-		c.store(key, size)
+		c.store(key, size, indef)
 	}
 	return size
+}
+
+// MeasuresHold reports whether every size w's ancestors have asked it for
+// since its last invalidation — the avail→size answers in its measure memo
+// — is still what measure(avail) gives. A widget changing state in the
+// middle of its parent's Layout uses it to tell whether anything above it
+// can have sized itself on a stale answer (if not, InvalidateOwnLayout
+// suffices). Cached intrinsic widths count as answers it cannot re-check.
+func MeasuresHold(w Widget, measure func(Size) Size) bool {
+	mc, ok := w.(measureCacher)
+	if !ok {
+		return false
+	}
+	c := mc.measureCacheRef()
+	if c.epoch != currentMeasureEpoch() {
+		return len(c.entries) == 0
+	}
+	for _, k := range c.intrinsic {
+		for _, e := range k {
+			if e.ok {
+				return false
+			}
+		}
+	}
+	for _, e := range c.entries {
+		if measure(e.avail) != e.size {
+			return false
+		}
+	}
+	return true
+}
+
+// cachedIntrinsic returns compute() — w's content min-content (max false)
+// or max-content (max true) width — memoized like MeasureChild: the value
+// stands until something in w's subtree invalidates layout or a global
+// measure input changes. Intrinsic widths do not depend on the available
+// space, so one entry per kind is enough; without the memo, a shrink-to-
+// fit box nested in a flex row nested in a table recomputed its whole
+// subtree's intrinsic widths at every level (react.dev spent seconds
+// re-tokenizing its code blocks).
+func cachedIntrinsic(w Widget, max bool, compute func() float32) float32 {
+	mc, ok := w.(measureCacher)
+	if !ok {
+		return compute()
+	}
+	c := mc.measureCacheRef()
+	epoch := currentMeasureEpoch()
+	c.syncEpoch(epoch)
+	kind, indef := 0, 0
+	if max {
+		kind = 1
+	}
+	if IntrinsicWidthMeasurement(w) {
+		indef = 1
+	}
+	e := &c.intrinsic[kind][indef]
+	if e.ok {
+		if layoutCacheVerify.Load() {
+			verifyIntrinsic(w, max, e.v, compute)
+		}
+		return e.v
+	}
+	version := c.version
+	v := compute()
+	if c.version == version && c.epoch == currentMeasureEpoch() {
+		*e = intrinsicEntry{v: v, ok: true}
+	}
+	return v
+}
+
+func verifyIntrinsic(w Widget, max bool, cached float32, compute func() float32) {
+	fresh := compute()
+	if fresh == cached {
+		return
+	}
+	kind := "min"
+	if max {
+		kind = "max"
+	}
+	key := fmt.Sprintf("%T/%s-content", w, kind)
+	if verifiedStale[key] {
+		return
+	}
+	verifiedStale[key] = true
+	log.Printf("qui/layoutcache: STALE %s cached=%v fresh=%v — it changed size without InvalidateLayout on itself", key, cached, fresh)
 }
 
 // verifiedStale remembers which widget types already reported a stale

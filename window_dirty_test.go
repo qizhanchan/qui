@@ -2,6 +2,7 @@ package qui
 
 import (
 	"bytes"
+	"image"
 	"testing"
 )
 
@@ -136,5 +137,87 @@ func TestScrollPixelsRepaintsFractionalEdges(t *testing.T) {
 	w2.Step()
 	if !bytes.Equal(got.Pix, r2.Snapshot().Pix) {
 		t.Fatal("edge pixels the move snapped away kept their old content")
+	}
+}
+
+// Past maxContentDirty, content damage is merged (Chromium's
+// InvalidationRegion simplifies to bounds) instead of counting the whole
+// content as damaged: five antd spinners animate 26 small boxes a frame,
+// and "all" re-rasterized every content tile every frame.
+func TestContentDirtyMergesPastLimit(t *testing.T) {
+	w := NewTestWindow(Size{W: 800, H: 600})
+	var want []Rect
+	for i := 0; i < 26; i++ {
+		r := Rect{X: float32(30 * i), Y: float32(10 * (i % 3)), W: 12, H: 12}
+		want = append(want, r)
+		w.noteContentDirty(r)
+	}
+	rects, all := w.ContentDirty()
+	if all {
+		t.Fatal("26 small rects escalated to all-content damage")
+	}
+	if len(rects) > maxContentDirty {
+		t.Fatalf("%d rects kept, cap %d", len(rects), maxContentDirty)
+	}
+	for _, r := range want {
+		covered := false
+		for _, d := range rects {
+			if rectContains(d, r) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			t.Errorf("damage %v not covered by %v", r, rects)
+		}
+	}
+	// A rect inside an earlier one adds nothing.
+	n := len(rects)
+	w.noteContentDirty(Rect{X: 1, Y: 1, W: 2, H: 2})
+	if rects, _ := w.ContentDirty(); len(rects) != n {
+		t.Errorf("contained rect grew the list to %d", len(rects))
+	}
+}
+
+// The damage rectangles a CPU frame reports (and a page host copies) cover
+// every pixel that changed — including what a ScrollPixels moved between
+// two separate paint clips, which lies inside their bounding box but in
+// neither clip (react.dev showed stale content there).
+func TestFrameDamageRectsCoverScrollPixels(t *testing.T) {
+	w, s, r := stripesWindow(t)
+	before := r.Snapshot()
+	if !w.ScrollPixels(Rect{X: 0, Y: 200, W: 800, H: 200}, 0, -30) {
+		t.Fatal("ScrollPixels declined")
+	}
+	w.InvalidateRect(Rect{X: 10, Y: 10, W: 20, H: 20})
+	w.InvalidateRect(Rect{X: 700, Y: 550, W: 20, H: 20})
+	s.off = 3 // repaints change the two small areas too
+	w.Step()
+	after := r.Snapshot()
+	rects := r.FrameDamageRects()
+	if rects == nil {
+		rects = []image.Rectangle{r.FrameDamage()}
+	}
+	b := after.Bounds()
+	missed := 0
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if before.RGBAAt(x, y) == after.RGBAAt(x, y) {
+				continue
+			}
+			in := false
+			for _, d := range rects {
+				if image.Pt(x, y).In(d) {
+					in = true
+					break
+				}
+			}
+			if !in {
+				missed++
+			}
+		}
+	}
+	if missed > 0 {
+		t.Fatalf("%d changed pixels outside the damage rectangles %v", missed, rects)
 	}
 }

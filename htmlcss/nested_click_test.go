@@ -156,3 +156,45 @@ func TestAuditSkipsHearsNestedClicks(t *testing.T) {
 		t.Fatalf("audit = %v, want none under a HearsNestedClicks row", got)
 	}
 }
+
+// The window's click record does not keep the clicked element once the
+// dispatch is over (a browser tab closed by its ✕ stayed alive through it,
+// with everything its handlers reach), and a closed window's record goes.
+func TestClickRecordReleasesTarget(t *testing.T) {
+	res, win, click := nestedRow(t)
+	closeBtn := res.ByID["close"].(*El)
+	closeBtn.SetOnClick(func() {})
+	click(closeBtn, qui.MouseButtonLeft)
+	r, ok := clickRecords.Load(win)
+	if !ok {
+		t.Fatal("no click record for the window")
+	}
+	if a := r.(*clickDispatch).activator; a != nil {
+		t.Fatalf("record still holds %s after the click", a.tag)
+	}
+	win.DrainJobsForTest()
+	if r.(*clickDispatch).ev != nil {
+		t.Fatal("record still holds the click event (and the widget it hit) after the dispatch")
+	}
+	win.Destroy()
+	if _, ok := clickRecords.Load(win); ok {
+		t.Fatal("a destroyed window's click record stayed")
+	}
+}
+
+// A shorter element-child list leaves no dropped node in the backing
+// node array's tail (the reactive re-render of a browser's tab strip kept
+// each closed tab — and its page — alive through its node there).
+func TestSetElementChildrenDropsTail(t *testing.T) {
+	res := RenderDoc(`<body><div id="p"><i id="a"></i><i id="b"></i><i id="c"></i><i id="d"></i></div></body>`, ``, Options{})
+	p := res.ByID["p"].(*El)
+	p.SetElementChildren([]qui.Widget{res.ByID["a"]})
+	if len(p.node.Children) != 1 {
+		t.Fatalf("%d nodes, want 1", len(p.node.Children))
+	}
+	for i, n := range p.node.Children[1:cap(p.node.Children)] {
+		if n != nil {
+			t.Errorf("node array slot %d still holds a dropped node", i+1)
+		}
+	}
+}

@@ -9,7 +9,7 @@ import (
 // Rows are 20px in a 100px viewport; row 6 sits at content Y 120..140.
 func TestScrollIntoViewNearest(t *testing.T) {
 	host, row6 := scrollHost(t)
-	sv := host.scrollView
+	sv := host.scr().scrollView
 
 	row6.ScrollIntoView(ScrollBlockNearest)
 	if got := sv.ScrollOffset(); got != 40 {
@@ -33,7 +33,7 @@ func TestScrollIntoViewNearest(t *testing.T) {
 
 func TestScrollIntoViewBlocks(t *testing.T) {
 	host, row6 := scrollHost(t)
-	sv := host.scrollView
+	sv := host.scr().scrollView
 	cases := []struct {
 		block ScrollBlock
 		want  float32
@@ -55,7 +55,7 @@ func TestScrollIntoViewBlocks(t *testing.T) {
 // Start-aligning the last row would need offset 380; it clamps to the max.
 func TestScrollIntoViewCenterIfNeededKeepsVisible(t *testing.T) {
 	host, row6 := scrollHost(t)
-	sv := host.scrollView
+	sv := host.scr().scrollView
 	sv.ScrollTo(50) // row 6 on screen at 70..90
 	row6.ScrollIntoView(ScrollBlockCenterIfNeeded)
 	if got := sv.ScrollOffset(); got != 50 {
@@ -88,7 +88,7 @@ func TestScrollIntoViewClamps(t *testing.T) {
 	host.Layout(qui.Rect{W: 200, H: 100})
 
 	rows[19].(*El).ScrollIntoView(ScrollBlockStart)
-	sv := host.scrollView
+	sv := host.scr().scrollView
 	if got, max := sv.ScrollOffset(), sv.MaxScroll(); got != max || max <= 0 {
 		t.Errorf("offset = %v, want max %v", got, max)
 	}

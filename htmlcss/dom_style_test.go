@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/image/font/gofont/goregular"
+
 	"github.com/qizhanchan/qui"
 )
 
@@ -34,32 +36,46 @@ import (
 //
 //	REFRESH_REF=1 go test ./htmlcss -run DOMStyle
 //
-// A difference qui knowingly has goes in domStyleAllowlist with its reason;
-// an entry that matches no difference fails the test.
+// A difference qui knowingly has goes in domStyleAllowlist with its gap and
+// reason; an entry that matches no difference fails the test.
+//
+// Properties a golden was recorded without are not compared, so extending
+// PROPS in dom-style.mjs leaves older goldens' meaning unchanged.
 
 // domStyleAllow excuses the properties matching prop of the ids matching
-// id in the fixtures matching fixture (path.Match patterns).
+// id in the fixtures matching fixture (path.Match patterns; prop may list
+// several, comma-separated, for one difference that shows in more than one
+// property, e.g. color and the border-top-color that follows it). gap is the
+// merged-audit gap ID ("01:H7") or a "qui:<topic>", as for domLayoutAllow.
 type domStyleAllow struct {
-	fixture, id, prop, reason string
+	fixture, id, prop, gap, reason string
 }
 
 var domStyleAllowlist = []domStyleAllow{
 	// qui models a list item as a block plus a hung marker (listmarker.go)
 	// rather than a distinct display type.
-	{"*", "li", "display", "list-item computes as block: qui lays a list item out as a block plus its marker"},
+	{"*", "li", "display", "qui:list-item-display", "list-item computes as block: qui lays a list item out as a block plus its marker"},
 
 	// Native appearance: Chrome reports CSS values its native theme then
 	// paints over; qui's backing widgets paint that chrome themselves.
-	{"controls", "text", "*", "a text field's border / padding / face are the backing Input's own chrome, not CSS"},
-	{"controls", "area", "*", "a textarea's border / padding / face are the backing TextArea's own chrome, not CSS"},
-	{"controls", "select", "*", "a select's border / face are the backing Select's own chrome, not CSS"},
-	{"controls", "hr", "*", "<hr> is drawn as a rule widget, not a CSS inset border"},
-	{"controls", "button", "border-*", "the push-button border is styled as Chrome paints it (1px #767676, rounded), not the 2px outset it reports"},
-	{"controls", "submit", "border-*", "the push-button border is styled as Chrome paints it (1px #767676, rounded), not the 2px outset it reports"},
-	{"controls", "button", "padding-*", "1px of the 2px border Chrome reports is padding here, beside the 1px painted hairline (same outer size)"},
-	{"controls", "submit", "padding-*", "1px of the 2px border Chrome reports is padding here, beside the 1px painted hairline (same outer size)"},
-	{"controls", "submit", "white-space", "an input button's value renders as a label: white-space isn't modeled"},
-	{"controls", "fieldset", "border-top-color", "the fieldset's 2px groove border is painted solid (no groove style) in its dark tone"},
+	{"controls", "text", "*", "qui:native-controls", "a text field's border / padding / face are the backing Input's own chrome, not CSS"},
+	{"controls", "area", "*", "qui:native-controls", "a textarea's border / padding / face are the backing TextArea's own chrome, not CSS"},
+	{"controls", "select", "*", "qui:native-controls", "a select's border / face are the backing Select's own chrome, not CSS"},
+	{"controls", "hr", "*", "qui:native-controls", "<hr> is drawn as a rule widget, not a CSS inset border"},
+	{"controls", "button", "border-*", "qui:native-controls", "the push-button border is styled as Chrome paints it (1px #767676, rounded), not the 2px outset it reports"},
+	{"controls", "submit", "border-*", "qui:native-controls", "the push-button border is styled as Chrome paints it (1px #767676, rounded), not the 2px outset it reports"},
+	{"controls", "submit", "white-space", "qui:native-controls", "an input button's value renders as a label: white-space isn't modeled"},
+	{"controls", "fieldset", "border-top-color", "05:L16", "the fieldset's 2px groove border is painted solid (no groove style) in its dark tone"},
+
+	// RFC 0006 P0 baseline: invalid declarations (invalid.html). Until parse-time validation lands (01 step 4), an invalid value still wins the cascade.
+
+	// CSS-wide keywords and all (keywords.html).
+
+	// Cascade layers (layers.html).
+
+	// Units (units.html).
+
+	// Custom properties, var() and env() (vars.html).
 }
 
 type domStyleGolden struct {
@@ -69,6 +85,11 @@ type domStyleGolden struct {
 
 func TestDOMStyle(t *testing.T) {
 	dir := filepath.Join("testdata", "style")
+	// Fixtures measuring font-relative units load GoRegular (as the layout
+	// fixtures do); register the same face.
+	if err := qui.LoadFontVariantFromBytes("GoRegular", qui.FontWeightNormal, false, goregular.TTF); err != nil {
+		t.Fatalf("register GoRegular: %v", err)
+	}
 	if os.Getenv("REFRESH_REF") == "1" {
 		node := os.Getenv("NODE_BIN")
 		if node == "" {
@@ -107,7 +128,10 @@ func runDOMStyleFixture(t *testing.T, dir, name string, used []bool) {
 	}
 	var golden domStyleGolden
 	readJSON(t, filepath.Join(dir, name+".golden.json"), &golden)
-	res := RenderDoc(string(html), "", Options{ViewportWidth: 640})
+	// Styled as a document, as Chrome loads the page: :root and rem then
+	// mean the <html> element, and vh the 480px viewport (VIEWPORT in
+	// dom-style.mjs).
+	res := RenderDoc(string(html), "", Options{ViewportWidth: 640, ViewportHeight: 480, DocumentRoot: true, Web: true})
 
 	ids := make([]string, 0, len(golden.Styles))
 	for id := range golden.Styles {
@@ -152,7 +176,12 @@ func domStyleExcuse(fixture, id, prop string, used []bool) bool {
 	for i, a := range domStyleAllowlist {
 		f, _ := path.Match(a.fixture, fixture)
 		d, _ := path.Match(a.id, id)
-		p, _ := path.Match(a.prop, prop)
+		p := false
+		for _, pat := range strings.Split(a.prop, ",") {
+			if ok, _ := path.Match(pat, prop); ok {
+				p = true
+			}
+		}
 		if f && d && p {
 			used[i] = true
 			excused = true
@@ -193,8 +222,8 @@ func cssValue(cs *ComputedStyle, prop string) (string, bool) {
 		}
 		return cs.Display, true
 	case "visibility":
-		if cs.Hidden {
-			return "hidden", true
+		if cs.Visibility != "" {
+			return cs.Visibility, true
 		}
 		return "visible", true
 	case "position":
@@ -299,6 +328,43 @@ func cssValue(cs *ComputedStyle, prop string) (string, bool) {
 			c = cs.Color // initial: currentColor
 		}
 		return cssColor(c), true
+	case "width", "height":
+		// A percentage or auto size is a used value (layout's job):
+		// compared only where qui holds a fixed length.
+		has, v, pct, expr := cs.HasWidth, cs.Width, cs.WidthPct, cs.widthExpr
+		if prop == "height" {
+			has, v, pct, expr = cs.HasHeight, cs.Height, cs.HeightPct, cs.heightExpr
+		}
+		if !has || pct != 0 || expr != "" {
+			return "", false
+		}
+		return cssPx(v), true
+	case "max-width":
+		if cs.MaxWidthPct != 0 {
+			return "", false
+		}
+		if cs.MaxWidth == 0 {
+			return "none", true
+		}
+		return cssPx(cs.MaxWidth), true
+	case "text-indent":
+		return cssPx(cs.TextIndent), true
+	case "word-spacing":
+		return cssPx(cs.WordSpacing), true
+	case "pointer-events":
+		if cs.PointerNone {
+			return "none", true
+		}
+		return "auto", true
+	case "text-shadow":
+		if len(cs.TextShadows) == 0 {
+			return "none", true
+		}
+		parts := make([]string, len(cs.TextShadows))
+		for i, sh := range cs.TextShadows {
+			parts[i] = cssColor(sh.Color) + " " + cssPx(sh.X) + " " + cssPx(sh.Y) + " " + cssPx(sh.Blur)
+		}
+		return strings.Join(parts, ", "), true
 	case "border-top-left-radius":
 		r := cs.Radius
 		if cs.Corners != (qui.CornerRadii{}) {

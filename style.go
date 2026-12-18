@@ -1,7 +1,8 @@
 package qui
 
 import (
-	"reflect"
+	"maps"
+	"slices"
 
 	"github.com/qizhanchan/qui/internal/gfx"
 )
@@ -68,8 +69,12 @@ type Style struct {
 	// then falls back to widget MinSize/MaxSize/PreferredSize and finally
 	// to Measure. Width/Height act as a preferred-size override on the
 	// respective axis; MinWidth/MinHeight/MaxWidth/MaxHeight clamp.
-	Width     float32
-	Height    float32
+	Width  float32
+	Height float32
+	// WidthSet/HeightSet distinguish a definite zero from the default auto
+	// size. Positive sizes remain definite without these flags.
+	WidthSet  bool
+	HeightSet bool
 	MinWidth  float32
 	MinHeight float32
 	MaxWidth  float32
@@ -104,22 +109,62 @@ type Style struct {
 	MarginTopAuto    bool
 	MarginBottomAuto bool
 
+	// FlexAutoMin gives the widget CSS's automatic minimum size as a flex
+	// item (`min-width/min-height: auto`, CSS Flexbox § 4.5): when no
+	// minimum is set on the main axis, the item never shrinks below its
+	// content (min-content width in a row, content height in a column).
+	// Off, a flex item may shrink to zero — the long-standing qui default
+	// that apps' layouts rely on; htmlcss's web-compat mode turns it on.
+	// One flag per axis: `min-height: 0` opts a column item out while its
+	// width keeps the automatic minimum.
+	FlexAutoMinWidth  bool
+	FlexAutoMinHeight bool
+
+	// Float / Clear are CSS float and clear for a child of a FlowLayout;
+	// NewFormattingContext marks a box that establishes a new block
+	// formatting context (it is placed beside floats rather than under
+	// them, and contains its own). See layout_float.go.
+	Float                FloatSide
+	Clear                ClearSide
+	NewFormattingContext bool
+
 	// Min*Pct/Max*Pct express min/max sizes as a FRACTION (0–1] of the
 	// containing block on that axis (CSS `max-width: 100%`). Like
 	// Width/HeightPct they resolve at layout time in the engine that knows
 	// the containing size; the absolute Min*/Max* fields win when set.
+	// AspectRatio (width / height, 0 = none) and whether it sizes the
+	// border box (box-sizing: border-box) or the content box. An auto
+	// width with a definite Height follows it in intrinsic sizing
+	// (MaxContentWidth / MinContentWidth); htmlcss applies the height side.
+	AspectRatio     float32
+	AspectBorderBox bool
+
 	MinWidthPct  float32
 	MinHeightPct float32
 	MaxWidthPct  float32
 	MaxHeightPct float32
+	// MinWidthPctOffset / MaxWidthPctOffset add px to a resolved
+	// percentage min / max width: the length part of calc(% ± length).
+	MinWidthPctOffset float32
+	MaxWidthPctOffset float32
+	// MinHeightPctOffset / MaxHeightPctOffset: the same for heights.
+	MinHeightPctOffset float32
+	MaxHeightPctOffset float32
 
 	// Layout participation. Mirror FlexItem so a child's flex behavior
 	// can be declared in Style. FlexLayout reads FlexItem() first; when
 	// FlexItem is zero-valued, it falls back to these fields.
-	Grow      float32
-	Shrink    float32
-	Basis     float32
-	AlignSelf AlignCross
+	Grow   float32
+	Shrink float32
+	Basis  float32
+	// BasisPct is a percentage flex-basis as a fraction of the flex
+	// container's main size; BasisExtra is added to it (a calc() offset,
+	// content-box padding). Used when Basis is 0.
+	BasisPct    float32
+	BasisExtra  float32 // in a row
+	BasisExtraV float32 // in a column
+	AlignSelf   AlignCross
+	JustifySelf AlignCross // per-item inline-axis alignment in a grid
 	// BasisAuto keeps a growing item's basis at its content size (CSS
 	// flex-basis: auto, as in `flex: auto` or a bare flex-grow) instead of
 	// the engine's Grow>0 ⇒ basis 0 default (`flex: <n>`).
@@ -332,7 +377,44 @@ func (s Style) Clone() Style {
 	return out
 }
 
-func stylesEqual(a, b Style) bool { return reflect.DeepEqual(a, b) }
+// stylesEqual reports whether two styles are the same value. It compares
+// field by field: reflect.DeepEqual boxed both styles (a kilobyte) for every
+// SetStyle of a document build. TestStylesEqualCoversFields fails when a
+// field is added here without a comparison.
+func stylesEqual(a, b *Style) bool {
+	return a.Background == b.Background && a.Foreground == b.Foreground && a.Border == b.Border &&
+		a.BorderSize == b.BorderSize && a.BorderWidths == b.BorderWidths && a.BorderColors == b.BorderColors &&
+		a.BorderStyle == b.BorderStyle && a.Radius == b.Radius && a.Corners == b.Corners &&
+		a.Padding == b.Padding && a.Margin == b.Margin &&
+		a.LineHeight == b.LineHeight && a.LetterSpacing == b.LetterSpacing && a.TextAlign == b.TextAlign &&
+		a.Width == b.Width && a.Height == b.Height && a.WidthSet == b.WidthSet && a.HeightSet == b.HeightSet &&
+		a.MinWidth == b.MinWidth && a.MinHeight == b.MinHeight && a.MaxWidth == b.MaxWidth && a.MaxHeight == b.MaxHeight &&
+		a.WidthPct == b.WidthPct && a.HeightPct == b.HeightPct && a.PctExtra == b.PctExtra &&
+		a.MarginLeftAuto == b.MarginLeftAuto && a.MarginRightAuto == b.MarginRightAuto &&
+		a.MarginTopAuto == b.MarginTopAuto && a.MarginBottomAuto == b.MarginBottomAuto &&
+		a.FlexAutoMinWidth == b.FlexAutoMinWidth && a.FlexAutoMinHeight == b.FlexAutoMinHeight &&
+		a.Float == b.Float && a.Clear == b.Clear && a.NewFormattingContext == b.NewFormattingContext &&
+		a.AspectRatio == b.AspectRatio && a.AspectBorderBox == b.AspectBorderBox &&
+		a.MinWidthPct == b.MinWidthPct && a.MinHeightPct == b.MinHeightPct &&
+		a.MaxWidthPct == b.MaxWidthPct && a.MaxHeightPct == b.MaxHeightPct &&
+		a.MinWidthPctOffset == b.MinWidthPctOffset && a.MaxWidthPctOffset == b.MaxWidthPctOffset &&
+		a.MinHeightPctOffset == b.MinHeightPctOffset && a.MaxHeightPctOffset == b.MaxHeightPctOffset &&
+		a.Grow == b.Grow && a.Shrink == b.Shrink && a.Basis == b.Basis && a.BasisPct == b.BasisPct &&
+		a.BasisExtra == b.BasisExtra && a.BasisExtraV == b.BasisExtraV &&
+		a.AlignSelf == b.AlignSelf && a.JustifySelf == b.JustifySelf && a.BasisAuto == b.BasisAuto &&
+		a.Opacity == b.Opacity && a.Shadow == b.Shadow &&
+		slices.Equal(a.ExtraShadows, b.ExtraShadows) && fontsEqual(&a.Font, &b.Font)
+}
+
+// fontsEqual is exact equality of two font values (FontStyleEqual is the
+// looser "renders the same").
+func fontsEqual(a, b *Font) bool {
+	return a.Family == b.Family && a.Size == b.Size && a.Bold == b.Bold && a.Weight == b.Weight &&
+		a.Italic == b.Italic && a.SmallCaps == b.SmallCaps && a.NoSynthesis == b.NoSynthesis &&
+		a.LetterSpacing == b.LetterSpacing && a.WordSpacing == b.WordSpacing &&
+		slices.Equal(a.Fallbacks, b.Fallbacks) && slices.Equal(a.Features, b.Features) &&
+		maps.Equal(a.Variations, b.Variations)
+}
 
 // styleLayoutEqual compares only fields that can affect measurement or
 // placement. Paint-only changes should repaint without forcing a full tree
@@ -354,9 +436,15 @@ func styleLayoutEqual(a, b Style) bool {
 		a.MarginRightAuto == b.MarginRightAuto &&
 		a.MarginTopAuto == b.MarginTopAuto &&
 		a.MarginBottomAuto == b.MarginBottomAuto &&
+		a.FlexAutoMinWidth == b.FlexAutoMinWidth && a.FlexAutoMinHeight == b.FlexAutoMinHeight &&
+		a.Float == b.Float && a.Clear == b.Clear && a.NewFormattingContext == b.NewFormattingContext &&
 		a.MinWidthPct == b.MinWidthPct && a.MinHeightPct == b.MinHeightPct &&
+		a.AspectRatio == b.AspectRatio && a.AspectBorderBox == b.AspectBorderBox &&
 		a.MaxWidthPct == b.MaxWidthPct && a.MaxHeightPct == b.MaxHeightPct &&
+		a.MinWidthPctOffset == b.MinWidthPctOffset && a.MaxWidthPctOffset == b.MaxWidthPctOffset &&
+		a.MinHeightPctOffset == b.MinHeightPctOffset && a.MaxHeightPctOffset == b.MaxHeightPctOffset &&
 		a.Grow == b.Grow && a.Shrink == b.Shrink && a.Basis == b.Basis &&
+		a.BasisPct == b.BasisPct && a.BasisExtra == b.BasisExtra && a.BasisExtraV == b.BasisExtraV &&
 		a.AlignSelf == b.AlignSelf
 }
 
@@ -425,6 +513,7 @@ const (
 // Theme.Elevation as ElevationLevel pairs.
 type ShadowStyle struct {
 	X, Y, Blur, Spread float32
+	Inset              bool
 	Color              Color
 }
 
@@ -562,6 +651,9 @@ func (s Style) MergedWith(override Style) Style {
 	}
 	if override.Basis != 0 {
 		out.Basis = override.Basis
+	}
+	if override.BasisPct != 0 {
+		out.BasisPct, out.BasisExtra, out.BasisExtraV = override.BasisPct, override.BasisExtra, override.BasisExtraV
 	}
 	if override.AlignSelf != 0 {
 		out.AlignSelf = override.AlignSelf

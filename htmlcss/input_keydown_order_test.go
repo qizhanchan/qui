@@ -24,7 +24,7 @@ func TestInputKeyDownRunsBeforeControl(t *testing.T) {
 	root.Layout(qui.Rect{W: 400, H: 100})
 
 	in.ensureBacking()
-	field := in.backing.(*widgets.Input)
+	field := in.ctl().backing.(*widgets.Input)
 	submitted := 0
 	in.SetOnSubmit(func(string) { submitted++ })
 	var seen []qui.Key

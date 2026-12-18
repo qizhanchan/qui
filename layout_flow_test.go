@@ -128,3 +128,82 @@ func TestFlowLayoutPercentMinMax(t *testing.T) {
 		t.Errorf("min-height:50%% of 200: got %v, want 100", tall.Bounds().H)
 	}
 }
+
+func TestFlowMaxContentFloatsSideBySide(t *testing.T) {
+	float := func(w float32, side FloatSide, clear ClearSide) *flowChild {
+		c := newFlowChild(w, 10, FlowBlock)
+		c.Style().Width, c.Style().Float, c.Style().Clear = w, side, clear
+		return c
+	}
+	got := FlowLayout{}.MaxContentWidth([]Widget{float(75, FloatLeft, ClearNone), float(75, FloatLeft, ClearNone), float(30, FloatRight, ClearNone)})
+	if got != 180 {
+		t.Errorf("floats max-content = %v, want 180 (side by side)", got)
+	}
+	got = FlowLayout{}.MaxContentWidth([]Widget{float(75, FloatLeft, ClearNone), float(60, FloatLeft, ClearLeft)})
+	if got != 75 {
+		t.Errorf("cleared float max-content = %v, want 75", got)
+	}
+}
+
+func TestFlowBlockMinWidthWinsOverMaxWidth(t *testing.T) {
+	c := newFlowChild(50, 20, FlowBlock)
+	c.Style().MinWidth, c.Style().MaxWidth = 120, 80
+	FlowLayout{}.Apply([]Widget{c}, Rect{W: 200, H: 100})
+	if c.Bounds().W != 120 {
+		t.Errorf("width = %v, want 120 (min-width beats max-width)", c.Bounds().W)
+	}
+}
+
+// lastLineRun is an inline run whose last line ends at x = end.
+type lastLineRun struct {
+	flowChild
+	end float32
+}
+
+func (r *lastLineRun) LastLineEnd(w float32) (top, right float32, ok bool) { return 0, r.end, true }
+
+func TestFlowRightFloatJoinsPrecedingLine(t *testing.T) {
+	run := &lastLineRun{end: 120}
+	run.flowChild = *newFlowChild(0, 20, FlowBlock)
+	run.SetSelf(run)
+	fl := newFlowChild(60, 20, FlowBlock)
+	fl.Style().Width, fl.Style().Float = 60, FloatRight
+	wide := newFlowChild(0, 20, FlowBlock)
+	wide.Style().Width, wide.Style().Float = 150, FloatRight
+	FlowLayout{Floats: &FloatState{}}.Apply([]Widget{run, fl, wide}, Rect{W: 300, H: 100})
+	if fl.Bounds().Y != 0 || fl.Bounds().X != 240 {
+		t.Errorf("fitting float at %v, want on the run's line at x=240", fl.Bounds())
+	}
+	if wide.Bounds().Y != 20 {
+		t.Errorf("float too wide for the line's rest at y=%v, want below (20)", wide.Bounds().Y)
+	}
+}
+
+// collapser is a flow container whose margins collapse with its children.
+type collapser struct {
+	Container
+}
+
+func (c *collapser) MarginsCollapseWithChildren() bool { return true }
+
+// An empty first child's margins collapse through it into the container's
+// top margin, and the next block's top margin adjoins them (CSS 2.1 §8.3.1).
+func TestFlowLeadingEmptyBlockCollapsesIntoParent(t *testing.T) {
+	empty := newFlowChild(0, 0, FlowBlock)
+	empty.Style().Margin = Insets{Top: 16, Bottom: 16}
+	next := newFlowChild(0, 30, FlowBlock)
+	host := &collapser{Container: *NewContainer(FlowLayout{}, empty, next)}
+	host.SetSelf(host)
+	host.Style().Padding = Insets{}
+	head := newFlowChild(0, 30, FlowBlock)
+	head.Style().Margin = Insets{Bottom: 20}
+	outer := NewContainer(FlowLayout{}, head, host)
+	outer.Style().Padding = Insets{}
+	outer.Layout(Rect{W: 200, H: 200})
+	if y := host.Bounds().Y; y != 50 {
+		t.Errorf("container y = %v, want 50 (max(20, 16, 16) below the header)", y)
+	}
+	if y := next.Bounds().Y; y != 50 {
+		t.Errorf("block after the empty one y = %v, want 50", y)
+	}
+}

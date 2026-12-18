@@ -200,6 +200,15 @@ func Recycle(f *Frame) {
 	framePool.Unlock()
 }
 
+// TrimPool drops every recycled frame (a suspended player's decoders are
+// gone; the next decode allocates afresh).
+func TrimPool() {
+	framePool.Lock()
+	clear(framePool.free)
+	framePool.free = framePool.free[:0]
+	framePool.Unlock()
+}
+
 // frameOf produces the cropped output copy of a picture.
 func (p *picture) frame() *Frame {
 	w, h := p.dispW, p.dispH

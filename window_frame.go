@@ -24,7 +24,12 @@ func (w *Window) Invalidate() {
 		return
 	}
 	w.assertUIThread("Window.Invalidate")
+	if debugDamage {
+		// The whole window, content caches included: name who asked.
+		w.noteDamage("window:"+damageCallerAt(1), Rect{W: w.lastSize.W, H: w.lastSize.H})
+	}
 	w.dirtyRegion = Rect{W: w.lastSize.W, H: w.lastSize.H}
+	w.contentDirtyAll = true
 }
 
 // resizeTo records a logical window-size change and wakes both layout
@@ -54,10 +59,17 @@ func (w *Window) resizeTo(size Size) {
 // the current dirty region so multiple calls within a single frame
 // accumulate. Coordinates are in logical (post-layout) window space.
 func (w *Window) InvalidateRect(r Rect) {
-	if w == nil || r.IsEmpty() {
+	if w == nil || r.IsEmpty() || w.noInvalidation > 0 {
 		return
 	}
 	w.assertUIThread("Window.InvalidateRect")
+	if debugDamage {
+		if w.damageNoted > 0 {
+			w.damageNoted-- // attributed to its widget already
+		} else {
+			w.noteDamage(damageCaller(), r)
+		}
+	}
 	w.unionDirty(r)
 }
 
@@ -67,26 +79,64 @@ func (w *Window) InvalidateRect(r Rect) {
 // overlays, programmatic Layout calls, tests) the widget's old and new
 // paint extents are invalidated directly so the move is visible without
 // a layout pass to promote it.
-func (w *Window) noteBoundsChange(oldPaint, newPaint Rect) {
+func (w *Window) noteBoundsChange(self Widget, oldRect, oldPaint, newPaint Rect) {
 	if w == nil {
 		return
 	}
 	w.assertUIThread("Window.noteBoundsChange")
 	if w.inLayoutPass {
+		if _, seen := w.jitterSeen[self]; seen {
+			return
+		}
 		// Sub-pixel jitter (float text advances make flex hand a widget
 		// 581.95px one frame and 582px the next) must not promote the
 		// whole frame: both extents cover the same pixels, so repainting
 		// them in place is exact. Only a real move (≥ boundsEpsilon on
 		// some edge) needs the full repaint.
-		if rectsNearlyEqual(oldPaint, newPaint, boundsEpsilon) {
+		//
+		// The repaint waits for the end of the pass, like a real move's: a
+		// box laid out twice in one pass may end exactly where it started,
+		// and then nothing of it changed. A fixed box is — placed by its
+		// container, then against the viewport — and when both places show
+		// the same pixels (a box as large as the window: YouTube's hidden
+		// guide drawer and its scrim) each layout pass used to repaint the
+		// whole window twice.
+		if _, moved := w.movedFirst[self]; !moved && rectsNearlyEqual(oldPaint, newPaint, boundsEpsilon) {
+			if len(w.jitters) < maxJitterRects {
+				if w.jitterSeen == nil {
+					w.jitterSeen = map[Widget]struct{}{}
+				}
+				w.jitterSeen[self] = struct{}{}
+				w.jitters = append(w.jitters, jitterEntry{w: self, rect: oldRect, paint: oldPaint})
+				return
+			}
 			w.InvalidateRect(oldPaint)
 			w.InvalidateRect(newPaint)
 			return
 		}
-		if paintDebugEnabled.Load() && !w.boundsChanged {
-			log.Printf("qui: paint promoted to full repaint; first moved widget: %+v -> %+v", oldPaint, newPaint)
+		// A real move: the widget's extent before the pass is kept, and
+		// after the pass its final extent is compared with it (a box laid
+		// out twice in one pass — a fixed box placed by its container,
+		// then against the viewport — may end where it started). Kept as
+		// a list while it is short; past it the rest are one rectangle
+		// around their extents (boundsChanged, movedUnion).
+		if w.movedFirst == nil {
+			w.movedFirst = map[Widget]int{}
+		}
+		if _, seen := w.movedFirst[self]; seen {
+			return
+		}
+		if len(w.movedRects) < maxMovedRects {
+			w.movedFirst[self] = len(w.movedRects)
+			w.movedRects = append(w.movedRects, oldPaint)
+			w.movedWidgets = append(w.movedWidgets, self)
+			return
+		}
+		if !w.boundsChanged && paintDebugEnabled.Load() {
+			log.Printf("qui: more than %d moved boxes: the rest repaint as one rectangle; first of them: %+v -> %+v", len(w.movedRects), oldPaint, newPaint)
 		}
 		w.boundsChanged = true
+		w.movedUnion = w.movedUnion.Union(oldPaint).Union(newPaint)
 		return
 	}
 	w.InvalidateRect(oldPaint)
@@ -98,6 +148,75 @@ func (w *Window) noteBoundsChange(oldPaint, newPaint Rect) {
 // changes shift widgets by whole pixels; float text measurement noise
 // is in the hundredths.
 const boundsEpsilon = 0.25
+
+// maxMovedRects bounds the moved extents a layout pass repaints one by
+// one; the moves past it repaint as one rectangle around them.
+//
+// (They used to repaint the whole window, which is also "all content
+// changed" to every content cache: a page whose late images push a column
+// of boxes down — a news front page while it scrolls — had every tile it
+// held rasterized again, several times a second, where only the tiles the
+// moved boxes touch had changed: the ones above them, and to their sides,
+// had not.)
+const maxMovedRects = 128
+
+// flushMovedRects repaints what the layout pass moved: each moved
+// widget's extent before the pass and after it, when they differ.
+func (w *Window) flushMovedRects() {
+	for _, j := range w.jitters {
+		if j.w.Bounds() == j.rect {
+			continue // laid out again where it was: nothing changed
+		}
+		now := Rect{}
+		if o, ok := j.w.(interface{ Window() *Window }); ok && o.Window() == w {
+			now = DamageBoundsInWindow(j.w)
+		}
+		if debugDamage {
+			// Named here: InvalidateRect below would only say "caller".
+			w.noteDamage("jitter:"+damageLabel(j.w), now)
+		}
+		w.InvalidateRectFrom(j.w, j.paint)
+		w.InvalidateRectFrom(j.w, now)
+	}
+	for i, wd := range w.movedWidgets {
+		old := w.movedRects[i]
+		now := Rect{}
+		if o, ok := wd.(interface{ Window() *Window }); ok && o.Window() == w {
+			now = DamageBoundsInWindow(wd)
+		}
+		if rectsNearlyEqual(old, now, boundsEpsilon) {
+			continue
+		}
+		w.InvalidateRectFrom(wd, old)
+		w.InvalidateRectFrom(wd, now)
+	}
+	if w.boundsChanged {
+		w.InvalidateRect(w.movedUnion)
+	}
+	w.resetMoved()
+}
+
+func (w *Window) resetMoved() {
+	w.movedUnion = Rect{}
+	w.movedRects = w.movedRects[:0]
+	clear(w.movedWidgets)
+	w.movedWidgets = w.movedWidgets[:0]
+	clear(w.movedFirst)
+	clear(w.jitters)
+	w.jitters = w.jitters[:0]
+	clear(w.jitterSeen)
+}
+
+// jitterEntry is a widget whose bounds changed by less than boundsEpsilon
+// during the layout pass: its rectangle and paint extent before the pass.
+type jitterEntry struct {
+	w           Widget
+	rect, paint Rect
+}
+
+// maxJitterRects bounds the jitters a layout pass settles at its end; past
+// it they repaint at once.
+const maxJitterRects = 256
 
 // rectsNearlyEqual reports whether every edge of a and b is within eps.
 func rectsNearlyEqual(a, b Rect, eps float32) bool {
@@ -121,8 +240,72 @@ func (w *Window) RegisterAnimator(a Animator) {
 	}
 	w.assertUIThread("Window.RegisterAnimator")
 	w.animators = append(w.animators, a)
-	w.Invalidate()
+	// Each Tick reports the damage the animator causes, so registering one
+	// only wakes the loop — invalidating the whole window here made every
+	// smooth scroll or reactive flush re-rasterize all cached content.
+	w.animQuietSince = time.Time{}
+	w.tickWanted = true
+	w.wakeLoop()
 }
+
+// minRAFGap bounds frame callbacks to display rate when the frame clock
+// is off (QUI_FRAME_CLOCK=0) and frame times never repeat.
+const minRAFGap = 8 * time.Millisecond
+
+// rafSlack is how much earlier than a full refresh period after the last
+// run frame callbacks may run again (wake-up jitter).
+const rafSlack = 1500 * time.Microsecond
+
+// RequestAnimationFrame runs fn once at the start of the next frame, with
+// the frame's time (the display-aligned frame clock), before animators
+// tick and before style, layout and paint — the frame then shows what fn
+// changed. It is the window's counterpart of the web's
+// requestAnimationFrame: a host runs its frame callbacks from it so they
+// keep display cadence. Requesting a frame keeps the loop at display
+// cadence for that frame only; it invalidates nothing. UI thread only.
+func (w *Window) RequestAnimationFrame(fn func(now time.Time)) {
+	if w == nil || fn == nil {
+		return
+	}
+	w.assertUIThread("Window.RequestAnimationFrame")
+	w.rafCallbacks = append(w.rafCallbacks, fn)
+}
+
+// runAnimationFrames runs the frame callbacks requested before this frame;
+// ones they request run next frame.
+func (w *Window) runAnimationFrames(now time.Time) {
+	if len(w.rafCallbacks) == 0 {
+		return
+	}
+	// Once per frame: a Step woken early (by a job, an event) within the
+	// same display period shares its frame time and runs no callbacks —
+	// they wait for the next period, as a browser's wait for BeginFrame.
+	// Gated on wall time, not on the frame clock: a Step woken by a job
+	// between two vsyncs can take the next frame time early, and the vsync
+	// Step after it would then share it and skip the callbacks a period.
+	period := time.Duration(w.refreshPeriod.Load())
+	if period <= 0 {
+		period = defaultRefreshPeriod
+	}
+	if !w.lastRAFWall.IsZero() && time.Since(w.lastRAFWall) < max(period-rafSlack, minRAFGap) {
+		return
+	}
+	w.lastRAF, w.lastRAFWall = now, time.Now()
+	cbs := w.rafCallbacks
+	w.rafCallbacks = nil
+	for _, fn := range cbs {
+		fn(now)
+	}
+	if len(w.rafCallbacks) > 0 {
+		w.rafStreak++
+	} else {
+		w.rafStreak = 0
+	}
+}
+
+// frameLoopStreak is how many frames in a row a requestAnimationFrame loop
+// must run before it counts as a perpetual animation (half a second).
+const frameLoopStreak = 30
 
 // tickAnimators ticks every currently-registered animator once, prunes
 // any that reported done=true, and carries forward animators that were
@@ -146,7 +329,20 @@ func (w *Window) tickAnimators(now time.Time) {
 			continue
 		}
 		dirty, done := a.Tick(now)
-		w.unionDirty(dirty)
+		if aw, ok := a.(WidgetAnimator); ok {
+			w.damageSrc = aw.AnimatedWidget()
+		}
+		if debugDamage && !dirty.IsEmpty() {
+			w.noteTickDamage("anim", a, w.damageSrc, dirty)
+		}
+		if ca, ok := a.(CompositeAnimator); ok && ca.CompositeOnlyDamage() {
+			w.compositeOnlyInv++
+			w.unionDirty(dirty)
+			w.compositeOnlyInv--
+		} else {
+			w.unionDirty(dirty)
+		}
+		w.damageSrc = nil
 		if done {
 			w.animators[i] = nil
 		}
@@ -222,13 +418,19 @@ func (w *Window) SetRenderer(renderer Renderer) {
 	}
 	w.renderer = renderer
 	w.applyGPUHooks()
-	// An overlay panel's framebuffer must stay transparent where the widget
-	// tree drew nothing. Wire it here rather than making every caller
-	// remember: the window already knows its kind, and forgetting produces
-	// a black rectangle, which looks like a rendering bug rather than a
-	// missing call.
-	if tr, ok := renderer.(render.TransparentRenderer); ok {
-		tr.SetTransparent(w.kind == WindowOverlayPanel)
+	w.syncTransparent()
+}
+
+// syncTransparent makes the renderer of an overlay panel or a popup keep
+// its framebuffer transparent where the widget tree drew nothing (a menu's
+// rounded corners). Wired here — and where the window is built with its
+// preferred renderer — rather than making every caller remember: the window
+// already knows its kind, and forgetting produces black corners and a dark
+// rim on every antialiased edge, which looks like a rendering bug rather
+// than a missing call.
+func (w *Window) syncTransparent() {
+	if tr, ok := w.renderer.(render.TransparentRenderer); ok {
+		tr.SetTransparent(w.kind == WindowOverlayPanel || w.kind == WindowPopup)
 	}
 }
 
@@ -263,6 +465,7 @@ func (w *Window) Step() {
 	if w.plat == nil || w.inStep {
 		return
 	}
+	w.damageEpoch++
 	defer w.reportPanic("frame")
 	w.inStep = true
 	defer func() {
@@ -271,14 +474,27 @@ func (w *Window) Step() {
 		w.runAfterFrame()
 		w.inStep = false
 		w.noteAnimatorActivity(time.Now())
+		if w.plat != nil {
+			w.syncCompositorThread()
+			w.driveCompositorOverlays()
+		}
 	}()
-	w.framePainted = false
+	rasterized := w.frameRasterized
+	w.framePainted, w.frameRasterized = false, false
+	w.paintDeferred = false
 
 	// Drain cross-goroutine jobs (agent actions, deferred callbacks)
 	// before any Tick / layout work so their state mutations show up
 	// in this frame. New jobs posted during drain land in the next
 	// Step — keeps frame time bounded.
-	w.runJobs()
+	tStep := time.Now()
+	nj := w.runJobs()
+	if debugIdle {
+		idleDbg.steps++
+		idleDbg.jobs += nj
+		tJobs := time.Now()
+		defer func() { noteSlowStep(tStep, tJobs, nj) }()
+	}
 	// A job may have closed this window (app.CloseWindow / Destroy).
 	if w.plat == nil {
 		return
@@ -297,15 +513,34 @@ func (w *Window) Step() {
 	now := time.Now()
 	// A reached RequestTickAt deadline is spent; the Tickables that asked
 	// for it re-request during the tick walk below if they need another.
-	if !w.tickAt.IsZero() && !now.Before(w.tickAt) {
+	tickDue := !w.tickAt.IsZero() && !now.Before(w.tickAt)
+	if tickDue {
 		w.tickAt = time.Time{}
 	}
 	// Close a grace-pending tooltip before the overlay tick loop so
 	// removing it doesn't mutate the slice ranged below.
 	w.tickTooltip(now)
-	w.tickAnimators(w.anim.now(now))
-	if w.root != nil {
-		w.unionDirty(tickWidget(w.root, now))
+	if debugIdle {
+		stepPhase = stepPhases{start: now}
+	}
+	frameNow := w.anim.now(w.frameTime(now))
+	w.runAnimationFrames(frameNow)
+	w.tickAnimators(frameNow)
+	if w.root != nil && w.treeTickDue(now, w.treeTicking || tickDue) {
+		td := tickWidget(w.root, now)
+		w.treeTicking = !td.IsEmpty()
+		if debugIdle && !td.IsEmpty() {
+			idleDbg.tickDirty++
+		}
+		w.unionDirty(td)
+	} else if rasterized || !w.dirtyRegion.IsEmpty() {
+		// A frame that only painted: tick the widgets that animate
+		// themselves, not the whole tree.
+		td := w.tickSelfTickers(now)
+		if debugIdle && !td.IsEmpty() {
+			idleDbg.tickDirty++
+		}
+		w.unionDirty(td)
 	}
 	// Overlays animate independently. A popup with its own blink/timer
 	// contributes its Tick Rect to the dirty region.
@@ -315,24 +550,33 @@ func (w *Window) Step() {
 	for _, ov := range slices.Clone(w.exitingOverlays) {
 		w.unionDirty(tickWidget(ov, now))
 	}
+	// Deferred work that belongs to this frame (a style engine's coalesced
+	// restyle after this frame's jobs mutated the DOM) runs before layout,
+	// so the frame never paints the half-updated state.
+	if debugIdle {
+		stepPhase.tick = time.Since(now)
+	}
+	w.runBeforeLayout()
 	// Layout caching: skip Measure+Layout unless something explicitly
 	// invalidated the layout. This is the win for high-frequency
 	// repaints like cursor blink — the layout hasn't changed, only
 	// pixels need refreshing.
 	//
 	// Layout runs BEFORE the paint decision so the repaint can be
-	// scoped: InvalidateLayout dirty-rects only its caller's extent; if
-	// the relayout then MOVES any widget (boundsChanged), the frame is
-	// promoted to a full repaint — moved widgets need their old and new
-	// pixels (plus shadows/halos) refreshed and the single-rect dirty
-	// region can't represent that precisely. A relayout that moves
-	// nothing (text tick measuring to the same size) keeps the paint
-	// clipped to the mutated widget's rect.
+	// scoped: InvalidateLayout dirty-rects only its caller's extent; a
+	// widget the relayout then MOVES has its extents before and after
+	// repainted as well (flushMovedRects) — its old and new pixels, with
+	// their shadows and halos. A relayout that moves nothing (text tick
+	// measuring to the same size) keeps the paint clipped to the mutated
+	// widget's rect.
 	w.lastSize = viewport
 	tLayout := time.Now()
 	w.layoutPass()
 	w.noteLayoutLifecycle()
 	layoutDur := time.Since(tLayout)
+	if debugIdle {
+		stepPhase.styleLayout = time.Since(now) - stepPhase.tick
+	}
 	// A RequestGPURedraw is satisfied by any frame: a painted one replays
 	// retained draws anyway, so only a frame with nothing dirty needs the
 	// redraw-only path.
@@ -342,6 +586,12 @@ func (w *Window) Step() {
 		return
 	}
 	if w.dirtyRegion.IsEmpty() {
+		if redrawOnly && w.presentedThisRefresh(viewport) {
+			// One frame per display refresh: the next one wakes the loop
+			// (nextFrameWait sees the pending redraw).
+			w.gpuRedraw.Store(true)
+			return
+		}
 		if redrawOnly {
 			t := time.Now()
 			w.redrawRetainedOnly()
@@ -351,6 +601,27 @@ func (w *Window) Step() {
 			}
 		}
 		return
+	}
+	// A page window has no display to block its present on: without
+	// pacing, every job that dirties it (a script's DOM write, a timer)
+	// paints a frame of its own — hundreds a second for a page animating
+	// from script. Paint at most once per frame interval, as Chromium's
+	// BeginFrame does; the damage waits (and accumulates) for the next.
+	if w.presentedThisRefresh(viewport) {
+		// One frame per display refresh (window_frameclock.go): the damage
+		// waits for the next, which wakes the loop.
+		w.paintDeferred = true
+		return
+	}
+	if w.pacePaints && !w.lastPagePaint.IsZero() {
+		if wait := frameInterval - rafSlack - now.Sub(w.lastPagePaint); wait > 0 {
+			w.RequestTickAt(now.Add(wait))
+			w.paintDeferred = true
+			return
+		}
+	}
+	if w.pacePaints {
+		w.lastPagePaint = now
 	}
 	fbWidth, fbHeight := w.plat.framebufferSize()
 
@@ -366,6 +637,7 @@ func (w *Window) Step() {
 	// Pixels a ScrollPixels moved go first: the paint below fills what the
 	// move exposed. A move the renderer declines leaves stale pixels, so
 	// the frame repaints everything instead.
+	w.restoreReleasedFrame()
 	moved := w.applyPixelScrolls()
 	clip := w.dirtyRegion.Intersect(Rect{W: w.lastSize.W, H: w.lastSize.H})
 	if clip.IsEmpty() {
@@ -425,20 +697,37 @@ func (w *Window) Step() {
 				}
 				dr.SetDamageRects(phys)
 			}
+			// The pixels a ScrollPixels moved changed too, wherever they
+			// lie relative to the clips: a renderer that hands its damage
+			// on as rectangles must include them.
+			if md, ok := w.renderer.(render.MovedDamageRenderer); ok {
+				md.SetMovedDamage(moved)
+			}
 		}
 		if clips == nil {
 			clips = []Rect{clip}
 		}
+		w.takeContentCarry()
 		w.inPaint = true
-		for _, c := range clips {
-			w.paintClip(drawCanvas, c)
-		}
+		func() {
+			w.beginPaintPass()
+			for _, c := range clips {
+				w.paintClip(drawCanvas, c)
+			}
+		}()
 		w.inPaint = false
 		drawCanvas.RestoreTo(dprID)
 	}
 	tPresent := time.Now()
+	if cr, ok := w.renderer.(render.CompositorRenderer); ok {
+		cr.SetFrameTime(frameNow)
+	}
 	w.renderer.End()
 	w.present()
+	w.notePresentedFrame()
+	if debugIdle {
+		stepPhase.paint, stepPhase.present = tPresent.Sub(tDraw), time.Since(tPresent)
+	}
 	{
 		sx, sy := float32(fbWidth)/max(viewport.W, 1), float32(fbHeight)/max(viewport.H, 1)
 		w.frameStats.add(FrameTiming{
@@ -454,9 +743,34 @@ func (w *Window) Step() {
 		w.InvalidateShadow()
 	}
 	w.afterPaintProtocol(clip, fullRepaintClip(clip, viewport))
+	if debugIdle {
+		idleDbg.painted++
+		idleDebugFrame(time.Now())
+		idleDbg.paintedPx += float64(dirtyArea(clips, clip, float32(fbWidth)/max(viewport.W, 1), float32(fbHeight)/max(viewport.H, 1)))
+	}
 	w.resetDirty()
-	w.framePainted = true
+	w.framePainted, w.frameRasterized = true, true
+	w.noteRestActivity()
 	w.retryDroppedFrame()
+	if w.onFramePainted.len() > 0 {
+		for _, fn := range w.onFramePainted.snapshot() {
+			fn()
+		}
+	}
+}
+
+// OnFramePainted registers fn to run after every frame that painted
+// pixels, on the UI goroutine at the end of Step. It is the hook for work
+// that only matters when something visibly changed — layout moved a box,
+// the page scrolled, an animation advanced — and that should cost nothing
+// while the window is idle (a browser's IntersectionObserver checks). fn
+// must stay cheap; it may post jobs or request ticks.
+func (w *Window) OnFramePainted(fn func()) (remove func()) {
+	if w == nil || fn == nil {
+		return func() {}
+	}
+	w.assertUIThread("Window.OnFramePainted")
+	return w.onFramePainted.add(fn)
 }
 
 // runAfterFrame runs the work queued for the end of this Step. Work queued
@@ -491,7 +805,18 @@ func (w *Window) present() {
 		if d, ok := w.renderer.(render.FrameDamageSource); ok {
 			damage = d.FrameDamage()
 		}
-		if img := src.FrameImage(); img != nil && surface.presentCPU(img, damage) {
+		img := src.FrameImage()
+		// A surface that keeps damage as separate rectangles (a page
+		// host: its view re-uploads only the tiles they touch) gets them.
+		if rs, ok := surface.(cpuRectsSurface); ok && img != nil {
+			if d, ok := w.renderer.(render.FrameDamageRectsSource); ok {
+				if rects := d.FrameDamageRects(); rects != nil {
+					rs.presentCPURects(img, rects)
+					return
+				}
+			}
+		}
+		if img != nil && surface.presentCPU(img, damage) {
 			return
 		}
 	}
@@ -507,17 +832,20 @@ func (w *Window) layoutPass() {
 	for pass := 0; pass < 4; pass++ {
 		if w.root != nil && w.root.IsLayoutDirty() {
 			w.inLayoutPass = true
+			if debugIdle {
+				idleDbg.layouts++
+			}
 			w.boundsChanged = false
+			w.resetMoved()
 			MeasureChild(w.root, w.lastSize)
 			w.root.Layout(Rect{X: 0, Y: 0, W: w.lastSize.W, H: w.lastSize.H})
 			w.root.ClearLayoutDirty()
 			w.inLayoutPass = false
+			w.damageEpoch++
 			if widgetDebugEnabled.Load() {
 				debugCheckTree(w.root)
 			}
-			if w.boundsChanged {
-				w.Invalidate()
-			}
+			w.flushMovedRects()
 		}
 		// Overlay resize handling runs AFTER the layout pass so anchored
 		// overlays (dropdowns pinned to a main-tree trigger) re-place against
@@ -544,6 +872,28 @@ func (w *Window) layoutPass() {
 			return
 		}
 	}
+}
+
+// FlushLayout lays the main tree out now if it is layout-dirty — a
+// forced synchronous layout, for code that must read fresh geometry
+// between frames (a script engine's getBoundingClientRect after a DOM
+// change). AfterLayout callbacks still wait for the frame. A no-op inside
+// a layout pass.
+func (w *Window) FlushLayout() {
+	if w == nil || w.inLayoutPass || w.root == nil || !w.root.IsLayoutDirty() {
+		return
+	}
+	w.assertUIThread("Window.FlushLayout")
+	w.inLayoutPass = true
+	w.boundsChanged = false
+	w.resetMoved()
+	MeasureChild(w.root, w.lastSize)
+	w.root.Layout(Rect{X: 0, Y: 0, W: w.lastSize.W, H: w.lastSize.H})
+	w.root.ClearLayoutDirty()
+	w.inLayoutPass = false
+	w.damageEpoch++
+	// Paint what moved on the next frame.
+	w.flushMovedRects()
 }
 
 // AfterLayout schedules fn to run once, right after the next layout pass

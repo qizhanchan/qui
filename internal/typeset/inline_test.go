@@ -1,6 +1,7 @@
 package typeset
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -455,5 +456,127 @@ func TestInlineLeadingBelow(t *testing.T) {
 	}
 	if pitch := wp.Lines[1].Y - wp.Lines[0].Y; pitch != wp.Lines[0].Height {
 		t.Errorf("line pitch %.2f, want the line height %.2f", pitch, wp.Lines[0].Height)
+	}
+}
+
+func TestInlineRoundedNormalMetricsPreserveZeroLineHeight(t *testing.T) {
+	f := gfx.Font{Size: 18}
+	for _, tc := range []struct {
+		name      string
+		scale, lh float32
+	}{
+		{"inherited zero", -2, 0},
+		{"run override zero", 1.5, -2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tok := inlineTok{st: &tokStyle{font: f}, lh: tc.lh}
+			a, d := tok.aboveBelow(tc.scale, 0, 0, false, true)
+			if h := a + d; h < -0.001 || h > 0.001 {
+				t.Fatalf("explicit zero text contributes %vpx", h)
+			}
+		})
+	}
+	items := []InlineItem{{Box: true, Size: gfx.Size{W: 100, H: 40}}}
+	opts := InlineLayoutOptions{BaseFont: f, Strut: true, RoundNormalMetrics: true, LineHeightScale: -2}
+	if h := BuildInlineLayout(items, opts).Height; h != 40 {
+		t.Fatalf("zero-height strut adds descent below atomic box: height=%v", h)
+	}
+	opts.LineHeightScale = 0
+	if h := BuildInlineLayout(items, opts).Height; h <= 40 {
+		t.Fatalf("normal strut lost its descent: height=%v", h)
+	}
+}
+
+// The enclosing span and its replaced child both contribute to the line.
+// Initializing negative-leading metrics must not overwrite the span's strut.
+func TestInlineReplacedSpanKeepsOwnLineHeight(t *testing.T) {
+	f := gfx.Font{Size: 16}
+	for _, align := range []InlineVAlign{InlineBaseline, InlineTop, InlineBottom} {
+		items := []InlineItem{{Box: true, Size: gfx.Size{W: 4, H: 4}, Font: f, Span: 1, LineHeightScale: 2.5, VAlign: align}}
+		layout := BuildInlineLayout(items, InlineLayoutOptions{BaseFont: f, LineHeightScale: 1.5, RoundNormalMetrics: true})
+		if layout.Height != 40 {
+			t.Errorf("alignment %v: span line height = %v, want 40", align, layout.Height)
+		}
+	}
+}
+
+// Italic ink may overhang its advance; it must not widen inter-word spaces.
+func TestInlineItalicSpacesUseAdvance(t *testing.T) {
+	f := gfx.Font{Size: 16, Italic: true}
+	text := "alpha beta gamma delta"
+	width := MeasureRunes([]rune(text), f, nil)
+	l := BuildInlineLayout([]InlineItem{inlineText(text, f)}, InlineLayoutOptions{MaxWidth: width + 0.1, Wrap: true, BaseFont: f})
+	if len(l.Lines) != 1 {
+		t.Fatalf("italic words with advance %.2f wrapped into %d lines", width, len(l.Lines))
+	}
+}
+
+// -webkit-line-clamp: only MaxLines lines are kept, the layout is as tall
+// as they are, and the last one ends in an ellipsis that fits the width.
+func TestInlineMaxLinesClampsWithEllipsis(t *testing.T) {
+	f := gfx.Font{Size: 16}
+	items := []InlineItem{inlineText("alpha beta gamma delta epsilon zeta eta theta iota kappa", f)}
+	full := BuildInlineLayout(items, InlineLayoutOptions{MaxWidth: 90, Wrap: true, BaseFont: f})
+	if len(full.Lines) < 3 {
+		t.Fatalf("need at least 3 lines to clamp, got %d", len(full.Lines))
+	}
+	l := BuildInlineLayout(items, InlineLayoutOptions{MaxWidth: 90, Wrap: true, BaseFont: f, MaxLines: 2})
+	if len(l.Lines) != 2 {
+		t.Fatalf("lines = %d, want 2", len(l.Lines))
+	}
+	last := l.Lines[1]
+	if want := last.Y + last.Height; l.Height != want {
+		t.Errorf("height = %v, want the two lines' %v", l.Height, want)
+	}
+	end := last.Frags[len(last.Frags)-1]
+	if end.Text != "…" || end.Rect.X+end.Rect.W > 90+0.01 {
+		t.Errorf("last frag %q ends at %v, want an ellipsis within 90", end.Text, end.Rect.X+end.Rect.W)
+	}
+	if two := BuildInlineLayout(items, InlineLayoutOptions{MaxWidth: 10000, Wrap: true, BaseFont: f, MaxLines: 2}); len(two.Lines) != 1 ||
+		strings.Contains(two.Lines[0].Frags[len(two.Lines[0].Frags)-1].Text, "…") {
+		t.Errorf("content within the clamp must stay untouched")
+	}
+}
+
+// An empty inline element's strut (a zero-size StrutOnly box) still sets
+// the line's height, raised by its baseline shift (an empty <sup>).
+func TestInlineEmptySpanStrutRaisesLine(t *testing.T) {
+	f := gfx.Font{Size: 16}
+	plain := BuildInlineLayout([]InlineItem{inlineText("word", f)}, InlineLayoutOptions{Wrap: true, BaseFont: f, RoundNormalMetrics: true})
+	sup := BuildInlineLayout([]InlineItem{inlineText("word", f),
+		{Box: true, BoxIndex: -1, Placeholder: true, StrutOnly: true, Font: f, BaselineShift: 6, Span: 1}},
+		InlineLayoutOptions{Wrap: true, BaseFont: f, RoundNormalMetrics: true})
+	if sup.Height <= plain.Height {
+		t.Errorf("height with an empty raised span = %v, want more than %v", sup.Height, plain.Height)
+	}
+}
+
+// vertical-align: text-top / text-bottom align with the parent's content
+// area (its font's ascent / descent around the baseline), not with the
+// line box's edges: GitHub's diff header centers its 16px expand icon in
+// a 32px line that way.
+func TestInlineTextTopBottomUseContentArea(t *testing.T) {
+	f := gfx.Font{Size: 12}
+	opts := InlineLayoutOptions{BaseFont: f, LineHeightScale: 32.0 / 12, RoundNormalMetrics: true, Strut: true}
+	asc := float32(math.Round(float64(inlineAscent(f))))
+	desc := float32(math.Round(float64(inlineDescent(f))))
+	for _, c := range []struct {
+		align InlineVAlign
+		top   func(baseline float32) float32
+	}{
+		{InlineTextTop, func(b float32) float32 { return b - asc }},
+		{InlineTextBottom, func(b float32) float32 { return b + desc - 16 }},
+	} {
+		l := BuildInlineLayout([]InlineItem{{Box: true, Size: gfx.Size{W: 16, H: 16}, VAlign: c.align}}, opts)
+		if len(l.Lines) != 1 || len(l.Lines[0].Frags) != 1 {
+			t.Fatalf("align %v: layout %+v", c.align, l)
+		}
+		line := l.Lines[0]
+		if got, want := line.Frags[0].Rect.Y, c.top(line.Baseline); math.Abs(float64(got-want)) > 0.01 {
+			t.Errorf("align %v: box top %v, want %v (baseline %v)", c.align, got, want, line.Baseline)
+		}
+		if line.Height != 32 {
+			t.Errorf("align %v: line height %v, want 32", c.align, line.Height)
+		}
 	}
 }

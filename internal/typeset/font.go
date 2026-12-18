@@ -213,6 +213,23 @@ func ParseFirstFontFromFile(path string, system bool) (*opentype.Font, io.Closer
 // (single fonts, collections it cannot rewrite, rewrites that did not come
 // out smaller). GIDs are preserved — the tables are copied verbatim — so
 // the result measures and rasterizes identically to face 0 of the original.
+// ExtractFace rewrites face index of a .ttc/.otc collection into a
+// standalone font (nil when it cannot); a single font is returned as is
+// for index 0.
+func ExtractFace(data []byte, index int) []byte {
+	if len(data) < 4 || string(data[0:4]) != "ttcf" {
+		if index == 0 {
+			return data
+		}
+		return nil
+	}
+	version, tables, err := ParseSFNTTablesFace(data, index)
+	if err != nil {
+		return nil
+	}
+	return writeSFNT(version, tables)
+}
+
 func ExtractFace0(data []byte) []byte {
 	if len(data) < 4 || string(data[0:4]) != "ttcf" {
 		return data
@@ -439,6 +456,42 @@ func LoadFontVariantFromBytes(family string, weight gfx.FontWeight, italic bool,
 	return nil
 }
 
+// LoadFontVariantsFromBytes registers one font under several weights of a
+// family (a variable font serving a CSS font-weight range), parsing it
+// once. The weight axis then follows each requested weight.
+func LoadFontVariantsFromBytes(family string, weights []gfx.FontWeight, italic bool, data []byte) error {
+	display := strings.TrimSpace(family)
+	famKey := strings.ToLower(display)
+	if famKey == "" {
+		return errors.New("qui: variant family must not be empty")
+	}
+	if len(weights) == 0 {
+		weights = []gfx.FontWeight{gfx.FontWeightNormal}
+	}
+	f, err := parseFirstFont(data)
+	if err != nil {
+		return err
+	}
+	FontCacheMu.Lock()
+	defer FontCacheMu.Unlock()
+	for _, w := range weights {
+		if w == 0 {
+			w = gfx.FontWeightNormal
+		}
+		key := fontVariantKey{family: famKey, weight: w, italic: italic}
+		if old := fontVariantSources[key]; old != nil {
+			CloseCloser(old)
+			delete(fontVariantSources, key)
+		}
+		FontVariants[key] = f
+	}
+	if _, ok := fontFamilyNames[famKey]; !ok {
+		fontFamilyNames[famKey] = display
+	}
+	ClearFontFaceCachesUnlocked()
+	return nil
+}
+
 // LoadFontVariantFromFile registers a family variant straight from a font
 // file on disk (TTF/OTF/TTC — the first font of a collection is used).
 // Use it to expose system-installed families to Font{Family: ...} without
@@ -477,10 +530,15 @@ func FontFamilyRegistered(name string) bool {
 	if name == "" {
 		return false
 	}
+	if SystemFontsEnabled() {
+		loadSystemFontIndex()
+	}
 	FontCacheMu.Lock()
 	defer FontCacheMu.Unlock()
-	_, ok := fontFamilyNames[strings.ToLower(name)]
-	return ok
+	if _, ok := fontFamilyNames[strings.ToLower(name)]; ok {
+		return true
+	}
+	return ensureSystemFamilyUnlocked(name)
 }
 
 // ClearFontVariants removes all registered style variants.
@@ -521,6 +579,9 @@ func LoadFallbackFontFromFile(path string) error {
 // GetFontFace where we're already under the lock and can't re-enter
 // via installFont.
 func tryLoadCJKUnlocked() (*opentype.Font, io.Closer) {
+	if f := loadPlatformCJKFont(); f != nil {
+		return f, nil
+	}
 	for _, path := range CJKFontCandidates() {
 		f, src, err := ParseFirstFontFromFile(path, true)
 		if err == nil {
@@ -728,5 +789,58 @@ func CJKFontCandidates() []string {
 			`C:\Windows\Fonts\simsun.ttc`,
 		}
 	}
+	return nil
+}
+
+// LoadFontVariantsWidthFromBytes registers one font under several weights
+// of a family at a font-stretch width range in percent (lo == hi for a
+// single width; 100 is normal), as an @font-face with a font-stretch
+// descriptor does. Matching then prefers the width closest to the
+// requested one (css-fonts-4 §5.2).
+func LoadFontVariantsWidthFromBytes(family string, weights []gfx.FontWeight, italic bool, lo, hi float32, data []byte) error {
+	if lo <= 0 {
+		lo = 100
+	}
+	if hi < lo {
+		hi = lo
+	}
+	display := strings.TrimSpace(family)
+	famKey := strings.ToLower(display)
+	if famKey == "" {
+		return errors.New("qui: variant family must not be empty")
+	}
+	if len(weights) == 0 {
+		weights = []gfx.FontWeight{gfx.FontWeightNormal}
+	}
+	f, err := parseFirstFont(data)
+	if err != nil {
+		return err
+	}
+	w := lo
+	if lo == 100 {
+		w = 0 // normal: the key the width-unaware registrations use
+	}
+	FontCacheMu.Lock()
+	defer FontCacheMu.Unlock()
+	for _, wt := range weights {
+		if wt == 0 {
+			wt = gfx.FontWeightNormal
+		}
+		key := fontVariantKey{family: famKey, weight: wt, italic: italic, width: w}
+		if old := fontVariantSources[key]; old != nil {
+			CloseCloser(old)
+			delete(fontVariantSources, key)
+		}
+		FontVariants[key] = f
+		if hi > lo {
+			fontWidthHigh[key] = hi
+		} else {
+			delete(fontWidthHigh, key)
+		}
+	}
+	if _, ok := fontFamilyNames[famKey]; !ok {
+		fontFamilyNames[famKey] = display
+	}
+	ClearFontFaceCachesUnlocked()
 	return nil
 }

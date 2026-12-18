@@ -60,7 +60,7 @@ type Button struct {
 	// AlignStart puts the label (or icon + label) at the content's left
 	// edge instead of centering it — list rows, not push buttons.
 	AlignStart bool
-	OnClick func()
+	OnClick    func()
 
 	// States carries the layered Base / Hover / Pressed / Focused /
 	// Disabled styles. Draw resolves these against currentState() every
@@ -470,9 +470,12 @@ func (b *Button) drawIcon(canvas Canvas, rect Rect) {
 // ripple animation is still running. The dirty rect includes the
 // shadow margin so elevation animation refreshes the shadow halo
 // cleanly (without leaking ghost pixels at the previous elevation).
+// TicksSelf registers Button with its window's SelfTicker registry.
+func (*Button) TicksSelf() {}
+
 func (b *Button) Tick(now time.Time) Rect {
 	if b.hoverTrans.Active(now) {
-		return RectInWindow(b, b.dirtyRect())
+		return DamageRectInWindow(b, b.dirtyRect())
 	}
 	return Rect{}
 }
@@ -572,13 +575,10 @@ func (i *Image) Draw(canvas Canvas) {
 		canvas.DrawImage(i.Image, b)
 		return
 	}
-	sc := b.W / iw
-	if h := b.H / ih; (i.Fit == ImageContain && h < sc) || (i.Fit == ImageCover && h > sc) {
-		sc = h
-	}
+	sc, crop := FitScale(i.Fit, iw, ih, b.W, b.H)
 	dw, dh := iw*sc, ih*sc
 	dst := Rect{X: b.X + (b.W-dw)/2, Y: b.Y + (b.H-dh)/2, W: dw, H: dh}
-	if i.Fit == ImageCover {
+	if crop && (dw > b.W || dh > b.H) {
 		// Crop overflow to the box.
 		depth := canvas.Save()
 		canvas.ClipRect(b)

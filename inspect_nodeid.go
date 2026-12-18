@@ -68,14 +68,14 @@ func (b *BaseWidget) NodeID() NodeID {
 // fragment wrapper — keyed by a string unique within the widget. The ID
 // lives as long as the widget does. UI goroutine only.
 func (b *BaseWidget) SyntheticNodeID(key string) NodeID {
-	if id, ok := b.synthIDs[key]; ok {
+	if id, ok := b.rare().synthIDs[key]; ok {
 		return id
 	}
-	if b.synthIDs == nil {
-		b.synthIDs = map[string]NodeID{}
+	if b.rare().synthIDs == nil {
+		b.rareMut().synthIDs = map[string]NodeID{}
 	}
 	id := NewNodeID()
-	b.synthIDs[key] = id
+	b.rare().synthIDs[key] = id
 	return id
 }
 

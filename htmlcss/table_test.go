@@ -323,3 +323,73 @@ func TestTableClipboardCellCoords(t *testing.T) {
 		t.Error("non-cell element reported a table identity")
 	}
 }
+
+// The rows of a row group and the cells of a row are placed by the table's
+// grid: a script that inserts rows into a <tbody> (GitHub's "expand" in a
+// diff), removes one or adds a cell to a row changes the table's layout,
+// not just the group's own.
+func TestTableTakesInRowsInsertedIntoRowGroup(t *testing.T) {
+	win := qui.NewTestWindow(qui.Size{W: 600, H: 400})
+	res := RenderDoc(`<body><table id="t"><thead><tr><th>h</th><th>h</th></tr></thead><tbody id="tb">
+		<tr id="r1"><td>a</td><td>b</td></tr>
+		<tr id="r2"><td>c</td><td>d</td></tr>
+	</tbody></table></body>`, `td { height: 20px } .hot td { height: 30px }`,
+		Options{Window: win, ViewportWidth: 600, ViewportHeight: 400, DocumentRoot: true, ScriptDOM: true})
+	win.SetRoot(res.Root)
+	lay := func() {
+		res.Engine.FlushPendingStyles()
+		sz := res.Root.Measure(qui.Size{W: 600})
+		res.Root.Layout(qui.Rect{W: 600, H: max(sz.H, 400)})
+	}
+	lay()
+	tbl, tb, r1 := res.ByID["t"].(*El), res.ByID["tb"].(*El), res.ByID["r1"].(*El)
+	h0 := tbl.Bounds().H
+	eng := res.Engine
+	newRow := func() (*El, *El) {
+		tr, a, b := eng.NewEl("tr"), eng.NewEl("td"), eng.NewEl("td")
+		tr.SetClass("hot")
+		a.SetTextContent("x")
+		b.SetTextContent("y")
+		tr.SetElementChildren([]qui.Widget{a, b})
+		return tr, a
+	}
+	var cells []*El
+	for i := 0; i < 3; i++ {
+		tr, td := newRow()
+		tb.InsertElementChild(tr, r1)
+		cells = append(cells, td)
+	}
+	lay()
+	h1 := tbl.Bounds().H
+	if h1 < h0+3*30 {
+		t.Errorf("table height %v → %v after three 30px rows", h0, h1)
+	}
+	for i, td := range cells {
+		if b := td.Bounds(); b.H < 30 || b.W == 0 {
+			t.Errorf("inserted cell %d bounds = %+v: not placed by the table", i, b)
+		}
+	}
+	if y0, y1 := cells[0].Bounds().Y, r1.elementKids[0].(*El).Bounds().Y; y0 >= y1 {
+		t.Errorf("inserted row at y=%v, the row it precedes at y=%v", y0, y1)
+	}
+	// A cell added to a row widens the grid.
+	extra := eng.NewEl("td")
+	extra.SetTextContent("z")
+	r1.SetElementChildren(append(append([]qui.Widget(nil), r1.elementKids...), extra))
+	lay()
+	if b := extra.Bounds(); b.H == 0 || b.W == 0 {
+		t.Errorf("cell added to a row bounds = %+v", b)
+	}
+	// A row removed gives its height back.
+	var rest []qui.Widget
+	for _, k := range tb.elementKids {
+		if k != qui.Widget(cells[0].elParent) {
+			rest = append(rest, k)
+		}
+	}
+	tb.SetElementChildren(rest)
+	lay()
+	if h2 := tbl.Bounds().H; h2 > h1-30 {
+		t.Errorf("table height %v → %v after removing a 30px row", h1, h2)
+	}
+}

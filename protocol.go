@@ -38,7 +38,7 @@ const (
 
 // ProtocolError is a command failure. Code is the JSON-RPC code; Reason is
 // the semantic error an agent branches on (bad_selector, no_match,
-// stale_node, modal_blocked, not_text_target, not_visible, disabled,
+// stale_node, modal_blocked, obscured, too_large, not_text_target, not_visible, disabled,
 // timeout, target_closed, ambiguous_target, unsupported, invalid_params,
 // error); Data carries extra context (a hint, a blocking node).
 type ProtocolError struct {
@@ -85,11 +85,24 @@ func ProtocolErrorFor(err error) *ProtocolError {
 	}
 	e := &ProtocolError{Code: ProtocolServerError, Message: err.Error(), Reason: "error"}
 	var modal *ErrModalBlocked
+	var obscured *ErrObscured
+	var tooLarge *ErrTooLarge
 	var disabled *ErrDisabled
 	switch {
 	case errors.As(err, &modal):
 		e.Reason = "modal_blocked"
 		e.Data = map[string]any{"blockingPath": modal.BlockingPath, "hint": "dismiss the modal, or address it with :layer(modal)"}
+		if modal.Interceptor != nil {
+			e.Data["interceptor"] = modal.Interceptor
+		}
+	case errors.As(err, &tooLarge):
+		e.Reason = "too_large"
+		e.Data = map[string]any{"bytes": tooLarge.Bytes, "maxBytes": tooLarge.MaxBytes,
+			"hint": `narrow the call (a nodeId, a depth, a limit), or pass "maxBytes": 0 next to "method" for the whole result`}
+	case errors.As(err, &obscured):
+		e.Reason = "obscured"
+		e.Data = map[string]any{"interceptor": obscured.Interceptor,
+			"hint": "something else receives a real click at that point: scroll it clear, close what covers it, or pass a different point (x, y)"}
 	case errors.As(err, &disabled):
 		e.Reason = "disabled"
 	case errors.Is(err, ErrInvalidSelector):
@@ -135,6 +148,11 @@ type ProtocolContext struct {
 	Window *Window
 	// Session is the calling client; nil for one-shot HTTP calls.
 	Session ProtocolSession
+	// MaxBytes is the caller's output budget (RFC 0008 §3.6): 0 means
+	// unlimited. A command declared Budgeted collapses its result to fit
+	// (protocol_budget.go); for any other command the transport rejects a
+	// larger result with reason too_large.
+	MaxBytes int
 }
 
 func (c *ProtocolContext) ctx() context.Context {
@@ -157,8 +175,15 @@ type ProtocolCommand struct {
 	// instead of a silently-empty parameter; CDP-mirrored ones are lenient,
 	// because clients like the DevTools frontend send parameters qui does
 	// not model.
-	Strict  bool
-	handler func(ctx *ProtocolContext, params json.RawMessage, strict bool) (any, error)
+	Strict bool
+	// Budgeted commands fit their result to ProtocolContext.MaxBytes
+	// themselves, collapsing subtrees into markers; the transport does
+	// not check their size.
+	Budgeted bool
+	// LargeResult commands return big payloads by design (a screenshot);
+	// the transport does not hold them to MaxBytes.
+	LargeResult bool
+	handler     func(ctx *ProtocolContext, params json.RawMessage, strict bool) (any, error)
 }
 
 // Call decodes params and runs the command.
@@ -198,6 +223,12 @@ func (c ProtocolCommand) WithStrict() ProtocolCommand { c.Strict = true; return 
 
 // WithAppLevel returns c marked as runnable without a target window.
 func (c ProtocolCommand) WithAppLevel() ProtocolCommand { c.AppLevel = true; return c }
+
+// WithBudget returns c marked as fitting its own result to MaxBytes.
+func (c ProtocolCommand) WithBudget() ProtocolCommand { c.Budgeted = true; return c }
+
+// WithLargeResult returns c marked as exempt from MaxBytes.
+func (c ProtocolCommand) WithLargeResult() ProtocolCommand { c.LargeResult = true; return c }
 
 // ProtocolEvent declares an event a domain emits.
 type ProtocolEvent struct {

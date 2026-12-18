@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/go-text/typesetting/di"
+	"github.com/qizhanchan/qui/third_party/typesetting/di"
 	"golang.org/x/image/font"
 
 	"github.com/qizhanchan/qui/internal/gfx"
@@ -103,10 +103,42 @@ const (
 // the text color, as a solid line, at the auto (font-derived) thickness — so
 // callers that don't set it keep the historical behavior.
 type DecorationPaint struct {
-	Color     gfx.Color           // line color; used only when HasColor is set
-	HasColor  bool                // when false, the decoration uses the text color
-	Style     DecorationLineStyle // solid / double / dotted / dashed / wavy
-	Thickness float32             // px; <= 0 = auto (font-derived)
+	Color              gfx.Color           // line color; used only when HasColor is set
+	HasColor           bool                // when false, the decoration uses the text color
+	Style              DecorationLineStyle // solid / double / dotted / dashed / wavy
+	Thickness          float32             // px; <= 0 = auto (font-derived)
+	UnderlineOffset    float32             // distance from baseline; used when HasUnderlineOffset
+	HasUnderlineOffset bool
+	// SkipInkNone draws underlines and overlines through glyph ink
+	// (text-decoration-skip-ink: none); by default they are interrupted.
+	SkipInkNone bool
+	// Applied, when non-nil, lists every decoration in effect on the
+	// text — the decorating ancestors' and its own (CSS text-decoration
+	// propagation, css-text-decor-3 §2.1) — each with its own lines and
+	// paint; the run's own deco / paint fields are then ignored.
+	Applied *AppliedDecorations
+}
+
+// AppliedDecoration is one decorating box's lines and paint (Blink's
+// AppliedTextDecoration).
+type AppliedDecoration struct {
+	Lines TextDecoration
+	Paint DecorationPaint // Applied unused
+}
+
+// AppliedDecorations are the decorations applied to a piece of text,
+// outermost decorating box first.
+type AppliedDecorations []AppliedDecoration
+
+// Lines is the union of the decorations' lines.
+func (a *AppliedDecorations) Lines() TextDecoration {
+	var d TextDecoration
+	if a != nil {
+		for _, x := range *a {
+			d |= x.Lines
+		}
+	}
+	return d
 }
 
 // ParagraphStyle describes high-level paragraph layout behavior.
@@ -117,8 +149,15 @@ type ParagraphStyle struct {
 	MaxLines        int
 	Ellipsis        bool
 	LineHeightScale float32
+	// CSSBaseline aligns glyphs using font ascent and half-leading, as a
+	// CSS inline box does, instead of vertically centering capital letters.
+	CSSBaseline bool
 	// FirstIndent (px) indents the first line of the paragraph (CSS text-indent).
-	FirstIndent float32
+	// FirstIndentPercent adds a fraction of the layout's MaxWidth (a
+	// percentage text-indent, of the containing block); it counts only for a
+	// definite MaxWidth, so intrinsic sizing resolves it to 0.
+	FirstIndent        float32
+	FirstIndentPercent float32
 	// Decoration draws underline / line-through across the text lines
 	// (CSS text-decoration). Applies to plain-text labels; rich spans
 	// carry their own per-span decoration.
@@ -150,8 +189,16 @@ func DefaultParagraphStyle() ParagraphStyle {
 	}
 }
 
+// IndefiniteWidth is the width at and above which a layout width stands for
+// "unbounded" (a max-content probe) rather than a real containing block.
+const IndefiniteWidth = 1 << 19
+
 // LayoutOptions converts paragraph style to concrete text layout options.
 func (p ParagraphStyle) LayoutOptions(maxWidth float32) TextLayoutOptions {
+	indent := p.FirstIndent
+	if p.FirstIndentPercent != 0 && maxWidth > 0 && maxWidth < IndefiniteWidth {
+		indent += p.FirstIndentPercent * maxWidth
+	}
 	return TextLayoutOptions{
 		MaxWidth:        maxWidth,
 		Wrap:            p.Wrap,
@@ -160,7 +207,8 @@ func (p ParagraphStyle) LayoutOptions(maxWidth float32) TextLayoutOptions {
 		Align:           p.Align,
 		Direction:       p.Direction,
 		LineHeightScale: p.LineHeightScale,
-		FirstIndent:     p.FirstIndent,
+		CSSBaseline:     p.CSSBaseline,
+		FirstIndent:     indent,
 		BreakLongWords:  p.BreakLongWords,
 	}
 }
@@ -183,6 +231,7 @@ type TextLayoutOptions struct {
 	// LineHeightScale is a CSS `line-height`: a multiple of the FONT SIZE.
 	// <=0 means CSS `line-height: normal` — the face's own height.
 	LineHeightScale float32
+	CSSBaseline     bool
 	// FirstIndent (px) indents the first visual line (CSS text-indent):
 	// the first line wraps within a width reduced by FirstIndent and is
 	// shifted right by it. 0 = no indent.
@@ -217,11 +266,12 @@ type TextLayoutLine struct {
 
 // TextLayout is an immutable line layout result for a text block.
 type TextLayout struct {
-	Lines      []TextLayoutLine
-	Width      float32
-	Height     float32
-	LineHeight float32
-	Truncated  bool
+	Lines       []TextLayoutLine
+	Width       float32
+	Height      float32
+	LineHeight  float32
+	Truncated   bool
+	CSSBaseline bool
 }
 
 // Text-layout memoization. BuildTextLayout is pure in (text, font spec,
@@ -394,6 +444,7 @@ func layoutSegment(segText string, fontSpec gfx.Font, opts TextLayoutOptions, fi
 // BuildTextLayoutUncached is the real line builder behind BuildTextLayout.
 // opts arrive normalized (Wrap promotion, LineHeightScale default).
 func BuildTextLayoutUncached(text string, fontSpec gfx.Font, opts TextLayoutOptions) TextLayout {
+	EnsureStringCovered(text) // before the chain below is taken
 	faces := GetFontFacesFor(fontSpec)
 	lineHeight := scaledLineHeight(fontSpec, opts.LineHeightScale)
 
@@ -456,6 +507,16 @@ func BuildTextLayoutUncached(text string, fontSpec gfx.Font, opts TextLayoutOpti
 			lines[len(lines)-1] = last
 		}
 	}
+	// CSS nowrap ellipsis truncates overflowing inline content even when
+	// it occupies only one line; MaxLines truncation alone never sees it.
+	if opts.Ellipsis && !opts.Wrap && opts.MaxWidth > 0 {
+		for i := range lines {
+			if lines[i].Width > opts.MaxWidth {
+				lines[i].Text, lines[i].Width, lines[i].Shaped = ellipsizeTextLine(lines[i].Text, opts.MaxWidth, fontSpec, opts.Direction, faces)
+				truncated = true
+			}
+		}
+	}
 
 	// Justify: widen each soft-wrapped line's word gaps until it fills the
 	// layout width. The extra rides on JustifyExtra (per space) so drawing
@@ -516,11 +577,12 @@ func BuildTextLayoutUncached(text string, fontSpec gfx.Font, opts TextLayoutOpti
 		}
 	}
 	return TextLayout{
-		Lines:      lines,
-		Width:      maxW,
-		Height:     float32(len(lines)) * lineHeight,
-		LineHeight: lineHeight,
-		Truncated:  truncated,
+		Lines:       lines,
+		Width:       maxW,
+		Height:      float32(len(lines)) * lineHeight,
+		LineHeight:  lineHeight,
+		Truncated:   truncated,
+		CSSBaseline: opts.CSSBaseline,
 	}
 }
 
@@ -548,9 +610,16 @@ func DrawTextLayout(canvas gfx.Canvas, layout TextLayout, rect gfx.Rect, color g
 				W: line.Width,
 				H: layout.LineHeight,
 			}
-			if shapedCanvas, ok := canvas.(shapedLineCanvas); ok && line.Shaped != nil {
+			if baselineCanvas, ok := asBaselineCanvas(canvas); ok && line.Shaped != nil && layout.CSSBaseline {
+				above, _ := CSSInlineMetrics(fs, layout.LineHeight/fs.Size)
+				baselineCanvas.DrawShapedLineAtBaseline(line.Shaped, lineRect.X, y+above, color, fs)
+			} else if shapedCanvas, ok := asShapedCanvas(canvas); ok && line.Shaped != nil {
 				shapedCanvas.DrawShapedLine(line.Shaped, lineRect, color, fs)
 			} else {
+				if layout.CSSBaseline {
+					above, _ := CSSInlineMetrics(fs, layout.LineHeight/fs.Size)
+					lineRect.Y += above - plainTextBaseline(fs, layout.LineHeight)
+				}
 				canvas.DrawText(line.Text, lineRect, color, fs)
 			}
 		}
@@ -572,6 +641,10 @@ func DrawTextDecorationPaint(canvas gfx.Canvas, layout TextLayout, rect gfx.Rect
 		return
 	}
 	y := rect.Y
+	if layout.CSSBaseline {
+		above, _ := CSSInlineMetrics(fontSpec, layout.LineHeight/fontSpec.Size)
+		y += above - plainTextBaseline(fontSpec, layout.LineHeight)
+	}
 	for _, line := range layout.Lines {
 		if line.Text != "" && line.Width > 0 {
 			drawDecorationRun(canvas, deco, rect.X+line.Offset, line.Width, y, layout.LineHeight, color, fontSpec, paint)
@@ -580,14 +653,53 @@ func DrawTextDecorationPaint(canvas gfx.Canvas, layout TextLayout, rect gfx.Rect
 	}
 }
 
+func plainTextBaseline(fontSpec gfx.Font, lineHeight float32) float32 {
+	m := FontMetricsFor(fontSpec)
+	a := float32(m.Ascent.Ceil())
+	if a <= 0 {
+		a = fontSpec.Size
+	}
+	return a + max(0, (lineHeight-a-float32(m.Descent.Ceil()))/2)
+}
+
 // drawDecorationRun strokes the requested decoration line(s) across one
 // run/line box [x, x+w] whose top is at `top` and height is `lineHeight`.
 // The baseline is derived the same way the CPU text backend places glyphs
 // (centered ink within the line box), so the underline sits just under the
 // text regardless of extra line-height.
 func drawDecorationRun(canvas gfx.Canvas, deco TextDecoration, x, w, top, lineHeight float32, color gfx.Color, fontSpec gfx.Font, paint DecorationPaint) {
+	drawDecorationRunInk(canvas, deco, x, w, top, lineHeight, color, fontSpec, paint, nil)
+}
+
+// inkGapsFunc returns the x-intervals where the run's glyph ink crosses
+// the band [y0, y1] (text-decoration-skip-ink).
+type inkGapsFunc func(y0, y1, pad float32) [][2]float32
+
+func drawDecorationRunInk(canvas gfx.Canvas, deco TextDecoration, x, w, top, lineHeight float32, color gfx.Color, fontSpec gfx.Font, paint DecorationPaint, ink inkGapsFunc) {
 	if deco == 0 || w <= 0 {
 		return
+	}
+	if paint.SkipInkNone {
+		ink = nil
+	}
+	if paint.Applied != nil {
+		for _, a := range *paint.Applied {
+			p := a.Paint
+			p.Applied, p.SkipInkNone = nil, paint.SkipInkNone
+			drawDecorationRunInk(canvas, a.Lines, x, w, top, lineHeight, color, fontSpec, p, ink)
+		}
+		return
+	}
+	// skipping draws a line in the pieces between the glyphs' ink.
+	skipping := func(y float32, thickness float32) {
+		pad := max(thickness, 1)
+		parts := [][2]float32{{x, x + w}}
+		if ink != nil {
+			parts = splitByGaps(x, w, ink(y-pad/2, y+thickness+pad/2, pad))
+		}
+		for _, p := range parts {
+			drawDecoLine(canvas, paint.Style, p[0], y, p[1]-p[0], thickness, paint.lineColor(color))
+		}
 	}
 	m := FontMetricsFor(fontSpec)
 	ascent := float32(m.Ascent.Ceil())
@@ -595,8 +707,8 @@ func drawDecorationRun(canvas gfx.Canvas, deco TextDecoration, x, w, top, lineHe
 	if ascent <= 0 {
 		ascent = fontSpec.Size
 	}
-	ink := ascent + descent
-	extra := (lineHeight - ink) / 2
+	inkH := ascent + descent
+	extra := (lineHeight - inkH) / 2
 	if extra < 0 {
 		extra = 0
 	}
@@ -613,13 +725,19 @@ func drawDecorationRun(canvas gfx.Canvas, deco TextDecoration, x, w, top, lineHe
 		lineColor = paint.Color
 	}
 	if deco&DecorationUnderline != 0 {
-		drawDecoLine(canvas, paint.Style, x, baseline+descent*0.4, w, thickness, lineColor)
+		underlineY := baseline + descent*0.4
+		if paint.HasUnderlineOffset {
+			// DrawText centers glyphs on their cap-height box. Explicit CSS
+			// offsets are measured from that same painted baseline.
+			underlineY = top + (lineHeight+ShapedLineCapHeight(fontSpec))/2 + paint.UnderlineOffset
+		}
+		skipping(underlineY, thickness)
 	}
 	if deco&DecorationLineThrough != 0 {
 		drawDecoLine(canvas, paint.Style, x, baseline-ascent*0.32, w, thickness, lineColor)
 	}
 	if deco&DecorationOverline != 0 {
-		drawDecoLine(canvas, paint.Style, x, baseline-ascent, w, thickness, lineColor)
+		skipping(baseline-ascent, thickness)
 	}
 }
 
@@ -856,19 +974,77 @@ func ellipsizeTextLine(line string, maxWidth float32, fontSpec gfx.Font, directi
 	}
 	runes := []rune(line)
 	boundaries := GraphemeBoundaries(runes)
-	for keep := len(boundaries) - 1; keep >= 0; keep-- {
-		candidate := append(append([]rune(nil), runes[:boundaries[keep]]...), '…')
+	last := len(boundaries) - 1
+	type cut struct {
+		text   []rune
+		shaped *ShapedLine
+	}
+	// try shapes the first keep graphemes plus "…".
+	try := func(keep int) (cut, bool, bool) {
+		candidate := append(append(make([]rune, 0, boundaries[keep]+1), runes[:boundaries[keep]]...), '…')
 		shaped, ok := ShapeSingleLine(candidate, fontSpec, direction)
 		if !ok {
+			return cut{}, false, false
+		}
+		return cut{candidate, shaped}, shaped.Advance <= maxAdvance, true
+	}
+	done := func(c cut) (string, float32, *ShapedLine) {
+		return string(c.text), withTextVisualOverhang(c.shaped.Advance, overhang), c.shaped
+	}
+	fallback := func() (string, float32, *ShapedLine) {
+		text, width := ellipsizeLine(line, maxWidth, fontSpec, faces)
+		return text, width, nil
+	}
+	if maxWidth <= 0 {
+		c, _, ok := try(last)
+		if !ok {
+			return fallback()
+		}
+		return done(c)
+	}
+	// The longest prefix that fits. Probe prefixes of 1, 2, 4, … graphemes
+	// and bisect the last step, so the work scales with what fits rather
+	// than with the line: walking back from the full line one grapheme at
+	// a time reshaped the whole prefix per step — O(n²), which froze the
+	// UI for a 30 KB single-line error message in an ellipsized label.
+	best, fits, ok := try(0)
+	if !ok {
+		return fallback()
+	}
+	if !fits {
+		return done(best) // not even "…" fits: keep 0 regardless
+	}
+	lo, hi := 0, -1 // lo fits; hi (when ≥ 0) does not
+	for k := 1; ; k *= 2 {
+		if k >= last {
+			k = last
+		}
+		c, fits, ok := try(k)
+		if !ok {
+			return fallback()
+		}
+		if !fits {
+			hi = k
 			break
 		}
-		width := withTextVisualOverhang(shaped.Advance, overhang)
-		if maxWidth <= 0 || shaped.Advance <= maxAdvance || keep == 0 {
-			return string(candidate), width, shaped
+		lo, best = k, c
+		if k == last {
+			return done(best)
 		}
 	}
-	text, width := ellipsizeLine(line, maxWidth, fontSpec, faces)
-	return text, width, nil
+	for hi-lo > 1 {
+		mid := lo + (hi-lo)/2
+		c, fits, ok := try(mid)
+		if !ok {
+			return fallback()
+		}
+		if fits {
+			lo, best = mid, c
+		} else {
+			hi = mid
+		}
+	}
+	return done(best)
 }
 
 func wrapTextLine(line string, maxWidth, firstIndent float32, breakLongWords bool, fontSpec gfx.Font, faces []font.Face) []TextLayoutLine {
@@ -1013,4 +1189,12 @@ func trimLeadingWhitespaceIndex(runes []rune, idx int) int {
 		idx++
 	}
 	return idx
+}
+
+// lineColor is the decoration's color: its own, else the text's.
+func (p DecorationPaint) lineColor(text gfx.Color) gfx.Color {
+	if p.HasColor {
+		return p.Color
+	}
+	return text
 }

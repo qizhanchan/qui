@@ -167,8 +167,8 @@ func TestInvalidateLayoutOnMountedChildInvalidatesPaint(t *testing.T) {
 }
 
 // A bounds change during the frame's layout pass flags the frame for a
-// full repaint; the same change outside the pass invalidates the old and
-// new extents directly (caller-positioned overlays, tests).
+// repaint of its old and new extents (one rectangle around those past maxMovedRects);
+// the same change outside the pass invalidates the old and new extents directly (caller-positioned overlays, tests).
 func TestBoundsChangePromotion(t *testing.T) {
 	w := NewTestWindow(Size{W: 100, H: 100})
 	child := newPhaseSpy("child", Rect{}, nil)
@@ -186,16 +186,86 @@ func TestBoundsChangePromotion(t *testing.T) {
 		t.Fatalf("out-of-pass move should dirty old+new extents, got %+v", d)
 	}
 
-	// Inside the layout pass: the move sets the promotion flag instead.
+	// Inside the layout pass: the move's extents are collected and
+	// repainted after the pass, not marked dirty directly.
 	w.dirtyRegion = Rect{}
 	w.inLayoutPass = true
 	child.Layout(Rect{X: 20, Y: 20, W: 10, H: 10})
 	w.inLayoutPass = false
-	if !w.boundsChanged {
-		t.Fatal("in-pass bounds change must set the promotion flag")
+	if w.boundsChanged || len(w.movedRects) != 1 {
+		t.Fatalf("in-pass move must record the widget's extent before the pass, got promoted=%v rects=%v", w.boundsChanged, w.movedRects)
 	}
 	if !w.dirtyRegion.IsEmpty() {
 		t.Fatalf("in-pass move must not touch the dirty region directly, got %+v", w.dirtyRegion)
+	}
+	w.flushMovedRects()
+	if d := w.dirtyRegion; !d.Contains(Point{X: 55, Y: 55}) || !d.Contains(Point{X: 25, Y: 25}) || d.Contains(Point{X: 90, Y: 5}) {
+		t.Fatalf("flushed moves should dirty just the old and new extents, got %+v", d)
+	}
+
+	// A box laid out twice in one pass that ends where it started
+	// damages nothing.
+	w.dirtyRegion = Rect{}
+	w.inLayoutPass = true
+	child.Layout(Rect{X: 60, Y: 60, W: 10, H: 10})
+	child.Layout(Rect{X: 20, Y: 20, W: 10, H: 10})
+	w.inLayoutPass = false
+	w.flushMovedRects()
+	if !w.dirtyRegion.IsEmpty() {
+		t.Fatalf("a round trip within the pass must not damage, got %+v", w.dirtyRegion)
+	}
+
+	// The same for a change under boundsEpsilon — and for one whose two
+	// places show the same pixels: a round trip damages nothing, while a
+	// sub-pixel shift that stays repaints the box in place after the pass.
+	w.dirtyRegion = Rect{}
+	w.inLayoutPass = true
+	child.Layout(Rect{X: 20.1, Y: 20, W: 10, H: 10})
+	child.Layout(Rect{X: 20, Y: 20, W: 10, H: 10})
+	w.inLayoutPass = false
+	if !w.dirtyRegion.IsEmpty() {
+		t.Fatalf("a sub-pixel change must wait for the end of the pass, got %+v", w.dirtyRegion)
+	}
+	w.flushMovedRects()
+	if !w.dirtyRegion.IsEmpty() {
+		t.Fatalf("a sub-pixel round trip within the pass must not damage, got %+v", w.dirtyRegion)
+	}
+	w.inLayoutPass = true
+	child.Layout(Rect{X: 20.1, Y: 20, W: 10, H: 10})
+	w.inLayoutPass = false
+	w.flushMovedRects()
+	if d := w.dirtyRegion; !d.Contains(Point{X: 25, Y: 25}) || d.Contains(Point{X: 55, Y: 55}) || w.boundsChanged {
+		t.Fatalf("a sub-pixel shift must repaint the box in place, got %+v promoted=%v", d, w.boundsChanged)
+	}
+	w.inLayoutPass = true
+	child.Layout(Rect{X: 20, Y: 20, W: 10, H: 10})
+	w.inLayoutPass = false
+	w.flushMovedRects()
+
+	// Past the cap the rest repaint as one rectangle around them — not the
+	// whole window, which would also tell every content cache that all of
+	// its content changed.
+	kids := make([]Widget, maxMovedRects+40)
+	for i := range kids {
+		kids[i] = newPhaseSpy("k", Rect{}, nil)
+	}
+	w.SetRoot(NewContainer(nil, kids...))
+	w.dirtyRegion, w.contentDirtyAll = Rect{}, false
+	w.contentDirty, w.contentOwners = nil, nil
+	w.inLayoutPass = true
+	for i, k := range kids {
+		k.Layout(Rect{X: float32(i % 50), Y: 20, W: 10, H: 10})
+	}
+	w.inLayoutPass = false
+	if !w.boundsChanged {
+		t.Fatal("more moved boxes than the list holds must be noted")
+	}
+	w.flushMovedRects()
+	if w.contentDirtyAll {
+		t.Fatal("many moved boxes invalidated the whole window: every cached tile would be rasterized again")
+	}
+	if d := w.dirtyRegion; !d.Contains(Point{X: 5, Y: 25}) || !d.Contains(Point{X: 55, Y: 25}) || d.Contains(Point{X: 90, Y: 90}) || d.Contains(Point{X: 5, Y: 5}) {
+		t.Fatalf("many moved boxes should dirty the rectangle around them, got %+v", d)
 	}
 
 	// Same-rect layout is a no-op either way.
@@ -215,13 +285,13 @@ func TestSubscribeThemeUnsubscribe(t *testing.T) {
 
 	calls := 0
 	unsubscribe := SubscribeTheme(func() { calls++ })
-	SetTheme(currentTheme)
+	SetTheme(*CurrentTheme())
 	if calls != 1 {
 		t.Fatalf("subscriber calls after SetTheme = %d, want 1", calls)
 	}
 
 	unsubscribe()
-	SetTheme(currentTheme)
+	SetTheme(*CurrentTheme())
 	if calls != 1 {
 		t.Fatalf("subscriber should not fire after unsubscribe; calls = %d", calls)
 	}

@@ -47,6 +47,16 @@ type Popup struct {
 	// focusable descendant. Focus returns where it was on close. Leave it
 	// off for a popup that must not take focus from a field (autocomplete).
 	AutoFocus bool
+	// Opener, while the press that opened the popup is still held on it,
+	// makes the popup transparent to the pointer: the release reaches the
+	// opener (its click completes as if nothing covered it) even when the
+	// popup opened right over it — a macOS-style select list placed over
+	// its field.
+	Opener Widget
+	// BlockScroll keeps the wheel from scrolling what is under the popup
+	// while it is shown (qui.ScrollBlockingOverlay): an anchored list then
+	// cannot drift away from its trigger.
+	BlockScroll bool
 	// NoClamp keeps ShowAt's position verbatim; by default the popup is
 	// shifted to stay inside the window.
 	NoClamp bool
@@ -78,6 +88,15 @@ type Popup struct {
 	// menus it was opened from, so hovering (or clicking) a parent row
 	// reaches that row while the submenu is still up.
 	passThrough func(Point) Widget
+
+	// InWindow keeps the popup an overlay of the window it is shown on even
+	// where it could have an OS window of its own (popup_window.go).
+	InWindow bool
+	// keyFocus is the widget a popup in its own window gives the keyboard
+	// focus when shown (a menu's list): the window then takes the focus.
+	keyFocus Widget
+	// host is the popup's own window while it is shown in one.
+	host *popupHost
 
 	// scroller hosts Content when it is taller than the popup may be: the
 	// popup scrolls it instead of running past the window (a <select>
@@ -112,8 +131,8 @@ func (p *Popup) SetContent(w Widget) {
 	if p.Content == w {
 		return
 	}
-	if p.window != nil {
-		if w != nil && !AdoptWidgetTree(w, p, p.window) {
+	if win := p.shownWindow(); win != nil {
+		if w != nil && !AdoptWidgetTree(w, p, win) {
 			return
 		}
 		p.dropScroller() // the old content back under the popup, then out
@@ -121,7 +140,10 @@ func (p *Popup) SetContent(w Widget) {
 			DetachWidgetTree(old)
 		}
 		p.Content = w
-		if p.window != nil {
+		if p.host != nil {
+			p.natural = true
+			p.Layout(Rect{W: p.host.size.W, H: p.host.size.H})
+		} else if p.window != nil {
 			p.RelayoutOverlay(p.window.Size())
 		}
 		return
@@ -142,12 +164,13 @@ func (p *Popup) SetContent(w Widget) {
 // natural Measure. Container / Button report content-hugging sizes there,
 // which is how a datalist list ended up narrower than its field.
 func (p *Popup) ShowAt(w *Window, x, y float32) {
-	if w == nil || p.Content == nil || p.window != nil {
+	if w == nil || p.Content == nil || p.IsShown() {
 		return
 	}
-	size := p.fit(w.Size())
+	room := p.room(w, Point{X: x, Y: y})
+	size := p.fit(Size{W: room.W, H: room.H})
 	if !p.NoClamp {
-		x, y = clampPopup(w.Size(), x, y, size)
+		x, y = clampPopup(room, x, y, size)
 	}
 	p.showAtSize(w, x, y, size)
 	p.natural = true
@@ -193,8 +216,8 @@ func (p *Popup) useScroller(content Size) {
 		sv := NewScrollView()
 		sv.OverlayBar = true // the overlay scrollbar of macOS (and of Chrome there)
 		sv.SetParent(p)
-		if p.window != nil {
-			sv.SetWindow(p.window)
+		if win := p.shownWindow(); win != nil {
+			sv.SetWindow(win)
 		}
 		p.scroller = sv
 	}
@@ -210,7 +233,7 @@ func (p *Popup) dropScroller() {
 	p.scroller = nil
 	if c := p.Content; c != nil && sv.Content == c {
 		sv.ReleaseChildForTransfer(c)
-		AdoptWidgetTree(c, p, p.window)
+		AdoptWidgetTree(c, p, p.shownWindow())
 	}
 	sv.SetParent(nil)
 	DetachWidgetTree(sv)
@@ -272,23 +295,31 @@ func (p *Popup) ScrollChildIntoView(w Widget) {
 	}
 }
 
-// clampPopup shifts (x, y) so a popup of size stays inside win, preferring
-// to keep the top-left edge visible when it can't fit at all.
-func clampPopup(win Size, x, y float32, size Size) (float32, float32) {
-	if x+size.W > win.W {
-		x = win.W - size.W
+// clampPopup shifts (x, y) so a popup of size stays inside room (the
+// window, or the display's work area for a popup in a window of its own),
+// preferring to keep the top-left edge visible when it can't fit at all.
+func clampPopup(room Rect, x, y float32, size Size) (float32, float32) {
+	if x+size.W > room.X+room.W {
+		x = room.X + room.W - size.W
 	}
-	if y+size.H > win.H {
-		y = win.H - size.H
+	if y+size.H > room.Y+room.H {
+		y = room.Y + room.H - size.H
 	}
-	return max(x, 0), max(y, 0)
+	return max(x, room.X), max(y, room.Y)
 }
 
+// IsShown reports whether the popup is shown: as an overlay of its window
+// or in a window of its own.
+func (p *Popup) IsShown() bool { return p.window != nil || p.host != nil }
+
 func (p *Popup) showAtSize(w *Window, x, y float32, size Size) {
-	if w == nil || p.Content == nil || p.window != nil {
+	if w == nil || p.Content == nil || p.IsShown() {
 		return
 	}
 	p.natural = false
+	if p.popupWindowFor(w) && p.showHosted(w, x, y, size) {
+		return
+	}
 	contentRect := Rect{X: x, Y: y, W: size.W, H: size.H}
 	p.Layout(contentRect)
 	if !AdoptWidgetTree(p.root(), p, w) {
@@ -349,6 +380,23 @@ func (p *Popup) overlayAtOrAbove(w Widget) bool {
 // fire, and ShowAt works again.
 func (p *Popup) SetWindow(w *Window) {
 	p.BaseWidget.SetWindow(w)
+	if h := p.host; h != nil && w == nil {
+		// Its window went away under it (the owner closed).
+		p.host = nil
+		if h.unresize != nil {
+			h.unresize()
+		}
+		if hp := hostedOn(h.owner, false); hp != nil {
+			for i, q := range hp.list {
+				if q == p {
+					hp.list = append(hp.list[:i:i], hp.list[i+1:]...)
+					break
+				}
+			}
+		}
+		p.fireClose(PopupCloseRemoved)
+		return
+	}
 	if p.removedExternally(w) {
 		p.fireClose(PopupCloseRemoved)
 	}
@@ -385,6 +433,11 @@ func (p *Popup) closeFor(reason PopupCloseReason) bool {
 }
 
 func (p *Popup) close(reason PopupCloseReason) {
+	if p.host != nil {
+		p.closeHosted()
+		p.fireClose(reason)
+		return
+	}
 	if p.popOverlay(p, p.halo()) {
 		p.fireClose(reason)
 	}
@@ -412,8 +465,12 @@ func (p *Popup) OnWindowResize(newSize Size) {
 	}
 	if !p.closeFor(PopupCloseResize) {
 		// Vetoed: keep it on screen.
-		b := p.Bounds()
-		x, y := clampPopup(newSize, b.X, b.Y, Size{W: b.W, H: b.H})
+		b := p.OwnerBounds()
+		room := Rect{W: newSize.W, H: newSize.H}
+		if p.host != nil {
+			room = p.room(p.host.owner, Point{X: b.X, Y: b.Y})
+		}
+		x, y := clampPopup(room, b.X, b.Y, Size{W: b.W, H: b.H})
 		p.RelayoutAt(x, y, Size{W: b.W, H: b.H})
 	}
 }
@@ -423,6 +480,11 @@ func (p *Popup) OnWindowResize(newSize Size) {
 // the move repaints cleanly. No-op if the popup isn't shown. Used by
 // anchored menus to follow their trigger across a window resize.
 func (p *Popup) RelayoutAt(x, y float32, size Size) {
+	if h := p.host; h != nil && p.Content != nil {
+		h.origin = Point{X: x, Y: y}
+		p.placeHosted(size)
+		return
+	}
 	if p.window == nil || p.Content == nil {
 		return
 	}
@@ -456,7 +518,7 @@ func (p *Popup) RelayoutOverlay(winSize Size) {
 	}
 	x, y := b.X, b.Y
 	if !p.NoClamp {
-		x, y = clampPopup(winSize, x, y, size)
+		x, y = clampPopup(Rect{W: winSize.W, H: winSize.H}, x, y, size)
 	}
 	p.RelayoutAt(x, y, size)
 }
@@ -493,6 +555,20 @@ func (p *Popup) Draw(canvas Canvas) {
 	}
 	depth := canvas.Save()
 	canvas.ClipRect(p.PaintBounds())
+	if p.host != nil {
+		// In a window of its own: a shadow the content paints past its
+		// rounded corners would show as dark corners at the window edge.
+		if _, _, _, radius := popupSurface(p.Content); radius > 0 {
+			b := p.Bounds()
+			path := NewPath().AddRRect(b, radius)
+			if rc, ok := canvas.(RoundRectClipper); ok {
+				r := [4]float32{radius, radius, radius, radius}
+				rc.ClipRoundRect(path, b, r, r)
+			} else {
+				canvas.ClipPath(path)
+			}
+		}
+	}
 	if p.scroller != nil {
 		// The content's surface scrolls with it; the popup keeps a frame
 		// of the same surface still around the viewport.
@@ -528,6 +604,11 @@ func popupSurface(w Widget) (bg, border Color, borderSize, radius float32) {
 func (p *Popup) Handle(event Event) bool {
 	switch e := event.(type) {
 	case MouseEvent:
+		// A wheel the window routed to this scroll-blocking popup from
+		// beneath it (ScrollBlockingOverlay) ends here.
+		if e.Type() == EventScroll && p.BlockScroll && e.Target() == Widget(p) {
+			return true
+		}
 		if e.Type() == EventMouseDown {
 			if !p.Bounds().Contains(Point{X: e.X, Y: e.Y}) {
 				if p.DismissOnOutsideClick {
@@ -613,6 +694,9 @@ func nextTabTarget(w *Window, shift bool) Widget {
 // outside clicks too so Handle can dismiss them. Otherwise outside clicks
 // fall through to whatever's underneath.
 func (p *Popup) HitTest(point Point) Widget {
+	if p.Opener != nil && p.window != nil && p.window.PressHeldOn(p.Opener) {
+		return nil
+	}
 	if r := p.root(); r != nil {
 		if p.Bounds().Contains(point) {
 			if hit := r.HitTest(point); hit != nil {
@@ -631,3 +715,6 @@ func (p *Popup) HitTest(point Point) Widget {
 	}
 	return nil
 }
+
+// BlocksScroll implements qui.ScrollBlockingOverlay.
+func (p *Popup) BlocksScroll() bool { return p.BlockScroll }

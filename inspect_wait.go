@@ -26,10 +26,19 @@ type IdleState struct {
 	// QuietAnimators are registered animators that have not painted a
 	// frame for a while (see window_idle.go). They are excluded from
 	// ActiveAnimators and do not block IsIdle.
-	QuietAnimators  int `json:"quietAnimators"`
-	ActiveTickables int `json:"activeTickables"`
-	PendingJobs     int `json:"pendingJobs"`
-	OverlayCount    int `json:"overlayCount"`
+	QuietAnimators int `json:"quietAnimators"`
+	// PerpetualAnimators counts the active animators that never finish on
+	// their own (PerpetualAnimator: a CSS animation with
+	// iteration-count: infinite). They are included in ActiveAnimators;
+	// readiness does not wait for them.
+	PerpetualAnimators int `json:"perpetualAnimators,omitempty"`
+	// FrameLoop: a requestAnimationFrame loop has asked for every frame for
+	// a while (a script-driven animation, Stripe's hero): perpetual work,
+	// like a perpetual animator.
+	FrameLoop bool `json:"frameLoop,omitempty"`
+	ActiveTickables    int `json:"activeTickables"`
+	PendingJobs        int `json:"pendingJobs"`
+	OverlayCount       int `json:"overlayCount"`
 }
 
 // IsIdle reports whether all repaint-driving signals are zero.
@@ -41,6 +50,18 @@ type IdleState struct {
 // wait for. WaitIdle therefore looks at dirty region, pending
 // layout, registered animators (one-shot Tween/Spring/Timeline),
 // and queued jobs.
+// IsSettled reports what readiness waits for: layout done, no job
+// queued, and no animation in progress that will end (a transition, a
+// finite CSS animation, a tween). Repaints and perpetual animations do
+// not count: a page with a spinning logo is loaded. A perpetual animation
+// (or a requestAnimationFrame loop) brings work every frame — styles to
+// flush, tiles to raster, frames to commit — so while one runs, queued
+// jobs do not count either.
+func (s IdleState) IsSettled() bool {
+	perpetual := s.PerpetualAnimators > 0 || s.FrameLoop
+	return !s.LayoutDirty && (s.PendingJobs == 0 || perpetual) && s.ActiveAnimators-s.PerpetualAnimators == 0
+}
+
 func (s IdleState) IsIdle() bool {
 	return s.DirtyRegion.IsEmpty() &&
 		!s.LayoutDirty &&
@@ -69,18 +90,26 @@ func (w *Window) IdleState() IdleState {
 	if w.root != nil {
 		layoutDirty = w.root.IsLayoutDirty()
 	}
-	active, quiet := len(w.animators), 0
+	active, quiet, perpetual := len(w.animators), 0, 0
 	if w.animatorsQuiet(time.Now()) {
 		active, quiet = 0, active
+	} else {
+		for _, a := range w.animators {
+			if p, ok := a.(PerpetualAnimator); ok && p.Perpetual() {
+				perpetual++
+			}
+		}
 	}
 	return IdleState{
-		DirtyRegion:     w.dirtyRegion,
-		LayoutDirty:     layoutDirty,
-		ActiveAnimators: active,
-		QuietAnimators:  quiet,
-		ActiveTickables: tickables,
-		PendingJobs:     w.PendingJobs(),
-		OverlayCount:    len(w.overlays),
+		DirtyRegion:        w.dirtyRegion,
+		LayoutDirty:        layoutDirty,
+		ActiveAnimators:    active,
+		QuietAnimators:     quiet,
+		PerpetualAnimators: perpetual,
+		FrameLoop:          w.rafStreak >= frameLoopStreak && len(w.rafCallbacks) > 0,
+		ActiveTickables:    tickables,
+		PendingJobs:        w.PendingJobs(),
+		OverlayCount:       len(w.overlays),
 	}
 }
 
@@ -148,12 +177,22 @@ func (w *Window) WaitReady(timeout time.Duration) error {
 		return errors.New("qui: nil window")
 	}
 	deadline := time.Now().Add(timeout)
+	// Ready = the window has loaded and every document in it has
+	// (inspect_document.go): an htmlcss tree with images still in flight,
+	// or a page still navigating, is not ready yet. A window without
+	// documents is ready once it has loaded and gone idle, as before.
 	if err := w.waitUntil(timeout, func() bool {
-		return w.ReadyState() == "complete"
+		return w.ReadyState() == "complete" && w.documentsComplete()
 	}, oneFrameConfirm); err != nil {
 		return err
 	}
-	return w.WaitIdle(time.Until(deadline))
+	// Then settled, not idle: a perpetual animation (a CSS
+	// iteration-count: infinite, a spinner) never stops repainting, and
+	// waiting for it would never end (RFC 0008 §3.3). Waiting for the
+	// screen to stop changing at all is WaitIdle.
+	return w.waitUntil(time.Until(deadline), func() bool {
+		return w.IdleStateSynced().IsSettled()
+	}, twoFrameConfirm)
 }
 
 // WaitOverlay blocks until an overlay matching layerPattern appears

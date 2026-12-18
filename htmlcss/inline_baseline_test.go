@@ -61,14 +61,14 @@ func TestListItemContentHostAddsNoBox(t *testing.T) {
 	res.Root.Layout(qui.Rect{X: 0, Y: 0, W: 600, H: 300})
 
 	el := res.ByID["a"].(*El)
-	marker, host := el.markerLabel.Bounds(), el.liContent.Bounds()
+	marker, host := el.gen().markerLabel.Bounds(), el.gen().liContent.Bounds()
 	if marker.Y != host.Y {
 		t.Errorf("marker top %v != content top %v — marker and text share a baseline", marker.Y, host.Y)
 	}
 	if marker.H != host.H {
 		t.Errorf("marker height %v != content height %v", marker.H, host.H)
 	}
-	kids := el.liContent.ChildList()
+	kids := el.gen().liContent.ChildList()
 	if len(kids) != 1 {
 		t.Fatalf("content host children = %d, want 1", len(kids))
 	}

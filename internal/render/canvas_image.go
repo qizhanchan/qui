@@ -50,6 +50,9 @@ type frontendLayerTracker struct {
 type frontendLayerEntry struct {
 	saveDepth int
 	mask      *image.Alpha
+	// lazyMask is a ClipPath mask a picture recording rasterizes at
+	// playback instead.
+	lazyMask *pathMask
 }
 
 func newFrontendLayerTracker() *frontendLayerTracker { return &frontendLayerTracker{} }
@@ -72,6 +75,26 @@ func newFrontendLayerTracker() *frontendLayerTracker { return &frontendLayerTrac
 // would. Filtered layers therefore get the whole of `bounds` as both
 // allocation and content clip, and the outer clip is re-applied at
 // composite time by the backend.
+// RastersImmediately implements ImmediateCanvas: a canvas over a raster
+// backend writes pixels as it draws; one over a PictureRecorder keeps the
+// images it is given for later playback.
+func (c imageCanvas) RastersImmediately() bool {
+	_, rec := c.Backend.(*PictureRecorder)
+	return !rec
+}
+
+// LayerDepth is how many offscreen layers (SaveLayer, ClipPath) are open:
+// 0 means draws land in the canvas's own target. A widget that punches a
+// hole for something composited under the frame (ClearRect) can only do so
+// there — inside a layer the hole would be in the layer's pixels, and
+// compositing the layer back would not clear the frame.
+func (c imageCanvas) LayerDepth() int {
+	if c.Layers == nil {
+		return 0
+	}
+	return len(c.Layers.entries)
+}
+
 func (c imageCanvas) SaveLayer(bounds gfx.Rect, paint gfx.Paint) int {
 	if c.Backend == nil || c.Layers == nil {
 		// Degenerate — still balance the state stack.
@@ -84,6 +107,7 @@ func (c imageCanvas) SaveLayer(bounds gfx.Rect, paint gfx.Paint) int {
 	physAlloc := top.Clip.Intersect(physBounds)
 	if paint.ImageFilter != nil {
 		physAlloc = physBounds.Intersect(c.CanvasState.SurfaceBounds())
+		physAlloc = filterLayerCrop(physAlloc, top.Clip, paint.ImageFilter)
 	}
 	physRect := rectToPixelRectOut(physAlloc)
 	depth := c.CanvasState.Save()
@@ -96,6 +120,10 @@ func (c imageCanvas) SaveLayer(bounds gfx.Rect, paint gfx.Paint) int {
 	}
 	c.Backend.PushLayer(physRect, rectToPixelRectOut(top.Clip), paint)
 	c.Layers.entries = append(c.Layers.entries, frontendLayerEntry{saveDepth: depth})
+	// A layer starts with an open AA clip; the clip it was saved under
+	// applies when it composites back (as Skia's saveLayer).
+	c.CanvasState.SetAAClip(nil)
+	c.syncAAClip()
 	return depth
 }
 
@@ -124,12 +152,21 @@ func (c imageCanvas) ClipPath(path *gfx.Path) {
 	)
 	project := func(p gfx.Point) gfx.Point { return top.Matrix.TransformPoint(p) }
 	subs := path.Flatten(project)
-	mask := rasterizePathToAlpha(subs, physRect)
+	// A recording keeps the path and rasterizes the mask at playback (on
+	// a raster worker), not here.
+	rec, recording := c.Backend.(*PictureRecorder)
+	var mask *image.Alpha
+	if !recording {
+		mask = rasterizePathToAlpha(subs, physRect)
+	}
 	// SaveLayer with default paint — composite step just blits mask-
 	// multiplied content through SrcOver / Alpha=1.
 	c.SaveLayer(logicalBounds, gfx.Paint{})
 	if n := len(c.Layers.entries); n > 0 {
 		c.Layers.entries[n-1].mask = mask
+		if recording {
+			c.Layers.entries[n-1].lazyMask = rec.maskSpec(subs, physRect)
+		}
 	}
 }
 
@@ -149,6 +186,17 @@ func (c imageCanvas) restoreLayers(keepDepth int) {
 			return
 		}
 		c.Layers.entries = c.Layers.entries[:len(c.Layers.entries)-1]
+		if top.lazyMask != nil {
+			if rec, ok := c.Backend.(*PictureRecorder); ok {
+				rec.popLayerPathMask(top.lazyMask)
+				continue
+			}
+		}
+		// The layer composites under the AA clip of the frame it was saved
+		// from, not its own open one.
+		if b, ok := c.Backend.(*CPUBackend); ok && top.saveDepth >= 1 && top.saveDepth <= len(c.CanvasState.Stack) {
+			b.aa = c.CanvasState.Stack[top.saveDepth-1].AA
+		}
 		c.Backend.PopLayer(top.mask)
 	}
 }
@@ -164,6 +212,7 @@ func (c imageCanvas) Restore() {
 	}
 	c.restoreLayers(len(c.CanvasState.Stack) - 1)
 	c.CanvasState.Restore()
+	c.syncAAClip()
 }
 
 // RestoreTo overrides the promoted CanvasState.RestoreTo. Composites
@@ -180,6 +229,7 @@ func (c imageCanvas) RestoreTo(depth int) {
 	}
 	c.restoreLayers(depth)
 	c.CanvasState.RestoreTo(depth)
+	c.syncAAClip()
 }
 
 // Clear sets the CURRENT CLIP (not the entire framebuffer) to `color`.
@@ -438,6 +488,44 @@ func fillPolygon(img *image.RGBA, clip image.Rectangle, subs [][]gfx.Point, soli
 	rgba := toRGBA(solid)
 	pxRow := image.Rect(x0, 0, x1, 0)
 
+	// An axis-aligned rectangle (most fills: a box's background) has the
+	// same horizontal coverage on every row; only how many of a row's
+	// subscans lie inside it varies. The rows are then looked up instead
+	// of scan-converted — with the very sums the scan conversion makes,
+	// so the pixels come out the same.
+	var rectRows [][]float32 // [n-1]: the coverage of a row with n subscans inside
+	rectMinY, rectMaxY := float32(0), float32(0)
+	if rminX, rminY, rmaxX, rmaxY, ok := axisAlignedRect(subs); ok {
+		rectMinY, rectMaxY = rminY, rmaxY
+		sx0, sx1 := rminX, rmaxX
+		if sx0 < float32(x0) {
+			sx0 = float32(x0)
+		}
+		if sx1 > float32(x1) {
+			sx1 = float32(x1)
+		}
+		rectRows = make([][]float32, subSamples)
+		acc := make([]float32, rowWidth)
+		for n := 0; n < subSamples; n++ {
+			if sx1 > sx0 {
+				addSubpixelSpan(acc, x0, sx0, sx1)
+			}
+			rectRows[n] = append([]float32(nil), acc...)
+		}
+	}
+	// Shader fills sample a row at a time (gfx.BatchShader).
+	var batch gfx.BatchShader
+	var rowCols []int32
+	var rowPts []gfx.Point
+	var rowColors []gfx.Color
+	if shader != nil {
+		batch, _ = shader.(gfx.BatchShader)
+		rowCols = make([]int32, rowWidth)
+		rowPts = make([]gfx.Point, rowWidth)
+		rowColors = make([]gfx.Color, rowWidth)
+	}
+	direct := image.Rect(x0, y0, x1, y1).In(img.Rect) // every pixel written lies in img
+
 	scanInside := func(count int) bool {
 		if rule == gfx.FillEvenOdd {
 			return count%2 != 0
@@ -446,10 +534,24 @@ func fillPolygon(img *image.RGBA, clip image.Rectangle, subs [][]gfx.Point, soli
 	}
 
 	for y := y0; y < y1; y++ {
-		for i := range coverage {
-			coverage[i] = 0
+		if rectRows != nil {
+			n := 0
+			for sub := 0; sub < subSamples; sub++ {
+				// The half-open rule of the scan conversion below.
+				if fy := float32(y) + (float32(sub)+0.5)/float32(subSamples); fy >= rectMinY && fy < rectMaxY {
+					n++
+				}
+			}
+			if n == 0 {
+				continue
+			}
+			coverage = rectRows[n-1]
+		} else {
+			for i := range coverage {
+				coverage[i] = 0
+			}
 		}
-		for sub := 0; sub < subSamples; sub++ {
+		for sub := 0; sub < subSamples && rectRows == nil; sub++ {
 			// Sample at the center of each subscan: y + (sub+0.5)/subSamples
 			fy := float32(y) + (float32(sub)+0.5)/float32(subSamples)
 			crossings = crossings[:0]
@@ -541,22 +643,71 @@ func fillPolygon(img *image.RGBA, clip image.Rectangle, subs [][]gfx.Point, soli
 			}
 		} else {
 			fy := float32(y) + 0.5
+			n := 0
 			for col := 0; col < rowWidth; col++ {
-				cov := coverage[col]
-				if cov <= 0 {
-					continue
+				if coverage[col] > 0 {
+					rowCols[n] = int32(col)
+					rowPts[n] = invMatrix.TransformPoint(gfx.Point{X: float32(x0+col) + 0.5, Y: fy})
+					n++
 				}
-				alpha := cov / float32(subSamples)
+			}
+			if n == 0 {
+				continue
+			}
+			if batch != nil {
+				batch.ColorsAt(rowPts[:n], rowColors[:n])
+			} else {
+				for i := 0; i < n; i++ {
+					rowColors[i] = shader.ColorAt(rowPts[i].X, rowPts[i].Y)
+				}
+			}
+			rowBase := 0
+			if direct {
+				rowBase = img.PixOffset(x0, y)
+			}
+			for i := 0; i < n; i++ {
+				col := int(rowCols[i])
+				alpha := coverage[col] / float32(subSamples)
 				if alpha > 1 {
 					alpha = 1
 				}
-				px := x0 + col
-				logical := invMatrix.TransformPoint(gfx.Point{X: float32(px) + 0.5, Y: fy})
-				c := shader.ColorAt(logical.X, logical.Y)
-				blendPixel(img, px, y, toRGBA(c), alpha)
+				src := toRGBA(rowColors[i])
+				if direct && alpha >= 1 && src.A == 255 {
+					// What blendPixel does for an opaque, fully covered
+					// pixel, without the call.
+					o := rowBase + col*4
+					d := img.Pix[o : o+4 : o+4]
+					d[0], d[1], d[2], d[3] = src.R, src.G, src.B, 255
+					continue
+				}
+				blendPixel(img, x0+col, y, src, alpha)
 			}
 		}
 	}
+}
+
+// axisAlignedRect reports whether subs is one axis-aligned rectangle
+// (closed or not), and its edges.
+func axisAlignedRect(subs [][]gfx.Point) (minX, minY, maxX, maxY float32, ok bool) {
+	if len(subs) != 1 {
+		return
+	}
+	p := subs[0]
+	if len(p) == 5 && p[4] == p[0] {
+		p = p[:4]
+	}
+	if len(p) != 4 {
+		return
+	}
+	// Either p0→p1 is horizontal and p1→p2 vertical, or the other way.
+	h := p[0].Y == p[1].Y && p[1].X == p[2].X && p[2].Y == p[3].Y && p[3].X == p[0].X
+	v := p[0].X == p[1].X && p[1].Y == p[2].Y && p[2].X == p[3].X && p[3].Y == p[0].Y
+	if !h && !v {
+		return
+	}
+	minX, maxX = min(p[0].X, p[2].X), max(p[0].X, p[2].X)
+	minY, maxY = min(p[0].Y, p[2].Y), max(p[0].Y, p[2].Y)
+	return minX, minY, maxX, maxY, maxX > minX && maxY > minY
 }
 
 // rasterizePathToAlpha turns a flattened subpath set into an
@@ -1047,10 +1198,13 @@ func drawCornerRingAA(img *image.RGBA, cx, cy, rOuter, rInner float32, x0, y0, x
 			a := float32(src.A) / 255 * cov
 			ia := 1 - a
 			out := color.RGBA{
-				R: uint8(float32(src.R)*a + float32(dst.R)*ia),
-				G: uint8(float32(src.G)*a + float32(dst.G)*ia),
-				B: uint8(float32(src.B)*a + float32(dst.B)*ia),
-				A: uint8(float32(src.A)*cov + float32(dst.A)*ia),
+				R: uint8(float32(src.R)*a + float32(dst.R)*ia + .5),
+				G: uint8(float32(src.G)*a + float32(dst.G)*ia + .5),
+				B: uint8(float32(src.B)*a + float32(dst.B)*ia + .5),
+				// Keep opaque destinations opaque. Truncating alpha alone can
+				// leave RGB=255, A=254, which PNG unpremultiplication
+				// wraps to an isolated black pixel on a white outline.
+				A: uint8(float32(src.A)*cov + float32(dst.A)*ia + .5),
 			}
 			img.SetRGBA(px, py, out)
 		}
@@ -1751,4 +1905,45 @@ func maxFloat(a, b float32) float32 {
 		return a
 	}
 	return b
+}
+
+// filterLayerCrop is the part of a filtered layer (full, device pixels) a
+// paint under clip has to render: all of it for a filter of unknown reach,
+// otherwise the clip grown by the filter's reach (gfx.InputMargined) and cut
+// on the layer's FilterGrid, so that the pixels inside the clip come out as
+// in a render of the whole layer. YouTube's watch page has a 1280×490
+// blur(15px) backdrop under its player; a repaint of the progress bar over
+// it rendered and blurred all 2.5 M device pixels of it, every frame.
+func filterLayerCrop(full, clip gfx.Rect, f gfx.ImageFilter) gfx.Rect {
+	im, ok := f.(gfx.InputMargined)
+	if !ok {
+		return full
+	}
+	m := im.InputMargin()
+	if m < 0 || full.IsEmpty() {
+		return full
+	}
+	fr := rectToPixelRectOut(full)
+	cr := rectToPixelRectOut(clip).Inset(-m)
+	g := gfx.FilterGrid
+	down := func(v, org int) int { return org + floorDivInt(v-org, g)*g }
+	up := func(v, org int) int { return org + -floorDivInt(-(v-org), g)*g }
+	cr = image.Rect(down(cr.Min.X, fr.Min.X), down(cr.Min.Y, fr.Min.Y), up(cr.Max.X, fr.Min.X), up(cr.Max.Y, fr.Min.Y)).Intersect(fr)
+	if cr.Empty() {
+		// Nothing of the layer shows: keep a sliver so the stack stays
+		// balanced without rendering anything.
+		return gfx.Rect{X: float32(fr.Min.X), Y: float32(fr.Min.Y)}
+	}
+	if cr == fr {
+		return full
+	}
+	return gfx.Rect{X: float32(cr.Min.X), Y: float32(cr.Min.Y), W: float32(cr.Dx()), H: float32(cr.Dy())}
+}
+
+func floorDivInt(a, b int) int {
+	q := a / b
+	if a%b != 0 && (a < 0) != (b < 0) {
+		q--
+	}
+	return q
 }

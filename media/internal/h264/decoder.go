@@ -473,3 +473,10 @@ var debugPicture func(p *picture, pc *picCtx)
 
 // debugNoDeblock disables the loop filter (test hook).
 var debugNoDeblock bool
+
+// ReorderDepth is how many pictures may wait for output before the
+// smallest-POC one must be output (the bumping depth this decoder uses):
+// max_num_reorder_frames when the VUI gives it, else what the profile
+// allows. A hardware decoder that emits pictures in decoding order is
+// reordered to this depth.
+func ReorderDepth(sps *SPS) int { return (*Decoder)(nil).reorderDepth(sps) }

@@ -1,0 +1,12 @@
+{
+ "fixture": "web-input-flex-height",
+ "chrome": "Chrome/158.0.8127.37",
+ "chromium": {"product":"Chrome/158.0.8127.37","revision":"@b8c2be851f62f6a394ec57955d7f31335d7cb6d4"},
+ "viewport": [640, 480],
+ "boxes": {
+  "a": [11,15,298,30],
+  "b": [11,55,298,32],
+  "c": [11,95,298,32],
+  "d": [11,135,298,30]
+ }
+}

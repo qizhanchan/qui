@@ -325,6 +325,9 @@ func (s *Switch) resolveColors() (trackFill, trackBorder, handle, layer Color) {
 	return s.OffTrackColor, s.OffTrackBorderColor, h, s.OffStateLayerColor
 }
 
+// TicksSelf registers Switch with its window's SelfTicker registry.
+func (*Switch) TicksSelf() {}
+
 func (s *Switch) Tick(now time.Time) Rect {
 	if s.hoverTrans.Active(now) {
 		return PaintBoundsInWindow(s)

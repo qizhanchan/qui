@@ -80,42 +80,44 @@ func (e *El) pointerEvent(me qui.MouseEvent, prevented *bool) PointerEvent {
 // selection and drawing surfaces. Returning true consumes the event. While
 // a button is held the moves keep arriving even when the pointer leaves the
 // element (the press captures the pointer), and so does the release.
-func (e *El) SetOnPointerDown(fn func(PointerEvent) bool) { e.onPointerDown = fn }
+func (e *El) SetOnPointerDown(fn func(PointerEvent) bool) { e.evMut().onPointerDown = fn }
 
 // SetOnPointerMove: see SetOnPointerDown.
-func (e *El) SetOnPointerMove(fn func(PointerEvent) bool) { e.onPointerMove = fn }
+func (e *El) SetOnPointerMove(fn func(PointerEvent) bool) { e.evMut().onPointerMove = fn }
 
 // SetOnPointerUp: see SetOnPointerDown.
-func (e *El) SetOnPointerUp(fn func(PointerEvent) bool) { e.onPointerUp = fn }
+func (e *El) SetOnPointerUp(fn func(PointerEvent) bool) { e.evMut().onPointerUp = fn }
 
 // SetOnClickEvent installs a click handler that receives the position,
 // button, modifiers and click count, and can PreventDefault the element's
 // built-in click behavior. It fires alongside SetOnClick.
-func (e *El) SetOnClickEvent(fn func(PointerEvent)) { e.onClickEvent = fn }
+func (e *El) SetOnClickEvent(fn func(PointerEvent)) { e.evMut().onClickEvent = fn }
 
 // SetOnFileDrop makes the element a drop zone for files dragged in from
 // the OS: fn receives their absolute paths. The window-level
 // SetOnFileDrop callback no longer sees drops that land here.
 func (e *El) SetOnFileDrop(fn func(paths []string)) {
-	e.onFileDrop = fn
+	e.evMut().onFileDrop = fn
 	e.syncFileDropRetain()
 }
 
 // SetOnPaste intercepts Cmd/Ctrl+V while focus is inside the element: fn
 // receives the clipboard text and returns true to take over the paste
 // (the focused field then doesn't paste it itself).
-func (e *El) SetOnPaste(fn func(text string) bool) { e.onPaste = fn }
+func (e *El) SetOnPaste(fn func(text string) bool) { e.evMut().onPaste = fn }
 
 // syncFileDropRetain keeps the window delivering OS file drops while this
 // element is a mounted drop zone.
 func (e *El) syncFileDropRetain() {
-	want := e.onFileDrop != nil && e.Window() != nil
+	want := e.ev().onFileDrop != nil && e.Window() != nil
 	switch {
-	case want && e.fileDropRelease == nil:
-		e.fileDropRelease = e.Window().RetainFileDrops()
-	case !want && e.fileDropRelease != nil:
-		e.fileDropRelease()
-		e.fileDropRelease = nil
+	case want && e.ev().fileDropRelease == nil:
+		e.evMut().fileDropRelease = e.Window().RetainFileDrops()
+	case !want && e.ev().fileDropRelease != nil:
+		e.ev().fileDropRelease()
+		if e.ev().fileDropRelease != nil {
+			e.evMut().fileDropRelease = nil
+		}
 	}
 }
 
@@ -123,17 +125,17 @@ func (e *El) syncFileDropRetain() {
 // drop zone, widget drags to an OnDrop / OnDragOver target.
 func (e *El) AcceptsDrop(d *qui.DragData) bool {
 	if d != nil && len(d.Files) > 0 {
-		return e.onFileDrop != nil
+		return e.ev().onFileDrop != nil
 	}
-	return e.onDrop != nil || e.onDragOver != nil
+	return e.ev().onDrop != nil || e.ev().onDragOver != nil
 }
 
 // handlePaste runs the paste hook for a Cmd/Ctrl+V aimed inside e.
 func (e *El) handlePaste(ke qui.KeyEvent) bool {
-	if e.onPaste == nil || ke.Type() != qui.EventKeyDown || ke.Key != qui.KeyV || !qui.IsCommandMod(ke.Mods) {
+	if e.ev().onPaste == nil || ke.Type() != qui.EventKeyDown || ke.Key != qui.KeyV || !qui.IsCommandMod(ke.Mods) {
 		return false
 	}
-	return e.onPaste(qui.GetClipboardText())
+	return e.ev().onPaste(qui.GetClipboardText())
 }
 
 // LinkHandler decides what following a link means. Return true when the
@@ -149,6 +151,23 @@ type LinkHandler func(href string, from *El) bool
 // and other-scheme links do nothing — never hand untrusted content's
 // `file:` or custom-scheme URLs to the OS by default.
 func (s *StyleEngine) SetLinkHandler(fn LinkHandler) { s.linkHandler = fn }
+
+// ActivateLink runs an <a href>'s activation behavior — what a click on
+// it that no listener canceled does — whether or not the element is still
+// in the document (HTML's "cannot navigate" exempts <a> elements: a menu
+// that removes its items on click still navigates). False when e is not
+// a link.
+func (e *El) ActivateLink() bool {
+	if e == nil || e.tag != "a" {
+		return false
+	}
+	href := e.attrs["href"]
+	if href == "" {
+		return false
+	}
+	e.followLink(href, e)
+	return true
+}
 
 // followLink resolves a link click on e; from is the element the link
 // handler is told about (e itself, or the <a> folded into e's text).

@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: 'GoRegular'; src: url('../../../widgets/scripts/web/go-regular.ttf'); }
+body { margin: 0; font: 14px/16px 'GoRegular'; }
+/* A text-only element whose ::before / ::after is display:block: the
+   generated box stacks above / below the text's line, it is no part of
+   the run (d1, d2), and a shrink-to-fit box is the wider of the two (d3). */
+.b::before { content: "Before"; display: block; }
+.a::after { content: "After text"; display: block; }
+/* GitHub's tab label: a bold-width reserve, height 0 and hidden. */
+.r::before { content: attr(data-content); display: block; height: 0; visibility: hidden; font-weight: bold; }
+.ib { display: inline-block; vertical-align: top; }
+/* Flex and grid items are blockified: a <span> item with a block
+   ::before reserves like a block (n1, g1). */
+.nav { display: flex; }
+.nav > a { display: inline-flex; align-items: center; padding: 6px 8px; }
+.nav span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grid { display: inline-grid; }
+</style></head><body>
+<div id="d1" class="b">Text</div>
+<div id="d2" class="b a">Middle</div>
+<div class="ib"><div id="d3" class="a">X</div></div>
+<div class="ib"><div id="d4" class="r" data-content="Pull requests">Pull requests</div></div>
+<div class="nav" id="nav">
+  <a id="n0"><span id="n1" class="r" data-content="Code">Code</span></a>
+  <a id="n2"><span id="n3" class="r" data-content="Issues">Issues</span></a>
+</div>
+<div class="grid" id="g0"><span id="g1" class="r" data-content="Wiki">Wiki</span></div>
+</body></html>

@@ -254,7 +254,7 @@ func pageDomain() ProtocolDomain {
 						return pageScreenshotResult{}, err
 					}
 					return pageScreenshotResult{Data: base64.StdEncoding.EncodeToString(data), Width: b.Dx(), Height: b.Dy()}, nil
-				}),
+				}).WithLargeResult(),
 			NewProtocolCommand("getLayoutMetrics", "Viewport and content size in logical pixels.",
 				func(ctx *ProtocolContext, _ empty) (pageLayoutMetrics, error) {
 					var m pageLayoutMetrics

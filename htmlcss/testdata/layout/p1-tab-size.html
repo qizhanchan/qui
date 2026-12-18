@@ -1,0 +1,16 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: GoRegular; src: url("../../../widgets/scripts/web/go-regular.ttf"); }
+/* css-text-3 §tab-size-property (03 row 71): preserved tabs advance to the
+   next multiple of tab-size space advances (initial 8), or of a length. */
+body { margin: 0; padding: 0; font: 16px/20px GoRegular; }
+.case { height: 30px; border-top: 1px solid #ccc; }
+pre { margin: 0; font: inherit; }
+.ib { display: inline-block; width: 10px; height: 10px; background: #888; }
+</style></head><body>
+<div class="case"><pre id="p1">	<span id="a" class="ib"></span></pre></div>
+<div class="case"><pre id="p2" style="tab-size: 4">ab	<span id="b" class="ib"></span></pre></div>
+<div class="case"><pre id="p3" style="tab-size: 50px">x	yy	<span id="c" class="ib"></span></pre></div>
+<div class="case"><div style="white-space: pre-wrap; tab-size: 2; letter-spacing: 2px">	<span id="d" class="ib"></span></div></div>
+<div class="case"><div style="tab-size: 3"><pre>	<span id="e" class="ib"></span></pre></div></div>
+</body></html>

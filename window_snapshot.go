@@ -45,6 +45,12 @@ func (w *Window) Snapshot() *image.RGBA {
 		return nil
 	}
 	w.assertUIThread("Window.Snapshot")
+	if w.frameReleased {
+		// A page at rest let its frame go (window_rest.go): there is no
+		// frame to copy until the next one paints.
+		w.restoreFrameSoon()
+		return nil
+	}
 	if s, ok := w.renderer.(interface{ Snapshot() *image.RGBA }); ok {
 		return s.Snapshot()
 	}

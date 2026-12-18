@@ -21,8 +21,8 @@ func tabCycle(t *testing.T, win *qui.Window, res RenderResult, n int) []string {
 	ids := map[qui.Widget]string{}
 	for id, w := range res.ByID {
 		ids[w] = id
-		if el, ok := w.(*El); ok && el.backing != nil {
-			ids[el.backing] = id // a control's focus lands on its backing
+		if el, ok := w.(*El); ok && el.ctl().backing != nil {
+			ids[el.ctl().backing] = id // a control's focus lands on its backing
 		}
 	}
 	win.ClearFocus()
@@ -137,7 +137,7 @@ func TestTabIndexScrollContainer(t *testing.T) {
 	if win.Focused() != qui.Widget(list) {
 		t.Fatalf("click focused %T, want the list element", win.Focused())
 	}
-	sv := list.scrollView
+	sv := list.scr().scrollView
 	win.DispatchTestEvent(qui.NewKeyEvent(qui.EventKeyDown, qui.KeyDown, 0))
 	if sv.ScrollOffset() <= 0 {
 		t.Errorf("Down on the focused list did not scroll (offset %v)", sv.ScrollOffset())

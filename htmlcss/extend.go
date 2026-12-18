@@ -1,8 +1,10 @@
 package htmlcss
 
 import (
+	"github.com/qizhanchan/qui/htmlcss/internal/cssprops"
 	"strings"
 	"sync"
+	"unsafe"
 
 	"github.com/qizhanchan/qui"
 )
@@ -21,6 +23,52 @@ type ElementDef struct {
 	// the place to map CSS (color, custom properties) onto the widget's
 	// own setters. Optional.
 	Apply func(el *El, w qui.Widget, cs *ComputedStyle)
+	// NaturalSize, when set, makes the element a replaced element sized
+	// like <img> (CSS 2.1 § 10.3.2 / 10.6.2): its intrinsic size and ratio
+	// come from here (a <video>'s frame size), and a declared width or
+	// height scales the other by that ratio. ok=false falls back to the
+	// widget's own measure. Call El.NaturalSizeChanged when it changes.
+	// Optional.
+	NaturalSize func(el *El, w qui.Widget) (size qui.Size, ok bool)
+	// AttrChanged runs after an attribute of the element changed (set or
+	// removed) once its widget exists — a <video> reloading on a new src.
+	// Optional.
+	AttrChanged func(el *El, w qui.Widget, name string)
+}
+
+// NaturalSizeChanged tells the engine a custom element's NaturalSize
+// answer changed (a video's metadata arrived): its box is re-measured.
+func (e *El) NaturalSizeChanged() {
+	if e == nil {
+		return
+	}
+	e.InvalidateLayout()
+	if e.engine != nil {
+		e.engine.markReflow(e)
+	}
+}
+
+// Resources returns the host's resource loader (Options.Resources), or
+// nil. Element extensions type-assert it for loaders of their own kind
+// (a media loader for <video>).
+func (eng *StyleEngine) Resources() ResourceLoader {
+	if eng == nil {
+		return nil
+	}
+	return eng.opts.Resources
+}
+
+// attrChanged notifies a custom element's AttrChanged hook.
+func (e *El) attrChanged(name string) {
+	if e.isCanvas() && (name == "width" || name == "height") {
+		e.markDirty() // the intrinsic size changed
+	}
+	if e.ctl().canvasUser == nil {
+		return
+	}
+	if def, ok := lookupElement(e.tag); ok && def.AttrChanged != nil {
+		def.AttrChanged(e, e.ctl().canvasUser, name)
+	}
 }
 
 var (
@@ -52,6 +100,10 @@ type PropertyDef struct {
 	Inherited bool
 	// Initial is the value when nothing declares it.
 	Initial string
+	// Syntax is the registered syntax (css-properties-values-api-1 §5),
+	// "" or "*" for any value. A declared value that does not match it is
+	// invalid at computed-value time.
+	Syntax string
 }
 
 // RegisterProperty declares a custom CSS property (any name, e.g.
@@ -136,7 +188,8 @@ func (cs *ComputedStyle) Var(name string) string {
 	if !strings.HasPrefix(name, "--") {
 		name = "--" + name
 	}
-	return cs.customProps[name]
+	v, _ := cs.customProps.get(name)
+	return v
 }
 
 // ColorVar parses a custom property as a color (ok false when unset or
@@ -154,25 +207,215 @@ func (cs *ComputedStyle) ColorVar(name string) (qui.Color, bool) {
 // without a side map.
 func (e *El) SetUserData(key string, v any) {
 	if v == nil {
-		delete(e.userData, key)
+		delete(e.ev().userData, key)
 		return
 	}
-	if e.userData == nil {
-		e.userData = map[string]any{}
+	if e.ev().userData == nil {
+		e.evMut().userData = map[string]any{}
 	}
-	e.userData[key] = v
+	e.ev().userData[key] = v
 }
 
 // UserData returns the value stored by SetUserData.
-func (e *El) UserData(key string) any { return e.userData[key] }
+func (e *El) UserData(key string) any { return e.ev().userData[key] }
 
 // ComputedStyle returns the element's last computed style (nil before its
 // first restyle).
 func (e *El) ComputedStyle() *ComputedStyle { return e.lastCS }
 
+// ComputedStyleForState resolves the current CSS cascade, combining the host's
+// DOM hover/focus targets (including folded inline elements) with retained
+// widget and ancestor/sibling trigger state. Pass nil targets for native-only
+// state. ComputedStyle keeps the resting retained style used by layout.
+func (e *El) ComputedStyleForState(hover, focus *El) *ComputedStyle {
+	if e.lastCS == nil || e.engine == nil || e.engine.sheet == nil || e.node == nil {
+		return e.lastCS
+	}
+	// Scripts ask for one ancestor after another (a positioning library
+	// walking up for scroll parents), and each answer resolves the whole
+	// chain above: remember the answers while nothing can change them —
+	// the same style generation, hover / focus and state epoch (the host
+	// starts an epoch per task; the elements' own pressed / hovered flags
+	// change only between tasks).
+	eng := e.engine
+	if eng.stateEpoch == 0 {
+		// The host does not mark its tasks: no memo.
+		var resolve func(*El) *ComputedStyle
+		resolve = func(el *El) *ComputedStyle {
+			if el.engine == nil || el.engine.sheet == nil || el.node == nil {
+				return el.lastCS
+			}
+			return resolveState(el, hover, focus, resolve)
+		}
+		return resolve(e)
+	}
+	key := stateMemoKey{gen: eng.styleGen, epoch: eng.stateEpoch, hover: hover, focus: focus}
+	if eng.stateMemo == nil || eng.stateMemoKey != key {
+		eng.stateMemo, eng.stateMemoKey = map[*El]*ComputedStyle{}, key
+	}
+	var resolve func(*El) *ComputedStyle
+	resolve = func(el *El) *ComputedStyle {
+		if el.engine == nil || el.engine.sheet == nil || el.node == nil {
+			return el.lastCS
+		}
+		if el.engine != eng {
+			return resolveState(el, hover, focus, resolve)
+		}
+		if cs, ok := eng.stateMemo[el]; ok {
+			return cs
+		}
+		// A new task, the same styles: the answer of an earlier task holds
+		// when the interaction state the cascade would see is the same and
+		// the parent resolves to the same style (stateKept). A player's
+		// timers ask for the computed style of the same elements task after
+		// task; each answer used to run the cascade for the element and
+		// every ancestor — 65 MB of declarations parsed per second on
+		// Bilibili's bullet comments.
+		var parent *ComputedStyle
+		if p := el.inheritParent(); p != nil {
+			parent = resolve(p)
+		}
+		sig := stateSig(el, hover, focus)
+		if eng.stateKeptSheet != eng.sheet || len(eng.stateKept) > 4096 {
+			eng.stateKept, eng.stateKeptSheet = map[*El]keptStateStyle{}, eng.sheet
+		}
+		var cs *ComputedStyle
+		if k, ok := eng.stateKept[el]; ok && k.sig == sig && k.parent == parent && k.pass == el.styledPass {
+			cs = k.cs
+		} else {
+			cs = resolveState(el, hover, focus, resolve)
+			eng.stateKept[el] = keptStateStyle{sig: sig, parent: parent, pass: el.styledPass, cs: cs}
+		}
+		eng.stateMemo[el] = cs
+		return cs
+	}
+	return resolve(e)
+}
+
+// keptStateStyle is an element's ComputedStyleForState answer: valid for
+// the same interaction state (sig) under the same resolved parent style
+// while the element is not restyled (pass: its styledPass then) and the
+// sheet stands. Not per style generation: a page that restyles something
+// every frame (a video player's comments and mask) made every answer
+// stale every frame, and its timers read the computed style of the same
+// cards again and again — the cascade for each and every ancestor, half a
+// gigabyte of declarations parsed a minute on Bilibili.
+type keptStateStyle struct {
+	sig    uint64
+	parent *ComputedStyle
+	pass   int
+	cs     *ComputedStyle
+}
+
+// stateSig hashes the interaction state resolveState would hand the
+// cascade for el: the hover and focus chains, and the hovered / focused /
+// pressed flags of el, its ancestors and its state triggers — in the order
+// resolveState collects them.
+func stateSig(el *El, hover, focus *El) uint64 {
+	h := uint64(14695981039346656037)
+	mix := func(v uint64) { h = (h ^ v) * 1099511628211 }
+	ptr := func(n *Node) { mix(uint64(uintptr(unsafe.Pointer(n)))) }
+	for p := hover; p != nil; p = p.inheritParent() {
+		ptr(p.node)
+	}
+	mix(1)
+	for p := focus; p != nil; p = p.inheritParent() {
+		ptr(p.node)
+	}
+	mix(2)
+	flags := func(p *El) {
+		var f uint64
+		if p.Hovering() {
+			f |= 1
+		}
+		if p.focusWithin() {
+			f |= 2
+		}
+		if p.Focused() {
+			f |= 4
+		}
+		if p.Pressed() {
+			f |= 8
+		}
+		if f != 0 {
+			ptr(p.node)
+			mix(f)
+		}
+	}
+	for p := el; p != nil; p = p.inheritParent() {
+		flags(p)
+	}
+	mix(3)
+	for _, trigger := range el.lay().stateTriggers {
+		flags(trigger.el)
+	}
+	if el.FocusVisibleNow() {
+		mix(4)
+	}
+	return h
+}
+
+// InvalidateStateStyles starts a new epoch for ComputedStyleForState's
+// memo, and turns the memo on: a host that calls it must call it whenever
+// elements' interaction states may have changed without a restyle — at
+// the start of every task.
+func (eng *StyleEngine) InvalidateStateStyles() { eng.stateEpoch++ }
+
+type stateMemoKey struct {
+	gen, epoch   uint64
+	hover, focus *El
+}
+
+// resolveState is el's style with the interaction state of hover / focus
+// and the elements' own pressed / hovered / focused flags applied.
+func resolveState(el *El, hover, focus *El, resolve func(*El) *ComputedStyle) *ComputedStyle {
+	{
+		var parent *ComputedStyle
+		if p := el.inheritParent(); p != nil {
+			parent = resolve(p)
+		}
+		var st selectorState
+		for p := hover; p != nil; p = p.inheritParent() {
+			st.hoverNodes = append(st.hoverNodes, p.node)
+		}
+		if focus != nil {
+			st.focusedNodes = append(st.focusedNodes, focus.node)
+		}
+		for p := focus; p != nil; p = p.inheritParent() {
+			st.focusNodes = append(st.focusNodes, p.node)
+		}
+		addState := func(p *El) {
+			if p.Hovering() {
+				st.hoverNodes = append(st.hoverNodes, p.node)
+			}
+			if p.focusWithin() {
+				st.focusNodes = append(st.focusNodes, p.node)
+			}
+			if p.Focused() {
+				st.focusedNodes = append(st.focusedNodes, p.node)
+			}
+			if p.Pressed() {
+				st.activeNodes = append(st.activeNodes, p.node)
+			}
+		}
+		for p := el; p != nil; p = p.inheritParent() {
+			addState(p)
+		}
+		for _, trigger := range el.lay().stateTriggers {
+			addState(trigger.el)
+		}
+		st.hover = nodeIn(st.hoverNodes, el.node)
+		st.focus = nodeIn(st.focusedNodes, el.node)
+		st.focusWithin = nodeIn(st.focusNodes, el.node)
+		st.active = nodeIn(st.activeNodes, el.node)
+		st.focusVisible = el.FocusVisibleNow()
+		return interpret(el.node, mergedDeclsRest(el.node, el.engine.sheet, st, nil, false, parent), parent, el.engine.sheet.FontFamilies)
+	}
+}
+
 // SetOnStyle registers fn to run after every restyle of the element with
 // its computed style — map CSS onto native setters, read a --var.
-func (e *El) SetOnStyle(fn func(cs *ComputedStyle)) { e.onStyle = fn }
+func (e *El) SetOnStyle(fn func(cs *ComputedStyle)) { e.evMut().onStyle = fn }
 
 // SetOnLayout installs fn to run after every layout of the element, once its
 // own Bounds() and those of all its descendants — including out-of-flow
@@ -181,7 +424,7 @@ func (e *El) SetOnStyle(fn func(cs *ComputedStyle)) { e.onStyle = fn }
 // fit). fn runs inside the layout pass, so it must not mutate the tree
 // synchronously: defer any change with Window().AfterLayout, which lays out
 // again before the frame paints. nil removes it.
-func (e *El) SetOnLayout(fn func(*El)) { e.onLayout = fn }
+func (e *El) SetOnLayout(fn func(*El)) { e.evMut().onLayout = fn }
 
 func (e *El) runStyleHooks(cs *ComputedStyle) {
 	if cs == nil {
@@ -192,11 +435,11 @@ func (e *El) runStyleHooks(cs *ComputedStyle) {
 	if e.engine != nil && e.engine.root == e {
 		e.engine.applyTooltipStyle()
 	}
-	if def, ok := lookupElement(e.tag); ok && def.Apply != nil && e.canvasUser != nil {
-		def.Apply(e, e.canvasUser, cs)
+	if def, ok := lookupElement(e.tag); ok && def.Apply != nil && e.ctl().canvasUser != nil {
+		def.Apply(e, e.ctl().canvasUser, cs)
 	}
-	if e.onStyle != nil {
-		e.onStyle(cs)
+	if e.ev().onStyle != nil {
+		e.ev().onStyle(cs)
 	}
 }
 
@@ -205,15 +448,17 @@ func (e *El) runStyleHooks(cs *ComputedStyle) {
 // styling, sizes from CSS width/height (or w's own measure), and w paints
 // and handles events inside it. reactive/html's Leaf uses it.
 func (e *El) SetHostedWidget(w qui.Widget) {
-	e.hostsWidget = w != nil
-	e.canvasUser = w
-	e.canvasDraw = nil
+	e.ctlMut().hostsWidget = w != nil
+	e.ctlMut().canvasUser = w
+	if e.ctl().canvasDraw != nil {
+		e.ctlMut().canvasDraw = nil
+	}
 	e.markDirty()
 }
 
 // HostedWidget returns the widget set by SetHostedWidget / SetCanvas or a
 // custom element's backing widget.
-func (e *El) HostedWidget() qui.Widget { return e.canvasUser }
+func (e *El) HostedWidget() qui.Widget { return e.ctl().canvasUser }
 
 // CanvasContext is what a style-aware canvas paint callback receives.
 type CanvasContext struct {
@@ -268,7 +513,7 @@ func (hostFillLayout) Measure(children []qui.Widget, avail qui.Size) qui.Size {
 // (SetFlex on the widget, the native-tree idiom) keep doing so through its
 // host element, unless the stylesheet sets the element's flex.
 func (e *El) adoptHostedFlex(cs *ComputedStyle) {
-	w := e.canvasUser
+	w := e.ctl().canvasUser
 	if w == nil {
 		return
 	}
@@ -289,21 +534,36 @@ func (e *El) adoptHostedFlex(cs *ComputedStyle) {
 // cssWideKeyword reports the CSS-wide keyword a value is, or "".
 func cssWideKeyword(v string) string {
 	switch kw := strings.ToLower(strings.TrimSpace(v)); kw {
-	case "inherit", "initial", "unset", "revert":
+	case "inherit", "initial", "unset", "revert", "revert-layer", "revert-rule":
 		return kw
 	}
 	return ""
 }
 
-// inheritedBuiltins are the built-in properties that inherit by default.
+// inheritedBuiltins are the inherited properties interpret copies from
+// the parent's computed style when they are absent (an engine fact, not
+// metadata: cssprops.Inherited is the property table).
 var inheritedBuiltins = map[string]bool{
 	"color": true, "font-size": true, "font-weight": true, "font-style": true,
 	"font-family": true, "line-height": true, "text-align": true,
 	"letter-spacing": true, "word-spacing": true, "text-indent": true,
 	"white-space": true, "text-transform": true, "visibility": true,
+	"text-wrap": true, "text-wrap-mode": true, "text-wrap-style": true,
 	"cursor": true, "list-style-type": true, "accent-color": true,
 	"direction": true, "user-select": true,
 	"font-variant-ligatures": true, "font-feature-settings": true,
+	"font-variant-caps": true, "font-variant-numeric": true, "font-variant-east-asian": true,
+	"font-variant-position": true, "font-kerning": true, "font-variation-settings": true, "font-stretch": true,
+}
+
+// initialValue is a property's initial value as declaration text: the
+// engine's own spelling where it has one (builtinInitial), else the
+// spec's (cssprops.InitialValue).
+func initialValue(prop string) (string, bool) {
+	if v, ok := builtinInitial[prop]; ok {
+		return v, true
+	}
+	return cssprops.InitialValue(prop)
 }
 
 // builtinInitial is the initial value of the built-in properties whose
@@ -315,8 +575,12 @@ var builtinInitial = map[string]string{
 	"font-style": "normal", "line-height": "normal", "text-align": "start",
 	"letter-spacing": "normal", "word-spacing": "normal", "text-indent": "0",
 	"white-space": "normal", "text-transform": "none", "visibility": "visible",
+	"text-wrap": "wrap", "text-wrap-mode": "wrap", "text-wrap-style": "auto",
 	"list-style-type": "disc", "display": "inline",
+	"background": "transparent", "background-color": "transparent",
 	"font-variant-ligatures": "normal", "font-feature-settings": "normal",
+	"font-variant-caps": "normal", "font-variant-numeric": "normal", "font-variant-east-asian": "normal",
+	"font-variant-position": "normal", "font-kerning": "auto", "font-variation-settings": "normal", "font-stretch": "normal",
 }
 
 // resolveCSSWideKeywords applies inherit / initial / unset / revert on
@@ -327,6 +591,36 @@ var builtinInitial = map[string]string{
 // mixed with other tokens (`border-top: 3px solid inherit`) makes the
 // declaration invalid, so it is dropped — the browser behavior.
 func resolveCSSWideKeywords(m map[string]string, parent *ComputedStyle) {
+	for prop, v := range m {
+		if cssWideKeyword(v) == "inherit" && parent != nil {
+			// The parent set this very shorthand: inherit its value (and
+			// any longhand it set on top) rather than splitting it, which
+			// only some shorthands support (background does not).
+			if pv, ok := parent.raw[prop]; ok && cssWideKeyword(pv) == "" && len(shorthandLonghands[prop]) > 0 {
+				m[prop] = absolutizeLengths(pv, unitsEm, &unitContext{em: parent.FontSize})
+				for _, lh := range shorthandLonghands[prop] {
+					if lv, ok := parent.raw[lh]; ok && cssWideKeyword(lv) == "" {
+						if cur, set := m[lh]; !set || cur == v {
+							m[lh] = absolutizeLengths(lv, unitsEm, &unitContext{em: parent.FontSize})
+						}
+					}
+				}
+				continue
+			}
+		}
+		if cssWideKeyword(v) != "" {
+			if lhs := shorthandLonghands[prop]; len(lhs) > 0 {
+				for _, lh := range lhs {
+					setIfAbsent(m, lh, v)
+				}
+				// The longhands carry it now; a shorthand left in place
+				// would resolve on its own (`background: inherit` → the
+				// initial background when the parent set longhands) and
+				// override them.
+				delete(m, prop)
+			}
+		}
+	}
 	for prop, v := range m {
 		if strings.HasPrefix(prop, "--") {
 			continue
@@ -343,33 +637,76 @@ func resolveCSSWideKeywords(m map[string]string, parent *ComputedStyle) {
 			}
 			continue
 		}
-		if kw == "unset" || kw == "revert" {
+		if kw == "unset" || kw == "revert" || kw == "revert-layer" || kw == "revert-rule" {
+			// The cascade already rolled the revert keywords back; one that
+			// reached here reverted past every origin, which is unset
+			// (css-cascade-5 §7.3.3).
 			kw = "initial"
-			if inheritedBuiltins[prop] {
+			if inheritedBuiltins[prop] || cssprops.Inherited(prop) {
 				kw = "inherit"
 			}
 		}
 		switch kw {
 		case "inherit":
+			if inheritedBuiltins[prop] {
+				// interpret copies the computed value, not the parent's raw
+				// relative expression (which would resolve a second time).
+				delete(m, prop)
+				continue
+			}
 			if parent != nil {
+				// inherit takes the parent's computed value (css-cascade-5
+				// §7.3.1): its lengths are absolute — the parent's raw
+				// value already has every other relative unit resolved,
+				// em is the parent's font size — so a child never
+				// re-resolves them against its own font.
 				if pv, ok := parent.raw[prop]; ok && cssWideKeyword(pv) == "" {
-					m[prop] = pv
+					if cv, ok := parent.rawCurrent[prop]; ok {
+						pv = cv // currentcolor inherits as the keyword
+					}
+					m[prop] = absolutizeLengths(pv, unitsEm, &unitContext{em: parent.FontSize})
+					continue
+				}
+				// The parent may have set it through a shorthand.
+				if v, ok := parentLonghand(parent, prop); ok {
+					m[prop] = absolutizeLengths(v, unitsEm, &unitContext{em: parent.FontSize})
+					continue
+				}
+				// The parent's display came from its tag's defaults, not
+				// a declaration: inherit its computed value.
+				if prop == "display" && parent.Display != "" {
+					m[prop] = parent.Display
 					continue
 				}
 			}
-			if inheritedBuiltins[prop] {
-				delete(m, prop) // the inherited copy already holds the parent's value
-			} else if iv, ok := builtinInitial[prop]; ok {
+			if iv, ok := initialValue(prop); ok {
+				// The parent's (absent) value is its initial value
+				// computed for the parent: currentColor is its color.
+				if parent != nil && strings.EqualFold(iv, "currentcolor") {
+					iv = colorCSS(parent.Color)
+				}
 				m[prop] = iv
 			} else {
 				delete(m, prop)
 			}
 		case "initial":
-			if iv, ok := builtinInitial[prop]; ok {
+			if iv, ok := initialValue(prop); ok {
 				m[prop] = iv
 			} else {
 				delete(m, prop) // absent is the initial value
 			}
 		}
 	}
+}
+
+// parentLonghand reads a longhand the parent set through a shorthand.
+func parentLonghand(parent *ComputedStyle, prop string) (string, bool) {
+	for _, sh := range shorthandsOf[prop] {
+		if pv, ok := parent.raw[sh]; ok && cssWideKeyword(pv) == "" {
+			if v, ok := longhandFromShorthand(sh, pv, prop); ok {
+				return v, true
+			}
+		}
+	}
+	return "", false
 }

@@ -40,12 +40,12 @@ func TestSiblingHoverReveal(t *testing.T) {
 		// The trigger is the SIBLING .a — not the wrap or any other ancestor —
 		// and it is registered with the engine so .a's hover boundary can
 		// invalidate .b (which lies outside .a's own rect).
-		if len(bEl.stateTriggers) != 1 || bEl.stateTriggers[0].el != aEl || !bEl.stateTriggers[0].hover {
+		if len(bEl.lay().stateTriggers) != 1 || bEl.lay().stateTriggers[0].el != aEl || !bEl.lay().stateTriggers[0].hover {
 			t.Fatalf("comb %q: b.stateTriggers = %+v, want exactly the .a sibling as hover trigger",
-				comb, bEl.stateTriggers)
+				comb, bEl.lay().stateTriggers)
 		}
-		if !bEl.engine.stateDeps[aEl][bEl] {
-			t.Errorf("comb %q: engine.stateDeps[a] missing b — sibling reveal won't repaint", comb)
+		if !aEl.lay().stateDependents[bEl] {
+			t.Errorf("comb %q: a.stateDependents missing b — sibling reveal won't repaint", comb)
 		}
 
 		root.Layout(qui.Rect{X: 0, Y: 0, W: 200, H: 40})
@@ -88,8 +88,8 @@ func TestSiblingOfAncestorHoverReveal(t *testing.T) {
 	if aEl == nil || cEl == nil {
 		t.Fatal("missing els")
 	}
-	if len(cEl.stateTriggers) != 1 || cEl.stateTriggers[0].el != aEl {
-		t.Fatalf("c.stateTriggers = %+v, want exactly the .a (sibling of ancestor .b)", cEl.stateTriggers)
+	if len(cEl.lay().stateTriggers) != 1 || cEl.lay().stateTriggers[0].el != aEl {
+		t.Fatalf("c.stateTriggers = %+v, want exactly the .a (sibling of ancestor .b)", cEl.lay().stateTriggers)
 	}
 	root.Layout(qui.Rect{X: 0, Y: 0, W: 200, H: 60})
 	if n := drawFillCount(cEl); n != 0 {
@@ -123,8 +123,8 @@ func TestAncestorStatePayloadScopedPerTrigger(t *testing.T) {
 	if outerEl == nil || rowEl == nil || delEl == nil {
 		t.Fatal("missing els")
 	}
-	if len(delEl.stateTriggers) != 2 {
-		t.Fatalf("del.stateTriggers = %+v, want the .row and the .outer", delEl.stateTriggers)
+	if len(delEl.lay().stateTriggers) != 2 {
+		t.Fatalf("del.stateTriggers = %+v, want the .row and the .outer", delEl.lay().stateTriggers)
 	}
 	root.Layout(qui.Rect{X: 0, Y: 0, W: 300, H: 100})
 
@@ -171,11 +171,11 @@ func TestAncestorFocusReveal(t *testing.T) {
 	if rowEl == nil || delEl == nil {
 		t.Fatal("missing els")
 	}
-	if len(delEl.stateTriggers) != 1 || delEl.stateTriggers[0].el != rowEl || !delEl.stateTriggers[0].focus {
-		t.Fatalf("del.stateTriggers = %+v, want the .row as a focus trigger", delEl.stateTriggers)
+	if len(delEl.lay().stateTriggers) != 1 || delEl.lay().stateTriggers[0].el != rowEl || !delEl.lay().stateTriggers[0].focus {
+		t.Fatalf("del.stateTriggers = %+v, want the .row as a focus trigger", delEl.lay().stateTriggers)
 	}
 	// Focus dependents are tracked for the window focus-change listener.
-	if !delEl.engine.focusDeps[delEl] {
+	if !delEl.engine.focusDependent(delEl) {
 		t.Error("engine.focusDeps missing del — focus changes won't repaint the reveal")
 	}
 
@@ -211,8 +211,8 @@ func TestAncestorActiveReveal(t *testing.T) {
 	if rowEl == nil || delEl == nil {
 		t.Fatal("missing els")
 	}
-	if len(delEl.stateTriggers) != 1 || delEl.stateTriggers[0].el != rowEl || !delEl.stateTriggers[0].active {
-		t.Fatalf("del.stateTriggers = %+v, want the .row as an active trigger", delEl.stateTriggers)
+	if len(delEl.lay().stateTriggers) != 1 || delEl.lay().stateTriggers[0].el != rowEl || !delEl.lay().stateTriggers[0].active {
+		t.Fatalf("del.stateTriggers = %+v, want the .row as an active trigger", delEl.lay().stateTriggers)
 	}
 
 	root.Layout(qui.Rect{X: 0, Y: 0, W: 200, H: 40})
@@ -232,10 +232,9 @@ func TestAncestorActiveReveal(t *testing.T) {
 	}
 }
 
-// `.row:focus .del` must NOT be linked when the sheet only carries the
-// element's own :focus (`.del:focus`) — and, conversely, focusing the
-// DESCENDANT counts as focus-within the row (the subject's focus propagates
-// to ancestor compounds), matching the :focus-within normalization.
+// Focusing a DESCENDANT counts as focus-within the row (the subject's
+// focus propagates to ancestor compounds) but not as :focus on it: focus
+// rests on .del, not on .row (selectors-4 §the-focus-pseudo, 02-M05).
 func TestAncestorFocusSubjectPropagation(t *testing.T) {
 	root := Render(
 		`<body><div class="row">`+
@@ -243,20 +242,22 @@ func TestAncestorFocusSubjectPropagation(t *testing.T) {
 			`</div></body>`,
 		`.row { width: 200px; height: 40px; }
 		 .del { width: 40px; height: 20px; color: #000000; }
-		 .row:focus .del { color: #ff0000; }`,
+		 .row:focus-within .del { color: #ff0000; }
+		 .row:focus .del { background: #0000ff; }`,
 		Options{},
 	)
 	delEl := findElByClassInTree(root, "del")
 	if delEl == nil {
 		t.Fatal("missing del")
 	}
-	// The subject's own Focus variant carries the rule (focus on .del ⇒
-	// focus-within .row), so focusing .del recolors it too.
 	if delEl.lastCS == nil || delEl.lastCS.Focus == nil {
 		t.Fatal("del has no Focus variant")
 	}
 	if got, want := delEl.lastCS.Focus.Color, (qui.Color{R: 1, A: 1}); got != want {
 		t.Errorf("del Focus variant color = %+v, want red (subject focus counts as focus-within .row)", got)
+	}
+	if delEl.lastCS.Focus.HasBackground {
+		t.Error(".row:focus .del applied while only .del has focus")
 	}
 }
 

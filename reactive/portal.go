@@ -290,6 +290,9 @@ func portalMeasure(child qui.Widget, rect qui.Rect) qui.Size {
 // that changes size/layout after mount (e.g. a live restyle that swaps a
 // child's layout engine, or dynamic dialog content) would keep its stale
 // initial geometry.
+// TicksSelf registers portalHost with its window's SelfTicker registry.
+func (*portalHost) TicksSelf() {}
+
 func (h *portalHost) Tick(now time.Time) qui.Rect {
 	dirty := h.Container.Tick(now)
 	if h.pw != nil {

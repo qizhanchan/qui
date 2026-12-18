@@ -42,44 +42,11 @@ type portalWindow struct {
 	unactivate func()
 }
 
-// popupPool parks hidden popup windows per owner for reuse: an OS window
-// plus a GPU context per completion list is too slow.
-var popupPool = map[*qui.Window][]*qui.Window{}
-
-// popupPoolMax bounds the windows parked per owner.
-const popupPoolMax = 4
-
 func acquirePopupWindow(owner *qui.Window) (*qui.Window, error) {
-	if list := popupPool[owner]; len(list) > 0 {
-		w := list[len(list)-1]
-		popupPool[owner] = list[:len(list)-1]
-		return w, nil
-	}
-	w, err := qui.NewPopupWindow(owner, 1, 1)
-	if err != nil {
-		return nil, err
-	}
-	if _, hooked := popupPool[owner]; !hooked {
-		popupPool[owner] = nil
-		// Owned windows close with their owner; forget the parked ones.
-		owner.OnClose(func() {
-			delete(popupPool, owner)
-			delete(popupCapable, owner)
-		})
-	}
-	return w, nil
+	return qui.AcquirePopupWindow(owner)
 }
 
-func releasePopupWindow(owner, w *qui.Window) {
-	w.Hide()
-	w.SetRoot(nil)
-	list, ok := popupPool[owner]
-	if !ok || len(list) >= popupPoolMax {
-		w.Close()
-		return
-	}
-	popupPool[owner] = append(list, w)
-}
+func releasePopupWindow(owner, w *qui.Window) { qui.ReleasePopupWindow(owner, w) }
 
 // newPortalWindow mounts host as the root of a popup window owned by
 // owner, or returns nil when the platform has none (the caller then uses
@@ -316,10 +283,6 @@ func clampInto(r, area qui.Rect) qui.Rect {
 	return r
 }
 
-// popupCapable memoizes, per owner, whether OwnWindow portals get a
-// window there.
-var popupCapable = map[*qui.Window]bool{}
-
 // OwnWindowAvailable reports whether an OwnWindow portal of the runtime
 // rendering now (or of window, when given) gets its own popup window, as
 // opposed to falling back to the overlay — for content that lays itself
@@ -331,17 +294,5 @@ func OwnWindowAvailable(window *qui.Window) bool {
 			window = r.window
 		}
 	}
-	if window == nil {
-		return false
-	}
-	if ok, known := popupCapable[window]; known {
-		return ok
-	}
-	w, err := acquirePopupWindow(window)
-	ok := err == nil
-	if ok {
-		releasePopupWindow(window, w)
-	}
-	popupCapable[window] = ok
-	return ok
+	return qui.PopupWindowsAvailable(window)
 }

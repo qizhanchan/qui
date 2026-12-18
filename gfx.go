@@ -18,6 +18,8 @@ type (
 	// SaveLayer's composite pass — the regular DrawShape rasterizers use a
 	// hard-coded SrcOver internally (via fillRectBlend / blendPixel).
 	BlendMode = gfx.BlendMode
+	// SynthesisFlags are font-synthesis kinds turned off (Font.NoSynthesis).
+	SynthesisFlags = gfx.SynthesisFlags
 
 	// BlurImageFilter blurs a whole layer with a separable box blur run three
 	// times (a close Gaussian approximation). Radius is the box-blur radius in
@@ -39,6 +41,11 @@ type (
 	// (webview's GL scissor, ScrollView dirty-region short-circuit) use it
 	// as a capability probe — every qui Canvas satisfies it.
 	ClipAware = gfx.ClipAware
+	// CanvasWrapper is a canvas wrapping another; capability probes look
+	// through it (gfx.CanvasWrapper).
+	CanvasWrapper = gfx.CanvasWrapper
+	// RoundRectClipper clips to a rounded rectangle without a layer.
+	RoundRectClipper = gfx.RoundRectClipper
 
 	// Color is a simple RGBA color definition.
 	Color = gfx.Color
@@ -55,6 +62,8 @@ type (
 	// (radians, clockwise from 12 o'clock — CSS `conic-gradient(from …)`), one full
 	// turn mapping [0,1] over the stops.
 	ConicGradient = gfx.ConicGradient
+	// ConicLUT is a ConicGradient's stops sampled around the circle.
+	ConicLUT = gfx.ConicLUT
 
 	// DropShadowImageFilter renders a Gaussian-ish drop shadow of the
 	// layer's alpha silhouette behind the original content. The shadow
@@ -96,6 +105,9 @@ type (
 	// effects that need multi-pixel neighborhood access live here (a
 	// ColorFilter would only see one pixel at a time).
 	ImageFilter = gfx.ImageFilter
+	// InputMarginedFilter is an ImageFilter that reports its reach
+	// (gfx.InputMargined).
+	InputMarginedFilter = gfx.InputMargined
 
 	// ImageFit selects how an image maps onto a box (CSS background-size /
 	// object-fit).
@@ -163,6 +175,9 @@ type (
 	// rasterizer takes the solid-Color fast path — zero overhead vs. the
 	// pre-shader implementation.
 	Shader = gfx.Shader
+	// BatchShader is a Shader that samples many points in one call (a
+	// rasterizer hands it a row of pixels at a time).
+	BatchShader = gfx.BatchShader
 
 	// Shape is the geometric input to Canvas.DrawShape. Every concrete
 	// drawable primitive (rect, rounded rect, line, polyline, future
@@ -247,6 +262,24 @@ const (
 	// BlendSrcOver is the standard alpha-composite: out = src + dst*(1-src.a).
 	// The default (zero-value) mode — matches Skia and CSS canvas.
 	BlendSrcOver = gfx.BlendSrcOver
+	// Font synthesis kinds (Font.NoSynthesis).
+	SynthesisWeight    = gfx.SynthesisWeight
+	SynthesisStyle     = gfx.SynthesisStyle
+	SynthesisSmallCaps = gfx.SynthesisSmallCaps
+	// The other CSS blend modes (compositing-1 §5.3).
+	BlendOverlay    = gfx.BlendOverlay
+	BlendDarken     = gfx.BlendDarken
+	BlendLighten    = gfx.BlendLighten
+	BlendColorDodge = gfx.BlendColorDodge
+	BlendColorBurn  = gfx.BlendColorBurn
+	BlendHardLight  = gfx.BlendHardLight
+	BlendSoftLight  = gfx.BlendSoftLight
+	BlendDifference = gfx.BlendDifference
+	BlendExclusion  = gfx.BlendExclusion
+	BlendHue        = gfx.BlendHue
+	BlendSaturation = gfx.BlendSaturation
+	BlendColor      = gfx.BlendColor
+	BlendLuminosity = gfx.BlendLuminosity
 
 	// no cap — stroke ends exactly at the endpoint
 	CapButt = gfx.CapButt
@@ -277,6 +310,12 @@ const (
 
 	// scale to cover, cropping overflow (center)
 	ImageCover = gfx.ImageCover
+
+	// natural size, centered, cropped (CSS object-fit: none)
+	ImageNone = gfx.ImageNone
+
+	// the smaller of none and contain (CSS object-fit: scale-down)
+	ImageScaleDown = gfx.ImageScaleDown
 
 	// fill the box (100% 100%), aspect ignored
 	ImageStretch = gfx.ImageStretch
@@ -311,6 +350,12 @@ func AdjustBrightness(c Color, delta float32) Color { return gfx.AdjustBrightnes
 // form and rely on the zero value; this helper is for code that needs a
 // starting Paint to mutate.
 func DefaultPaint(color Color) Paint { return gfx.DefaultPaint(color) }
+
+// FitScale returns the scale an image of iw×ih takes in a w×h box under
+// fit (CSS object-fit), and whether the box crops it; 0 for ImageStretch.
+func FitScale(fit ImageFit, iw, ih, w, h float32) (scale float32, crop bool) {
+	return gfx.FitScale(fit, iw, ih, w, h)
+}
 
 // DrawVector is a thin shim that forwards to the canvas's own DrawVector
 // method. Kept as a free function for the historical call sites (svg
@@ -405,3 +450,28 @@ type (
 	// ShadowRecord captures a DrawShadow call.
 	ShadowRecord = gfx.ShadowRecord
 )
+
+// NewConicLUT samples a conic gradient's stops around the circle; set it
+// as ConicGradient.LUT on a gradient that is rebuilt every paint.
+func NewConicLUT(stops []GradientStop) *ConicLUT { return gfx.NewConicLUT(stops) }
+
+// BlendModeByName maps a CSS <blend-mode> keyword to its BlendMode.
+func BlendModeByName(name string) (BlendMode, bool) { return gfx.BlendModeByName(name) }
+
+// BlendColors applies the CSS blend function of mode to an unpremultiplied
+// source color over a backdrop (compositing-1 §5.3).
+func BlendColors(mode BlendMode, s, b [3]float32) [3]float32 { return gfx.BlendColors(mode, s, b) }
+
+// GetPooledRGBA returns an RGBA image over r on a pooled pixel buffer —
+// transparent when zero is set, undefined otherwise. Hand it back with
+// PutPooledRGBA once nothing reads it: per-frame scratch images otherwise
+// churn the heap (and the OS, through the runtime's madvise).
+func GetPooledRGBA(r image.Rectangle, zero bool) *image.RGBA { return gfx.GetRGBA(r, zero) }
+
+// ParallelRows calls rows(y0, y1) over the h rows of an image w wide: once
+// when it is small, otherwise in independent bands run in parallel, each
+// large enough to be worth a goroutine.
+func ParallelRows(w, h int, rows func(y0, y1 int)) { gfx.ParallelRows(w, h, rows) }
+
+// PutPooledRGBA returns img's buffer to the pool.
+func PutPooledRGBA(img *image.RGBA) { gfx.PutRGBA(img) }

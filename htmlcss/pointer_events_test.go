@@ -95,3 +95,38 @@ func TestPointerEventsRestoredOnRestyle(t *testing.T) {
 		t.Error("element stayed pointer-transparent after the rule stopped matching")
 	}
 }
+
+// An element whose computed visibility is hidden — inherited from a
+// closed dropdown — declines the pointer itself, while a descendant that
+// declares visibility:visible stays a target, as in browsers (CSS 2
+// §11.2). Hit testing prunes the subtree of the element that declares
+// hidden, but not when that element has a visible descendant
+// (El.HasVisibleDescendants: it must still paint it); then every other
+// descendant must decline on its own. github's repo nav reached exactly
+// that state (a closed menu with overflow:clip, opacity:0 and a visible
+// descendant), and the menu's card images covered the Issues tab: agent
+// clicks failed with "obscured by img.DarkImage", and so did real ones.
+func TestVisibilityHiddenInheritedTakesNoPointer(t *testing.T) {
+	res := RenderDoc(
+		`<body><div id="menu"><div id="panel"><span id="img">card</span></div>
+		   <span id="shown">open</span></div>
+		 <div id="free">page</div></body>`,
+		`#menu { visibility: hidden; }
+		 #shown { visibility: visible; }`,
+		Options{},
+	)
+	win := qui.NewTestWindow(qui.Size{W: 300, H: 200})
+	win.SetRoot(res.Root)
+	res.Root.Layout(qui.Rect{W: 300, H: 200})
+	for id, want := range map[string]bool{
+		"menu":  true,  // declares hidden
+		"panel": true,  // inherits it
+		"img":   true,  // inherits it through #panel
+		"shown": false, // declares visible
+		"free":  false, // never hidden
+	} {
+		if got := res.ByID[id].(*El).PointerTransparent(); got != want {
+			t.Errorf("#%s PointerTransparent = %v, want %v", id, got, want)
+		}
+	}
+}

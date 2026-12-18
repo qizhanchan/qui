@@ -76,7 +76,7 @@ func TestScrollContainerNaturalOverflowUnchanged(t *testing.T) {
 	page := scrollFixture(t, `
 .page { display:flex; flex-direction:column; width:300px; height:200px; overflow-y:auto }
 .row  { height:30px; flex-shrink:0 }`, func(eng *StyleEngine) []qui.Widget { return rows(eng, 10) })
-	if got := page.scrollView.ContentSize.H; got != 300 {
+	if got := page.scr().scrollView.ContentSize.H; got != 300 {
 		t.Fatalf("scroll content height = %v, want 300", got)
 	}
 }
@@ -93,7 +93,7 @@ func TestScrollContainerGrowingColumnOverflows(t *testing.T) {
 		col.SetElementChildren(rows(eng, 10))
 		return []qui.Widget{col}
 	})
-	if got := page.scrollView.ContentSize.H; got != 300 {
+	if got := page.scr().scrollView.ContentSize.H; got != 300 {
 		t.Fatalf("scroll content height = %v, want the rows' 300 (not the viewport, not the sentinel)", got)
 	}
 }
@@ -108,16 +108,16 @@ func TestScrollContainerTallContentKeepsOffset(t *testing.T) {
 	page := scrollFixture(t, `
 .page { display:flex; flex-direction:column; width:300px; height:200px; overflow-y:auto }
 .row  { height:30px }`, func(e *StyleEngine) []qui.Widget { eng = e; return rows(e, 300) })
-	if got := page.scrollView.ContentSize.H; got != 9000 {
+	if got := page.scr().scrollView.ContentSize.H; got != 9000 {
 		t.Fatalf("scroll content height = %v, want 9000", got)
 	}
-	page.scrollView.ScrollTo(4000)
+	page.scr().scrollView.ScrollTo(4000)
 	page.SetElementChildren(rows(eng, 360))
 	page.Layout(qui.Rect{W: 300, H: 200})
-	if got := page.scrollView.ScrollY(); got != 4000 {
+	if got := page.scr().scrollView.ScrollY(); got != 4000 {
 		t.Errorf("scroll offset after the children changed = %v, want 4000", got)
 	}
-	if got := page.scrollView.ContentSize.H; got != 10800 {
+	if got := page.scr().scrollView.ContentSize.H; got != 10800 {
 		t.Errorf("scroll content height = %v, want 10800", got)
 	}
 }

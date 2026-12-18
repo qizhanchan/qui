@@ -40,7 +40,7 @@ func scrollHost(t *testing.T) (*El, *El) {
 // element children keep their scroll-independent layout bounds.
 func TestOverflowScrollHitTestFollowsScroll(t *testing.T) {
 	host, row6 := scrollHost(t)
-	sv := host.scrollView
+	sv := host.scr().scrollView
 	if sv == nil {
 		t.Fatal("overflow:auto did not host a ScrollView")
 	}
@@ -86,7 +86,7 @@ func TestDatalistAnchorUsesScreenBounds(t *testing.T) {
 	eng.Restyle()
 	host.Layout(qui.Rect{W: 300, H: 60})
 
-	sv := host.scrollView
+	sv := host.scr().scrollView
 	if sv == nil || sv.MaxScroll() <= 0 {
 		t.Fatal("expected an overflowing scroll host")
 	}
@@ -96,7 +96,7 @@ func TestDatalistAnchorUsesScreenBounds(t *testing.T) {
 	if !field.suggestOpen() {
 		t.Fatal("suggestions did not open")
 	}
-	popup := field.suggestPopup.Content.Bounds()
+	popup := field.ctl().suggestPopup.Content.Bounds()
 	onScreen := qui.InteractionBoundsOf(field)
 	retained := field.Bounds()
 	if onScreen.Y == retained.Y {

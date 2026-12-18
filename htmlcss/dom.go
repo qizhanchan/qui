@@ -20,17 +20,26 @@ type NodeType uint8
 const (
 	ElementNode NodeType = iota
 	TextNode
+	// CommentNode is a comment, kept only for script engines
+	// (Options.ScriptDOM); it never renders or matches a selector.
+	CommentNode
 )
 
 // Node is a single DOM node. Elements carry a Tag, Attrs, and Children;
 // text nodes carry Text. The tree is built by ParseHTML.
 type Node struct {
-	Type     NodeType
-	Tag      string // lowercase tag name for elements ("" for text)
-	Attrs    map[string]string
-	Text     string // text content for TextNode
-	Children []*Node
-	Parent   *Node
+	Type  NodeType
+	Tag   string // lowercase tag name for elements ("" for text)
+	Attrs map[string]string
+	// AttrOrder lists Attrs' keys in source order (parsed markup only;
+	// nil elsewhere).
+	AttrOrder []string
+	Text      string // text content for TextNode
+	Children  []*Node
+	Parent    *Node
+	// sibHint is n's last known index in its parent's Children: sibling
+	// lookups try it before scanning (an append leaves every hint valid).
+	sibHint int
 	// StyleOnlyParent marks a Parent link that exists for the cascade only:
 	// n is NOT among Parent.Children. A portal's content (mounted into the
 	// overlay stack, outside the tree) links to the element that declared
@@ -38,12 +47,44 @@ type Node struct {
 	// (`.app.dark .q-dialog`) through it, while having no siblings — it
 	// is the only child for :first-child / `+` / `~` purposes.
 	StyleOnlyParent bool
+	live            *El
+	// inline: the style attribute's declarations as last parsed
+	// (inlineDeclsOf), kept while the attribute and viewport stand.
+	inline *inlineDecls
+
+	// ancBloom holds the type, id and class names of n's ancestors (the
+	// Parent chain) as a Bloom filter (ancestor_filter.go), valid while
+	// ancGen-1 is the DOM generation.
+	ancBloom ancestorBloom
+	ancGen   uint64
 
 	// classSrc / classList cache the split class attribute for selector
 	// matching (hasClass runs for every class selector against every
 	// element on a restyle); re-split when the attribute changes.
 	classSrc  string
 	classList []string
+
+	// designMode marks a document root in design mode (edit.go): every
+	// element below it is :read-write.
+	designMode     bool
+	queryContainer bool
+	containerNames string
+	containerWidth float32
+	// containerSize: container-type size — the block axis answers queries
+	// too, with containerHeight, the content height size containment
+	// gives it (its definite height, else 0).
+	containerSize   bool
+	containerHeight float32
+	// containerUnitsUsed: a descendant's declaration resolved cq* units
+	// against this container (a width change must restyle).
+	containerUnitsUsed bool
+	// containerStyleCache: see updateContainerWidth.
+	containerStyleCache *containerStyleCache
+	containerLaidOut    bool
+	// scopeGen / descGen: the StyleEngine.styleGen of the last flush that
+	// restyled from this element as a scope root / restyled this element
+	// or one of its descendants (containerCacheValid).
+	scopeGen, descGen uint64
 }
 
 // siblingParent is the parent whose Children hold n's siblings — nil for
@@ -128,18 +169,31 @@ func nextElementSibling(n *Node) *Node {
 		return nil
 	}
 	sibs := p.Children
-	for i, c := range sibs {
-		if c != n {
-			continue
+	i := nodeChildIndex(p, n)
+	if i < 0 {
+		return nil
+	}
+	for _, s := range sibs[i+1:] {
+		if s.Type == ElementNode {
+			return s
 		}
-		for _, s := range sibs[i+1:] {
-			if s.Type == ElementNode {
-				return s
-			}
-		}
-		break
 	}
 	return nil
+}
+
+// nodeChildIndex is n's index in p.Children (-1 when absent), through n's
+// index hint when it still holds.
+func nodeChildIndex(p, n *Node) int {
+	if i := n.sibHint; i >= 0 && i < len(p.Children) && p.Children[i] == n {
+		return i
+	}
+	for i, c := range p.Children {
+		if c == n {
+			n.sibHint = i
+			return i
+		}
+	}
+	return -1
 }
 
 // prevElementSibling returns the nearest preceding sibling that is an
@@ -151,13 +205,7 @@ func prevElementSibling(n *Node) *Node {
 		return nil
 	}
 	sibs := p.Children
-	idx := -1
-	for i, c := range sibs {
-		if c == n {
-			idx = i
-			break
-		}
-	}
+	idx := nodeChildIndex(p, n)
 	for i := idx - 1; i >= 0; i-- {
 		if sibs[i].Type == ElementNode {
 			return sibs[i]
@@ -253,8 +301,19 @@ func isEditableNode(n *Node) bool {
 	if n == nil || n.Type != ElementNode {
 		return false
 	}
-	if ce, ok := n.Attr("contenteditable"); ok && strings.ToLower(strings.TrimSpace(ce)) != "false" {
-		return true
+	// contenteditable is inherited: the editing host and everything in it
+	// is read-write (until a contenteditable=false island), as is the
+	// whole document in design mode.
+	for a := n; a != nil; a = a.Parent {
+		if ce, ok := a.Attr("contenteditable"); ok {
+			if strings.ToLower(strings.TrimSpace(ce)) != "false" {
+				return true
+			}
+			break
+		}
+		if a.Parent == nil && a.designMode {
+			return true
+		}
 	}
 	switch n.Tag {
 	case "textarea":
@@ -279,17 +338,25 @@ func isEditableNode(n *Node) bool {
 	return true
 }
 
-// isEmptyElement reports whether n has no element children and no non-whitespace
-// text (matches CSS :empty).
+// isEmptyElement reports whether n has no element children and no text,
+// whitespace included (matches CSS :empty, as Chrome does).
 func isEmptyElement(n *Node) bool {
 	if n == nil {
+		return false
+	}
+	// A live element whose only content is text keeps it on its own node
+	// (El.text) rather than in a child text node: `<span>5k+</span>`
+	// is not empty (GitHub's counters hide with :empty).
+	if n.Text != "" || n.live != nil && (n.live.text != "" || n.live.lay().domTextSet && n.live.lay().domText != "") {
 		return false
 	}
 	for _, c := range n.Children {
 		if c.Type == ElementNode {
 			return false
 		}
-		if c.Type == TextNode && strings.TrimSpace(c.Text) != "" {
+		// Any text, whitespace included, is content (Chrome: `<p> </p>`
+		// does not match :empty); comments are not.
+		if c.Type == TextNode && c.Text != "" {
 			return false
 		}
 	}
@@ -351,14 +418,24 @@ func relatedTo(cur, anchor *Node, comb combinator) bool {
 	}
 }
 
-// isRootElement reports whether n is the document root element (matches
-// the CSS `:root` pseudo-class — normally <html>). True when the node has
-// no element parent (its parent is nil or the synthetic #document node).
+// isRootElement reports whether n is the document element, which `:root`
+// matches (selectors-4 §the-root-pseudo: "the root of the document"). In a
+// parsed document that is the child of the synthetic #document node; in a
+// live tree it is the engine's main root (StyleEngine.SetRoot). Detached
+// subtrees, fragment children, shadow-tree children and the qui
+// portal/dialog roots are not the document element. A bare Node tree with
+// no #document and no live element is its own document.
 func isRootElement(n *Node) bool {
-	if n == nil || n.Type != ElementNode {
+	if n == nil || n.Type != ElementNode || n.Tag == "#document" || n.Tag == "#shadow-root" {
 		return false
 	}
-	return n.Parent == nil || n.Parent.Type != ElementNode || n.Parent.Tag == "#document"
+	if p := n.Parent; p != nil {
+		return p.Tag == "#document" && !n.StyleOnlyParent
+	}
+	if e := n.live; e != nil {
+		return e.engine != nil && e.engine.root == e
+	}
+	return true
 }
 
 // isLastElementChild reports whether n is the final element child of its

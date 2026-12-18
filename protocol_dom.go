@@ -18,6 +18,7 @@ import (
 const (
 	DOMElementNode          = 1
 	DOMTextNode             = 3
+	DOMCommentNode          = 8
 	DOMDocumentNode         = 9
 	DOMDocumentFragmentNode = 11
 )
@@ -47,6 +48,8 @@ func (n *DOMViewNode) NodeName() string {
 	switch n.NodeType {
 	case DOMTextNode:
 		return "#text"
+	case DOMCommentNode:
+		return "#comment"
 	case DOMDocumentNode:
 		return "#document"
 	case DOMDocumentFragmentNode:
@@ -175,32 +178,179 @@ func (n *DOMViewNode) OuterHTML() string {
 	return b.String()
 }
 
+// rawTextElements hold text that HTML serializes unescaped (HTML
+// §13.3, "Serializing HTML fragments").
+var rawTextElements = map[string]bool{"style": true, "script": true, "xmp": true, "iframe": true,
+	"noembed": true, "noframes": true, "plaintext": true}
+
+// budgetedBodyElements are the elements whose text a budgeted read
+// replaces by its size: style sheets and scripts, which can run to
+// hundreds of kilobytes and are rarely what a DOM read is after.
+var budgetedBodyElements = map[string]bool{"style": true, "script": true, "template": true}
+
 func (n *DOMViewNode) writeHTML(b *strings.Builder) {
+	n.writeHTMLIn(b, false)
+}
+
+func (n *DOMViewNode) writeHTMLIn(b *strings.Builder, raw bool) {
 	switch n.NodeType {
+	case DOMCommentNode:
+		b.WriteString("<!--" + n.NodeValue + "-->")
+		return
 	case DOMTextNode:
-		b.WriteString(html.EscapeString(n.NodeValue))
+		if raw {
+			b.WriteString(n.NodeValue)
+		} else {
+			b.WriteString(html.EscapeString(n.NodeValue))
+		}
 		return
 	case DOMDocumentNode, DOMDocumentFragmentNode:
 		for _, c := range n.Children {
-			c.writeHTML(b)
+			c.writeHTMLIn(b, false)
 		}
 		return
 	}
-	b.WriteByte('<')
-	b.WriteString(n.LocalName)
-	for i := 0; i+1 < len(n.Attributes); i += 2 {
-		fmt.Fprintf(b, ` %s="%s"`, n.Attributes[i], html.EscapeString(n.Attributes[i+1]))
-	}
-	b.WriteByte('>')
+	b.WriteString(n.openTag())
 	if voidElements[n.LocalName] {
 		return
 	}
 	for _, c := range n.Children {
-		c.writeHTML(b)
+		c.writeHTMLIn(b, rawTextElements[n.LocalName])
 	}
-	b.WriteString("</")
+	b.WriteString(n.closeTag())
+}
+
+func (n *DOMViewNode) openTag() string {
+	var b strings.Builder
+	b.WriteByte('<')
 	b.WriteString(n.LocalName)
+	for i := 0; i+1 < len(n.Attributes); i += 2 {
+		fmt.Fprintf(&b, ` %s="%s"`, n.Attributes[i], html.EscapeString(n.Attributes[i+1]))
+	}
 	b.WriteByte('>')
+	return b.String()
+}
+
+func (n *DOMViewNode) closeTag() string {
+	if n.NodeType != DOMElementNode || voidElements[n.LocalName] {
+		return ""
+	}
+	return "</" + n.LocalName + ">"
+}
+
+// outerHTMLBudget serializes n within maxBytes (RFC 0008 §3.6): unless
+// rawText, a <style>/<script>/<template> body becomes a comment with its
+// size; then the deepest, last subtrees become <!-- qui: … omitted -->
+// comments naming the nodeId to read them with. It returns the HTML and
+// how many nodes were left out.
+func (n *DOMViewNode) outerHTMLBudget(maxBytes int, rawText bool) (string, int) {
+	type entry struct {
+		node   *DOMViewNode
+		parent int
+		raw    bool   // its text is raw (under style/script/…)
+		body   string // a replaced style/script body (the whole of its text)
+	}
+	var entries []entry
+	var flatten func(d *DOMViewNode, parent int, raw bool)
+	flatten = func(d *DOMViewNode, parent int, raw bool) {
+		idx := len(entries)
+		entries = append(entries, entry{node: d, parent: parent, raw: raw})
+		if d.NodeType == DOMElementNode && !rawText && budgetedBodyElements[d.LocalName] && len(d.Children) > 0 {
+			size := 0
+			for _, c := range d.Children {
+				var cb strings.Builder
+				c.writeHTMLIn(&cb, true)
+				size += cb.Len()
+			}
+			entries[idx].body = fmt.Sprintf("/* qui: %s of %s omitted — DOM.getOuterHTML {\"nodeId\":%d,\"rawText\":true} */",
+				formatBytes(size), d.LocalName, d.NodeID)
+			if d.LocalName == "template" {
+				entries[idx].body = "<!--" + entries[idx].body[2:len(entries[idx].body)-2] + "-->"
+			}
+			return
+		}
+		for _, c := range d.Children {
+			flatten(c, idx, d.NodeType == DOMElementNode && rawTextElements[d.LocalName])
+		}
+	}
+	flatten(n, -1, false)
+	parent := make([]int, len(entries))
+	own := make([]int, len(entries))
+	for i, e := range entries {
+		parent[i] = e.parent
+		switch e.node.NodeType {
+		case DOMTextNode:
+			own[i] = len(e.node.NodeValue)
+		case DOMCommentNode:
+			own[i] = len(e.node.NodeValue) + len("<!---->")
+		case DOMElementNode:
+			own[i] = len(e.node.openTag()) + len(e.node.closeTag()) + len(e.body)
+		}
+	}
+	allBytes := make([]int, len(entries))
+	for i := len(entries) - 1; i >= 1; i-- {
+		allBytes[parent[i]] += own[i] + allBytes[i]
+	}
+	marker := func(i, nodes, bytes, from int) string {
+		start := ""
+		if from >= 0 {
+			start = fmt.Sprintf(", from nodeId %d", entries[from].node.NodeID)
+		}
+		return fmt.Sprintf("<!-- qui: %d nodes (%s) omitted%s — DOM.getOuterHTML {\"nodeId\":%d} -->",
+			nodes, formatBytes(bytes), start, entries[i].node.NodeID)
+	}
+	kept, omittedAt, _ := budgetPlan(parent, own, func(i int) int { return len(marker(i, 999999, 1<<30, i)) + 8 }, maxBytes)
+	children := make([][]int, len(entries))
+	for i := 1; i < len(entries); i++ {
+		children[parent[i]] = append(children[parent[i]], i)
+	}
+	omitted := 0
+	var b strings.Builder
+	var write func(i int)
+	write = func(i int) {
+		e := entries[i]
+		switch e.node.NodeType {
+		case DOMCommentNode:
+			b.WriteString("<!--" + truncateText(e.node.NodeValue, budgetTextJSON) + "-->")
+			return
+		case DOMTextNode:
+			v := e.node.NodeValue
+			if !e.raw || !rawText {
+				v = truncateText(v, budgetTextJSON) // rawText asks for bodies whole
+			}
+			if !e.raw {
+				v = html.EscapeString(v)
+			}
+			b.WriteString(v)
+			return
+		case DOMElementNode:
+			b.WriteString(e.node.openTag())
+			if voidElements[e.node.LocalName] {
+				return
+			}
+		}
+		if e.body != "" {
+			b.WriteString(e.body)
+		}
+		for _, c := range children[i] {
+			if kept[c] {
+				write(c)
+			}
+		}
+		if n := omittedAt[i]; n > 0 {
+			omitted += n
+			tail := 0
+			for _, c := range children[i] {
+				if !kept[c] {
+					tail += own[c] + allBytes[c]
+				}
+			}
+			b.WriteString(marker(i, n, tail, firstOmittedChild(parent, kept, i)))
+		}
+		b.WriteString(e.node.closeTag())
+	}
+	write(0)
+	return b.String(), omitted
 }
 
 // -------------------------------------------------------------------
@@ -229,6 +379,10 @@ type DOMNodeJSON struct {
 	Visible   *bool      `json:"visible,omitempty"`
 	TextState *TextState `json:"textState,omitempty"`
 	Options   []AXOption `json:"options,omitempty"`
+	// OmittedNodes counts nodes cut from this node's children (and their
+	// subtrees) to fit a budgeted read; childNodeCount stays the true
+	// count. Read them with DOM.describeNode {nodeId, depth: -1}.
+	OmittedNodes int `json:"omittedNodes,omitempty"`
 }
 
 // domJSON serializes n to maxDepth levels of children (< 0 = all).
@@ -317,6 +471,9 @@ type domGetDocumentParams struct {
 
 type domDocumentResult struct {
 	Root *DOMNodeJSON `json:"root"`
+	// Omitted counts nodes left out to fit maxBytes; each node that lost
+	// children carries omittedNodes (childNodeCount stays the true count).
+	Omitted int `json:"omitted,omitempty" desc:"qui: nodes left out to fit maxBytes (0 = complete); each node that lost children says how many in omittedNodes — read it with DOM.describeNode {nodeId, depth:-1}"`
 }
 
 type domNodeParams struct {
@@ -369,8 +526,22 @@ type domLocationResult struct {
 	NodeID        NodeID `json:"nodeId"`
 }
 
+type domOuterHTMLParams struct {
+	NodeID        NodeID `json:"nodeId,omitempty"`
+	BackendNodeID NodeID `json:"backendNodeId,omitempty"`
+	RawText       bool   `json:"rawText,omitempty" desc:"qui: keep <style>/<script>/<template> bodies in a budgeted call (they are replaced by their size otherwise)"`
+}
+
+func (p domOuterHTMLParams) id() NodeID {
+	if p.NodeID != 0 {
+		return p.NodeID
+	}
+	return p.BackendNodeID
+}
+
 type domOuterHTMLResult struct {
 	OuterHTML string `json:"outerHTML"`
+	Omitted   int    `json:"omitted,omitempty" desc:"qui: nodes replaced by <!-- qui: … omitted --> comments to fit maxBytes (0 = complete)"`
 }
 
 type domAttributesResult struct {
@@ -467,10 +638,11 @@ func domDomain() ProtocolDomain {
 				func(ctx *ProtocolContext, p domGetDocumentParams) (out domDocumentResult, err error) {
 					err = withDOM(ctx.Window, func(_ *AccessibilityTree, doc *DOMViewNode) error {
 						out.Root = domJSON(doc, 0, 0, depthOr(p.Depth, 1))
+						out.Omitted = foldDOMJSON(out.Root, ctx.MaxBytes)
 						return nil
 					})
 					return out, err
-				}),
+				}).WithBudget(),
 			NewProtocolCommand("requestChildNodes", "Emit DOM.setChildNodes with the children of nodeId (DevTools-style lazy expansion).",
 				func(ctx *ProtocolContext, p domRequestChildNodesParams) (empty, error) {
 					var ev domSetChildNodes
@@ -566,8 +738,8 @@ func domDomain() ProtocolDomain {
 					})
 					return out, err
 				}),
-			NewProtocolCommand("getOuterHTML", "The node serialized as HTML — read back exactly what the app rendered.",
-				func(ctx *ProtocolContext, p domNodeParams) (out domOuterHTMLResult, err error) {
+			NewProtocolCommand("getOuterHTML", "The node serialized as HTML — read back exactly what the app rendered. When it does not fit maxBytes, <style>/<script> bodies become their size (unless rawText), and the tail of each list that still does not fit becomes a <!-- qui: … omitted --> comment naming the nodeId to read it with.",
+				func(ctx *ProtocolContext, p domOuterHTMLParams) (out domOuterHTMLResult, err error) {
 					err = withDOM(ctx.Window, func(_ *AccessibilityTree, doc *DOMViewNode) error {
 						n := doc
 						if id := p.id(); id != 0 {
@@ -575,11 +747,16 @@ func domDomain() ProtocolDomain {
 								return err
 							}
 						}
-						out.OuterHTML = n.OuterHTML()
+						whole := n.OuterHTML()
+						if ctx.MaxBytes <= 0 || len(whole) <= ctx.MaxBytes {
+							out.OuterHTML = whole // fits: style bodies, long text and all
+							return nil
+						}
+						out.OuterHTML, out.Omitted = n.outerHTMLBudget(ctx.MaxBytes, p.RawText)
 						return nil
 					})
 					return out, err
-				}),
+				}).WithBudget(),
 			NewProtocolCommand("getAttributes", "The node's attributes as a flat name, value list.",
 				func(ctx *ProtocolContext, p domNodeParams) (out domAttributesResult, err error) {
 					err = withDOM(ctx.Window, func(_ *AccessibilityTree, doc *DOMViewNode) error {

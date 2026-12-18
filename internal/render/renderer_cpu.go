@@ -2,6 +2,7 @@ package render
 
 import (
 	"image"
+	"os"
 
 	"github.com/qizhanchan/qui/internal/gfx"
 )
@@ -25,9 +26,27 @@ type CPURenderer struct {
 	logicalSize gfx.Size
 	// damage is the physical-pixel area the frame being rendered changed
 	// (SetDamage); empty means unknown, i.e. the whole frame.
-	damage      image.Rectangle
+	damage image.Rectangle
+	// damageRects: the separate rectangles within damage (SetDamageRects),
+	// nil when unknown.
+	damageRects []image.Rectangle
+	// moved is what the frame's ScrollPixels moved (SetMovedDamage).
+	moved       image.Rectangle
 	transparent bool
+	// recording is the frame's display list under QUI_RECORD_FRAMES=1:
+	// the frame is recorded, then played onto the buffer at End.
+	recording *PictureRecorder
+	// sink takes the frame's retained overlay draws (renderer_cpu_sink.go).
+	sink       RetainedSink
+	sinkActive bool // this frame began on the sink
+	// sinkDescribed: SetDescribedOverlays.
+	sinkDescribed bool
 }
+
+// recordFrames turns on record-then-play for every CPU frame — the
+// conformance mode for display lists (picture.go): with it on, every
+// window test and golden runs through Picture playback.
+var recordFrames = os.Getenv("QUI_RECORD_FRAMES") == "1"
 
 // NewCPURenderer creates a renderer that rasterizes on the CPU and hands
 // finished frames to the platform compositor.
@@ -42,6 +61,8 @@ func (r *CPURenderer) Begin(windowSize gfx.Size) gfx.Canvas {
 		// A reallocated buffer holds nothing from the previous frame, so
 		// whatever damage the window computed, all of it must be shown.
 		r.damage = image.Rectangle{}
+		r.damageRects = nil
+		r.moved = image.Rectangle{}
 	}
 	if r.logicalSize.W == 0 || r.logicalSize.H == 0 {
 		r.logicalSize = windowSize
@@ -53,16 +74,53 @@ func (r *CPURenderer) Begin(windowSize gfx.Size) gfx.Canvas {
 		r.backend.SetBase(r.img)
 	}
 	r.backend.Begin(windowSize)
+	if recordFrames {
+		c, rec := NewPictureCanvas(r.img.Rect)
+		r.recording = rec
+		return c
+	}
 	state := gfx.NewCanvasState(gfx.Rect{W: float32(w), H: float32(h)})
-	return imageCanvas{CanvasState: state, Backend: r.backend, Layers: newFrontendLayerTracker()}
+	ic := imageCanvas{CanvasState: state, Backend: r.backend, Layers: newFrontendLayerTracker()}
+	if r.sink != nil {
+		r.sinkActive = true
+		r.sink.RetainedBegin(r.damage, r.damageRects)
+		if r.sinkDescribed {
+			return describedSinkCanvas{imageCanvas: ic, sink: r.sink}
+		}
+		return sinkImageCanvas{imageCanvas: ic, sink: r.sink}
+	}
+	return ic
 }
 
 // End finishes the frame. The pixels stay in the renderer's buffer for
 // FrameImage / Snapshot.
 func (r *CPURenderer) End() {
+	if rec := r.recording; rec != nil && r.backend != nil {
+		r.recording = nil
+		rec.Finish().Playback(r.backend, image.Point{}, r.img.Rect)
+	}
 	if r.backend != nil {
 		r.backend.End()
 	}
+	if r.sinkActive {
+		r.sinkActive = false
+		r.sink.RetainedEnd()
+	}
+}
+
+// ReleaseFrame drops the frame buffer between frames; the next Begin
+// allocates a fresh one and reports the whole frame as new. False when
+// there was none to drop.
+func (r *CPURenderer) ReleaseFrame() bool {
+	if r == nil || r.img == nil {
+		return false
+	}
+	r.img = nil
+	r.damage, r.damageRects, r.moved = image.Rectangle{}, nil, image.Rectangle{}
+	if r.backend != nil {
+		r.backend.SetBase(nil)
+	}
+	return true
 }
 
 // FrameImage implements CPUFrameSource.
@@ -94,7 +152,47 @@ func (r *CPURenderer) SetLogicalSize(s gfx.Size) {
 func (r *CPURenderer) SetDamage(rect image.Rectangle) {
 	if r != nil {
 		r.damage = rect
+		r.damageRects = r.damageRects[:0]
+		r.moved = image.Rectangle{}
 	}
+}
+
+// SetDamageRects records the separate rectangles of the coming frame's
+// damage (the window's paint clips). Called after SetDamage, whose
+// rectangle also covers what a ScrollPixels moved.
+func (r *CPURenderer) SetDamageRects(rects []image.Rectangle) {
+	if r == nil {
+		return
+	}
+	r.damageRects = append(r.damageRects[:0], rects...)
+}
+
+// SetMovedDamage records what the coming frame's ScrollPixels moved.
+func (r *CPURenderer) SetMovedDamage(m image.Rectangle) {
+	if r != nil {
+		r.moved = m
+	}
+}
+
+// FrameDamageRects reports the separate rectangles of FrameDamage: the
+// window's paint clips and what a ScrollPixels moved. nil when they are
+// not known, or do not make up FrameDamage exactly.
+func (r *CPURenderer) FrameDamageRects() []image.Rectangle {
+	if r == nil || r.img == nil || len(r.damageRects) == 0 || r.damage.Empty() {
+		return nil
+	}
+	out := make([]image.Rectangle, 0, len(r.damageRects)+1)
+	var all image.Rectangle
+	for _, d := range append(r.damageRects, r.moved) {
+		if d = d.Intersect(r.img.Rect); !d.Empty() {
+			out = append(out, d)
+			all = all.Union(d)
+		}
+	}
+	if len(out) < 2 || all != r.damage.Intersect(r.img.Rect) {
+		return nil
+	}
+	return out
 }
 
 // SetTransparent records whether untouched pixels should stay transparent

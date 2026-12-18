@@ -5,8 +5,8 @@ import (
 	"sort"
 	"unicode"
 
-	"github.com/go-text/typesetting/di"
-	"github.com/go-text/typesetting/shaping"
+	"github.com/qizhanchan/qui/third_party/typesetting/di"
+	"github.com/qizhanchan/qui/third_party/typesetting/shaping"
 	"golang.org/x/image/font/opentype"
 
 	"github.com/qizhanchan/qui/internal/gfx"
@@ -73,6 +73,7 @@ func shapeStyledParagraph(stream []styledRune, requested TextDirection) (styledS
 	for i := range stream {
 		text[i] = stream[i].r
 	}
+	EnsureRunesCovered(text)
 	// Small caps is resolved into the stream: a lowercase rune under it
 	// becomes a capital drawn at a reduced size. Doing it here rather than in
 	// the shaper means the size change splits style and shaping ranges by

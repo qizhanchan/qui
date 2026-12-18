@@ -68,15 +68,19 @@ func (f FlexItem) effectiveShrink() float32 {
 // justify math treats margin as part of the space a child occupies
 // (CSS margin-box distribution).
 type flexItem struct {
-	w        Widget
-	flex     FlexItem
-	basis    float32 // target size on main axis (pre grow/shrink)
-	size     float32 // final main-axis size
-	natural  Size    // post-constraints Measure() result (for cross axis)
-	minMain  float32
-	minCross float32
-	maxMain  float32 // 0 = unconstrained
-	maxCross float32 // 0 = unconstrained
+	w          Widget
+	flex       FlexItem
+	basis      float32 // target size on main axis (pre grow/shrink)
+	growBase   float32 // flex base before the hypothetical min/max clamp
+	size       float32 // final main-axis size
+	shrinkBase float32
+	flexBase   float32 // CSS base before min/max clamping (without margins)
+	maxClamped bool
+	natural    Size // post-constraints Measure() result (for cross axis)
+	minMain    float32
+	minCross   float32
+	maxMain    float32 // 0 = unconstrained
+	maxCross   float32 // 0 = unconstrained
 
 	// explicitCross is the child's DECLARED cross-axis size (Style.Width in
 	// a column container, Style.Height in a row one, percentages resolved
@@ -147,6 +151,8 @@ func (it flexItem) innerRect(outer Rect, dir Direction) Rect {
 //	qui.NewContainer(qui.FlexLayout{Direction: qui.Vertical},
 //	    header, middle, footer)
 type FlexLayout struct {
+	// CSSSizing enables web intrinsic cross-size rules for auto-width items.
+	CSSSizing  bool
 	Direction  Direction
 	Gap        float32
 	Justify    Justify
@@ -211,8 +217,29 @@ func (l FlexLayout) measureFlexItems(children []Widget, bounds Rect) []flexItem 
 		cb := Size{W: bounds.W, H: bounds.H}
 		min := resolvedMinSize(ch, cb)
 		max := resolvedMaxSize(ch, cb)
-		nat := measureWithConstraints(ch, cb)
+		var nat Size
+		if l.Direction == Horizontal && contentSizedItem(ch, fx) {
+			// A content-sized item (flex: none / 0 auto, width: auto): its
+			// descendants' percentage widths are cyclic while it is sized.
+			nat = measureIntrinsic(ch, cb, measureWithConstraints)
+		} else {
+			nat = measureWithConstraints(ch, cb)
+		}
 		basis := fx.Basis
+		if s := ch.Style(); basis <= 0 && s != nil && s.BasisPct > 0 && widthPctDefinite(ch) {
+			// A percentage flex-basis resolves against the container's
+			// main size (an indefinite one leaves it content-sized).
+			main, extra := bounds.W, s.BasisExtra
+			if l.Direction == Vertical {
+				main, extra = bounds.H, s.BasisExtraV
+			}
+			if main > 0 {
+				basis = s.BasisPct*main + extra
+				if basis <= 0 {
+					basis = 0.001 // a definite zero basis, not "auto"
+				}
+			}
+		}
 		minMain := min.W
 		minCross := min.H
 		maxMain := max.W
@@ -225,16 +252,21 @@ func (l FlexLayout) measureFlexItems(children []Widget, bounds Rect) []flexItem 
 		// content box (CSS width/height % on flex items). Main-axis pct
 		// becomes the basis (like an explicit width with flex-basis:auto);
 		// cross-axis pct replaces the natural size resolveCross aligns with.
+		// An explicit zero basis (grow without BasisAuto) stays zero.
+		autoBasis := fx.Grow == 0 || fx.BasisAuto
 		if s := ch.Style(); s != nil {
-			if s.Width == 0 && s.WidthPct > 0 {
+			if s.Width == 0 && s.WidthPct > 0 && widthPctDefinite(ch) {
 				nat.W = s.pctWidth(s.WidthPct, bounds.W)
-				if l.Direction == Horizontal && basis <= 0 {
+				// Only an auto basis takes the width: `flex: 1 1 0px;
+				// width: 100%` (GitHub's page layout) starts from 0, or
+				// a wrapping row breaks before its sidebar.
+				if l.Direction == Horizontal && basis <= 0 && autoBasis {
 					basis = nat.W
 				}
 			}
 			if s.Height == 0 && s.HeightPct > 0 {
 				nat.H = s.pctHeight(s.HeightPct, bounds.H)
-				if l.Direction == Vertical && basis <= 0 {
+				if l.Direction == Vertical && basis <= 0 && autoBasis {
 					basis = nat.H
 				}
 			}
@@ -252,10 +284,44 @@ func (l FlexLayout) measureFlexItems(children []Widget, bounds Rect) []flexItem 
 		}
 		if explicitCross == 0 {
 			if s := ch.Style(); s != nil {
-				if l.Direction == Vertical && s.WidthPct > 0 {
+				if l.Direction == Vertical && s.WidthPct > 0 && widthPctDefinite(ch) {
 					explicitCross = s.pctWidth(s.WidthPct, bounds.W)
 				} else if l.Direction == Horizontal && s.HeightPct > 0 {
 					explicitCross = s.pctHeight(s.HeightPct, bounds.H)
+				}
+			}
+		}
+		// A row item that cannot shrink keeps its content size (CSS
+		// flex-basis: auto = max-content), which is never below its
+		// min-content: measuring at the container's width clamps it there,
+		// so a `white-space: nowrap` name in a narrow row would be cut to
+		// the row instead of overflowing it the way Chrome lays it out.
+		if l.Direction == Horizontal && fx.NoShrink {
+			if p := widgetPreferredSize(ch); p.W == 0 {
+				if s := ch.Style(); s == nil || s.WidthPct == 0 {
+					if mc := MinContentWidth(ch); mc > nat.W {
+						nat.W = mc
+					}
+				}
+			}
+		}
+		// CSS automatic minimum size (min-*: auto): the content's size on
+		// the main axis, capped by a specified size there.
+		if s := ch.Style(); s != nil && minMain == 0 &&
+			(l.Direction == Horizontal && s.FlexAutoMinWidth || l.Direction == Vertical && s.FlexAutoMinHeight) {
+			p := widgetPreferredSize(ch)
+			if p.W == 0 && s.WidthPct > 0 && widthPctDefinite(ch) {
+				p.W = s.pctWidth(s.WidthPct, bounds.W)
+			}
+			if l.Direction == Horizontal {
+				minMain = ContentMinWidth(ch)
+				if (p.W > 0 || explicitZeroWidth(ch)) && p.W < minMain {
+					minMain = p.W
+				}
+			} else {
+				minMain = nat.H
+				if (p.H > 0 || explicitZeroHeight(ch)) && p.H < minMain {
+					minMain = p.H
 				}
 			}
 		}
@@ -268,6 +334,17 @@ func (l FlexLayout) measureFlexItems(children []Widget, bounds Rect) []flexItem 
 				basis = nat.H
 			}
 		}
+		// flex-basis:auto measures max-content before applying max-width.
+		// Clamping both bases first incorrectly makes differently sized
+		// capped columns shrink equally when one should stay at its cap.
+		if l.CSSSizing && l.Direction == Horizontal && maxMain > 0 && fx.Basis <= 0 &&
+			(fx.Grow == 0 || fx.BasisAuto) && widgetPreferredSize(ch).W == 0 && ch.Style().WidthPct == 0 {
+			if intrinsic := contentMaxWidth(ch); intrinsic > basis {
+				basis = intrinsic
+			}
+		}
+		flexBase := basis
+		growBase := flexBase
 		if basis < minMain {
 			basis = minMain
 		}
@@ -279,7 +356,19 @@ func (l FlexLayout) measureFlexItems(children []Widget, bounds Rect) []flexItem 
 		// child's Style().Margin so distribution reserves the space;
 		// innerRect subtracts it back out at placement time.
 		margin := ch.Style().Margin
-		it := flexItem{w: ch, flex: fx, basis: basis, natural: nat, minMain: minMain, minCross: minCross, maxMain: maxMain, maxCross: maxCross, explicitCross: explicitCross}
+		shrinkBase := basis
+		if st := ch.Style(); st != nil {
+			insets := st.ContentInsets()
+			if l.Direction == Horizontal {
+				shrinkBase -= insets.Horizontal()
+			} else {
+				shrinkBase -= insets.Vertical()
+			}
+		}
+		if shrinkBase < 0 {
+			shrinkBase = 0
+		}
+		it := flexItem{growBase: growBase, flexBase: flexBase, maxClamped: maxMain > 0 && flexBase > maxMain, shrinkBase: shrinkBase, w: ch, flex: fx, basis: basis, natural: nat, minMain: minMain, minCross: minCross, maxMain: maxMain, maxCross: maxCross, explicitCross: explicitCross}
 		if l.Direction == Horizontal {
 			it.marginMainStart, it.marginMainSum = margin.Left, margin.Horizontal()
 			it.marginCrossStart, it.marginCrossSum = margin.Top, margin.Vertical()
@@ -296,6 +385,7 @@ func (l FlexLayout) measureFlexItems(children []Widget, bounds Rect) []flexItem 
 			}
 		}
 		it.basis += it.marginMainSum
+		it.growBase += it.marginMainSum
 		it.minMain += it.marginMainSum
 		it.minCross += it.marginCrossSum
 		if it.explicitCross > 0 {
@@ -470,6 +560,14 @@ func (l FlexLayout) resolveMainSizes(items []flexItem, mainAvail float32) {
 	if n == 0 {
 		return
 	}
+	if l.CSSSizing {
+		for _, it := range items {
+			if it.maxClamped {
+				l.resolveClampedBases(items, mainAvail)
+				return
+			}
+		}
+	}
 	var basisSum float32
 	for _, it := range items {
 		basisSum += it.basis
@@ -490,6 +588,13 @@ func (l FlexLayout) resolveMainSizes(items []flexItem, mainAvail float32) {
 			for i := range items {
 				items[i].size = items[i].basis
 				active[i] = items[i].flex.Grow > 0
+				if l.CSSSizing && active[i] {
+					// Grow from the flex base, not the hypothetical size.
+					// Otherwise flex:1 columns add unequal content minimums
+					// before sharing space and cannot have equal widths.
+					free += items[i].basis - items[i].growBase
+					items[i].size = items[i].growBase
+				}
 			}
 			remaining := free
 			for remaining > 0 {
@@ -507,6 +612,18 @@ func (l FlexLayout) resolveMainSizes(items []flexItem, mainAvail float32) {
 					dist = free * gs
 				}
 				frozeAny := false
+				if l.CSSSizing {
+					for i := range items {
+						if active[i] && items[i].size+dist*items[i].flex.Grow/gs < items[i].minMain {
+							remaining -= items[i].minMain - items[i].size
+							items[i].size = items[i].minMain
+							active[i], frozeAny = false, true
+						}
+					}
+					if frozeAny {
+						continue
+					}
+				}
 				for i := range items {
 					if !active[i] || items[i].maxMain <= 0 {
 						continue
@@ -547,7 +664,7 @@ func (l FlexLayout) resolveMainSizes(items []flexItem, mainAvail float32) {
 			var weightSum float32
 			for i := range items {
 				if active[i] {
-					weightSum += shrink[i] * items[i].basis
+					weightSum += shrink[i] * items[i].shrinkBase
 				}
 			}
 			if weightSum <= 0 {
@@ -563,7 +680,7 @@ func (l FlexLayout) resolveMainSizes(items []flexItem, mainAvail float32) {
 					active[i] = false
 					continue
 				}
-				reduce := needReduce * shrink[i] * items[i].basis / weightSum
+				reduce := needReduce * shrink[i] * items[i].shrinkBase / weightSum
 				if reduce >= capacity {
 					items[i].size = items[i].minMain
 					needReduce -= capacity
@@ -578,7 +695,7 @@ func (l FlexLayout) resolveMainSizes(items []flexItem, mainAvail float32) {
 				if !active[i] {
 					continue
 				}
-				reduce := needReduce * shrink[i] * items[i].basis / weightSum
+				reduce := needReduce * shrink[i] * items[i].shrinkBase / weightSum
 				items[i].size -= reduce
 			}
 			needReduce = 0
@@ -618,9 +735,25 @@ func (l FlexLayout) remeasureCross(items []flexItem, bounds Rect) {
 			av = Size{W: bounds.W, H: innerMain}
 		}
 		sz := measureWithConstraints(it.w, av)
+		// A percentage cross size resolves against the container, as in
+		// measureFlexItems: the content's own extent does not replace it
+		// (`height: 100%` in a 56px row is 56px, whatever its text needs).
+		if s := it.w.Style(); s != nil {
+			if l.Direction == Horizontal && s.Height == 0 && s.HeightPct > 0 && bounds.H > 0 {
+				sz.H = applyConstraints(Size{W: sz.W, H: s.pctHeight(s.HeightPct, bounds.H)}, widgetMinSize(it.w), widgetMaxSize(it.w)).H
+			} else if l.Direction == Vertical && s.Width == 0 && s.WidthPct > 0 && bounds.W > 0 && widthPctDefinite(it.w) {
+				sz.W = applyConstraints(Size{W: s.pctWidth(s.WidthPct, bounds.W), H: sz.H}, widgetMinSize(it.w), widgetMaxSize(it.w)).W
+			}
+		}
 		if l.Direction == Horizontal {
 			it.natural.H = sz.H + it.marginCrossSum
 		} else {
+			if s := it.w.Style(); l.CSSSizing && s != nil && s.Width == 0 && s.WidthPct == 0 {
+				sz.W = ShrinkToFit(it.w, max(0, bounds.W-it.marginCrossSum))
+				if s.NewFormattingContext && !s.FlexAutoMinWidth {
+					sz.W = min(sz.W, max(0, bounds.W-it.marginCrossSum))
+				}
+			}
 			it.natural.W = sz.W + it.marginCrossSum
 		}
 	}
@@ -675,9 +808,20 @@ func (l FlexLayout) applyWrap(children []Widget, bounds Rect, mainAvail, crossAv
 	if len(lines) == 0 {
 		return
 	}
-	// First pass: compute each line's cross extent.
+	// First pass: resolve each line's flexible lengths (grow / shrink
+	// within the line, CSS Flexbox § 9.7), re-measure the items' cross
+	// sizes at those main sizes, and take the line's cross extent.
 	lineCross := make([]float32, len(lines))
 	for li, line := range lines {
+		lineItems := make([]flexItem, len(line))
+		for k, idx := range line {
+			lineItems[k] = items[idx]
+		}
+		l.resolveMainSizes(lineItems, mainAvail)
+		l.remeasureCross(lineItems, bounds)
+		for k, idx := range line {
+			items[idx] = lineItems[k]
+		}
 		var maxCross float32
 		for _, idx := range line {
 			c := items[idx].natural.H
@@ -735,7 +879,7 @@ func (l FlexLayout) applyWrap(children []Widget, bounds Rect, mainAvail, crossAv
 		// case (JustifyStart on a toolbar) this is just trailing slack.
 		var lineMain float32
 		for k, idx := range line {
-			s := items[idx].basis
+			s := items[idx].size
 			if s > mainAvail {
 				s = mainAvail
 			}
@@ -874,93 +1018,55 @@ func (fl FlexLayout) Measure(children []Widget, padded Size) Size {
 	if len(children) == 0 {
 		return Size{}
 	}
-	// Per-child measurement, with main/cross extracted once.
-	type childMeasure struct {
-		main, cross, minMain float32
-	}
-	measures := make([]childMeasure, len(children))
-	for i, child := range children {
-		min := widgetMinSize(child)
-		size := measureWithConstraints(child, padded)
-		// Margin-box: a child's natural footprint includes its own
-		// Style().Margin, matching FlexLayout.measureFlexItems.
-		margin := child.Style().Margin
-		size.W += margin.Horizontal()
-		size.H += margin.Vertical()
-		mainSize := size.W
-		crossSize := size.H
-		minMain := min.W
-		marginMain := margin.Horizontal()
-		if fl.Direction == Vertical {
-			mainSize = size.H
-			crossSize = size.W
-			minMain = min.H
-			marginMain = margin.Vertical()
-		}
-		if basis := widgetFlexItem(child).Basis; basis > 0 {
-			mainSize = basis + marginMain
-			if mainSize < minMain+marginMain {
-				mainSize = minMain + marginMain
-			}
-		}
-		measures[i] = childMeasure{main: mainSize, cross: crossSize, minMain: minMain}
-	}
-
-	// Wrap path: pack into lines, sum line heights for cross axis,
-	// take the widest line for the main axis (caller may have given
-	// us less; the line that overflowed already broke).
+	// Use the same hypothetical main sizes and per-line flex resolution as
+	// Apply. Measuring a growing child at the full offer before packing
+	// otherwise creates a spurious extra line (and an oversized row).
 	if fl.Wrap {
+		bounds := Rect{W: padded.W, H: padded.H}
+		items := fl.measureFlexItems(children, bounds)
 		mainAvail := padded.W
 		if fl.Direction == Vertical {
 			mainAvail = padded.H
 		}
-		var lines [][]int
-		var cur []int
-		var used float32
-		for i, m := range measures {
-			add := m.main
-			if len(cur) > 0 {
-				add += fl.Gap
+		if mainAvail <= 0 {
+			for i, it := range items {
+				mainAvail += it.basis
+				if i > 0 {
+					mainAvail += fl.Gap
+				}
 			}
-			if len(cur) > 0 && used+add > mainAvail {
-				lines = append(lines, cur)
-				cur = []int{i}
-				used = m.main
-				continue
-			}
-			cur = append(cur, i)
-			used += add
 		}
-		if len(cur) > 0 {
-			lines = append(lines, cur)
-		}
+		lines := packLines(items, mainAvail, fl.Gap)
 		var mainMax, crossSum float32
 		for li, line := range lines {
-			var lineMain, lineCross float32
+			lineItems := make([]flexItem, len(line))
 			for k, idx := range line {
-				lineMain += measures[idx].main
+				lineItems[k] = items[idx]
+			}
+			fl.resolveMainSizes(lineItems, mainAvail)
+			fl.remeasureCross(lineItems, bounds)
+			var lineMain, lineCross float32
+			for k, it := range lineItems {
+				lineMain += it.size
 				if k > 0 {
 					lineMain += fl.Gap
 				}
-				if measures[idx].cross > lineCross {
-					lineCross = measures[idx].cross
+				cross := it.natural.H
+				if fl.Direction == Vertical {
+					cross = it.natural.W
 				}
+				lineCross = max(lineCross, cross)
 			}
-			if lineMain > mainMax {
-				mainMax = lineMain
-			}
+			mainMax = max(mainMax, lineMain)
 			crossSum += lineCross
-			if li < len(lines)-1 {
+			if li > 0 {
 				crossSum += fl.CrossGap
 			}
 		}
-		var result Size
-		if fl.Direction == Horizontal {
-			result = Size{W: mainMax, H: crossSum}
-		} else {
-			result = Size{W: crossSum, H: mainMax}
+		if fl.Direction == Vertical {
+			return Size{W: crossSum, H: mainMax}
 		}
-		return result
+		return Size{W: mainMax, H: crossSum}
 	}
 
 	// Single-line path. Resolve the flex main sizes, then re-measure each
@@ -1008,9 +1114,12 @@ func (fl FlexLayout) Measure(children []Widget, padded Size) Size {
 			}
 			contentSum += max(items[i].basis, items[i].natural.H)
 		}
-		if mainAvail > contentSum {
+		if padded.H <= 0 || mainAvail > contentSum {
 			mainAvail = contentSum
 		}
+	}
+	if fl.Direction == Horizontal && len(items) > 0 && !widthPctDefinite(items[0].w) {
+		mainAvail = basisSum // intrinsic sizing cannot distribute offered free space
 	}
 	fl.resolveMainSizes(items, mainAvail)
 	fl.remeasureCross(items, paddedRect)
@@ -1036,4 +1145,20 @@ func (fl FlexLayout) Measure(children []Widget, padded Size) Size {
 		result = Size{W: crossMax, H: mainSum}
 	}
 	return result
+}
+
+// contentSizedItem reports a flex item whose main size comes from its
+// content: an auto basis and no width of its own. Growth is distributed
+// after measuring the basis; it must not inflate the intrinsic measurement.
+func contentSizedItem(ch Widget, fx FlexItem) bool {
+	if fx.Basis > 0 || fx.Grow > 0 && !fx.BasisAuto {
+		return false
+	}
+	if p := widgetPreferredSize(ch); p.W > 0 {
+		return false
+	}
+	if s := ch.Style(); s != nil && s.WidthPct > 0 {
+		return false
+	}
+	return true
 }

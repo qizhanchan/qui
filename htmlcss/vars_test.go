@@ -71,3 +71,48 @@ func TestRootPseudoMatchesHTML(t *testing.T) {
 		t.Error(":root must not match a non-root element")
 	}
 }
+
+// var() substitution works on tokens (css-variables-1 §3): only real
+// var() functions are replaced, names are ASCII case-insensitive, and a
+// substituted value never glues onto the next token.
+func TestVarSubstituteTokens(t *testing.T) {
+	r := &varResolver{done: map[string]string{"--n": "10", "--c": "red", "--s": `"x"`}}
+	for _, c := range []struct{ in, want string }{
+		{`"var(--c)" var(--c)`, `"var(--c)" red`},
+		{`VAR(--c)`, `red`},
+		{`Var(--missing, blue)`, `blue`},
+		{`var(--n)px`, `10 px`},
+		{`calc(var(--n) * 2px)`, `calc(10 * 2px)`},
+		{`url(var(--c)) var(--c)`, `url(var(--c)) red`},
+		{`var(--missing, var(--c), x)`, `red, x`},
+		{`a var(--s) b`, `a "x" b`},
+	} {
+		got, ok := r.substitute(c.in)
+		if !ok || got != c.want {
+			t.Errorf("substitute(%q) = %q, %v; want %q", c.in, got, ok, c.want)
+		}
+	}
+	for _, bad := range []string{`var(--missing)`, `var(--c junk)`, `var(c)`} {
+		if got, ok := r.substitute(bad); ok {
+			t.Errorf("substitute(%q) = %q, want failure", bad, got)
+		}
+	}
+}
+
+// A CSS-wide keyword left as a custom property's whole value by
+// substitution acts as that keyword (css-variables-2 §2).
+func TestVarWideKeywordAfterSubstitution(t *testing.T) {
+	dom := ParseHTML(`<div id="parent"><div class="d revert">a</div><div class="s revert">b</div><div class="d rl">c</div><div class="s rl">d</div><div class="s inh">e</div></div>`)
+	styles := resolveStyles(dom, ParseCSS(`#parent { --x: from-parent } #parent > div { --empty: ; }
+	#parent > .d.revert { --x: revert; } #parent > .s.revert { --x: var(--empty) revert; }
+	#parent > .d.rl { @layer a { --x: layer-a-value; } @layer b { & { --x: revert-layer; } } }
+	#parent > .s.rl { @layer a { --x: layer-a-value; } @layer b { & { --x: var(--empty) revert-layer; } } }
+	#parent > .s.inh { --x: var(--empty) inherit }`))
+	want := []string{"from-parent", "from-parent", "layer-a-value", "layer-a-value", "from-parent"}
+	for i, w := range want {
+		cs := styles[nthOfTag(dom, "div", i+1)]
+		if got := cpGet(cs.customProps, "--x"); got != w {
+			t.Errorf("div %d: --x = %q, want %q", i+1, got, w)
+		}
+	}
+}

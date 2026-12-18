@@ -244,6 +244,10 @@ func (ShapePolyline) isShape() {}
 // outlined.
 type ElevationSpec struct {
 	X, Y, Blur, Spread, Opacity float32
+	// Knockout excludes the original rounded rectangle from an outset CSS shadow.
+	Knockout bool
+	// Inset casts the inverse shadow inside the original rounded rectangle.
+	Inset bool
 }
 
 // BlendMode selects the Porter-Duff / blend operator used to composite
@@ -284,4 +288,19 @@ const (
 	// Skia's "plus" — used for additive light overlays where SrcOver's
 	// alpha-weighted addition undersells the intensity.
 	BlendPlus
+	// The remaining CSS blend modes (compositing-1 §5.3): separable
+	// overlay … exclusion, then the non-separable hue … luminosity.
+	BlendOverlay
+	BlendDarken
+	BlendLighten
+	BlendColorDodge
+	BlendColorBurn
+	BlendHardLight
+	BlendSoftLight
+	BlendDifference
+	BlendExclusion
+	BlendHue
+	BlendSaturation
+	BlendColor
+	BlendLuminosity
 )

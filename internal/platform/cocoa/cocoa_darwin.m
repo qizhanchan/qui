@@ -5,6 +5,7 @@
 #import <CoreVideo/CoreVideo.h>
 #import <QuartzCore/QuartzCore.h>
 #include <float.h>
+#include <mach/mach_time.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -322,6 +323,34 @@ static NSCursor* quiCocoaCursorFor(int shape) {
 @property (nonatomic, assign) uintptr_t handle;
 @end
 
+// QuiVsync is what the display link thread tells the UI thread: ready =
+// the display refreshed since the flag was last taken, wake = wake the main
+// loop on every refresh, and the display's refresh grid — the host time
+// (nanoseconds on the mach_absolute_time clock) of a refresh, the refresh
+// period, and that refresh's number.
+//
+// The grid point is the link's OUTPUT time (when the frame being made
+// shows), not the time the callback ran: the output time comes from the
+// display's own timing and lies exactly on the grid, while the callback
+// runs when its thread is scheduled, milliseconds late under load. seq
+// advances by the refreshes between two callbacks, so a skipped callback
+// does not make two refreshes share a number.
+typedef struct {
+    atomic_int ready;
+    atomic_int wake;
+    _Atomic(uint64_t) hostNs;
+    _Atomic(uint64_t) periodNs;
+    _Atomic(uint64_t) seq;
+} QuiVsync;
+
+// quiCocoaMachNs converts a mach_absolute_time value to nanoseconds.
+static uint64_t quiCocoaMachNs(uint64_t t) {
+    static mach_timebase_info_data_t tb;
+    if (tb.denom == 0) mach_timebase_info(&tb);
+    if (tb.numer == tb.denom) return t;
+    return (uint64_t)((__uint128_t)t * tb.numer / tb.denom);
+}
+
 // QuiWindowBox owns one window's AppKit objects for the lifetime of the
 // handle. A struct-of-objects rather than an NSWindow subclass so the
 // window stays a plain NSWindow — several native bridges (menus,
@@ -340,7 +369,7 @@ static NSCursor* quiCocoaCursorFor(int shape) {
 // vsync is set by the display link thread and consumed by the UI thread
 // (quiCocoaTakeFrameReady); heap-allocated so the CV callback can hold a
 // plain C pointer to it.
-@property (nonatomic, assign) atomic_int* vsync;
+@property (nonatomic, assign) QuiVsync* vsync;
 @property (nonatomic, assign) CVDisplayLinkRef displayLink;
 // Metal presentation (quiCocoaEnterMetalMode). The view hosts a
 // CAMetalLayer the WebGPU renderer draws into and presents
@@ -395,9 +424,8 @@ static void quiCocoaNotifyGeometry(QuiWindowBox* box, uintptr_t handle) {
     NSRect bounds = [box.view bounds];
     NSRect backing = [box.view convertRectToBacking:bounds];
     if (box.cpuMode || box.metalMode) quiCocoaSyncLayerGeometry(box);
-    quiCocoaOnResize(handle, (int)bounds.size.width, (int)bounds.size.height);
-    quiCocoaOnFramebufferResize(handle, (int)backing.size.width, (int)backing.size.height);
-    quiCocoaOnRefresh(handle);
+    quiCocoaOnGeometry(handle, (int)bounds.size.width, (int)bounds.size.height,
+                       (int)backing.size.width, (int)backing.size.height);
 }
 
 @implementation QuiWindowDelegate
@@ -464,6 +492,23 @@ static void quiCocoaNotifyGeometry(QuiWindowBox* box, uintptr_t handle) {
 - (void)windowDidDeminiaturize:(NSNotification*)note { quiCocoaOnWindowState(); }
 - (void)windowDidEnterFullScreen:(NSNotification*)note { quiCocoaOnWindowState(); }
 - (void)windowDidExitFullScreen:(NSNotification*)note { quiCocoaOnWindowState(); }
+
+// The tall overlay title bar is an empty NSToolbar (macos/window_darwin.go).
+// In fullscreen AppKit moves a window's toolbar into its own always-shown,
+// opaque strip — over the app's content, where the app draws its own
+// toolbar. Let it hide with the menu bar instead, as Safari's and Xcode's
+// do: the strip (with the window buttons) slides in only while the pointer
+// is at the top of the screen.
+- (NSApplicationPresentationOptions)window:(NSWindow*)window
+      willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)proposed {
+    NSToolbar* tb = [window toolbar];
+    if (tb != nil && [[tb identifier] isEqualToString:@"qui.titlebar.tall"]) {
+        return proposed | NSApplicationPresentationFullScreen |
+               NSApplicationPresentationAutoHideMenuBar |
+               NSApplicationPresentationAutoHideToolbar;
+    }
+    return proposed;
+}
 
 @end
 
@@ -1076,9 +1121,27 @@ void quiCocoaSetClipboardText(const char* text) {
 static CVReturn quiCocoaVsync(CVDisplayLinkRef link, const CVTimeStamp* now,
                               const CVTimeStamp* out, CVOptionFlags in,
                               CVOptionFlags* flags, void* ctx) {
-    atomic_int* v = (atomic_int*)ctx;
-    atomic_store(&v[0], 1);
-    if (atomic_load(&v[1])) quiCocoaWake();
+    QuiVsync* v = (QuiVsync*)ctx;
+    if (out != NULL && out->hostTime != 0) {
+        uint64_t host = quiCocoaMachNs(out->hostTime);
+        uint64_t period = atomic_load(&v->periodNs);
+        if (out->videoTimeScale > 0 && out->videoRefreshPeriod > 0) {
+            period = (uint64_t)((double)out->videoRefreshPeriod * 1e9 / (double)out->videoTimeScale);
+            atomic_store(&v->periodNs, period);
+        }
+        uint64_t prev = atomic_load(&v->hostNs);
+        uint64_t n = 1;
+        if (prev != 0 && period != 0 && host > prev) {
+            n = (host - prev + period / 2) / period;
+            if (n < 1) n = 1;
+        }
+        // seq first: a reader pairing the new seq with the old time is one
+        // refresh early at worst, never behind a number it already saw.
+        atomic_fetch_add(&v->seq, n);
+        atomic_store(&v->hostNs, host);
+    }
+    atomic_store(&v->ready, 1);
+    if (atomic_load(&v->wake)) quiCocoaWake();
     return kCVReturnSuccess;
 }
 
@@ -1086,7 +1149,7 @@ static CVReturn quiCocoaVsync(CVDisplayLinkRef link, const CVTimeStamp* now,
 void quiCocoaSetVsyncWake(uintptr_t handle, int on) {
     QuiWindowBox* box = quiBox(handle);
     if (box == nil || box.vsync == NULL) return;
-    atomic_store(&box.vsync[1], on ? 1 : 0);
+    atomic_store(&box.vsync->wake, on ? 1 : 0);
 }
 
 #pragma clang diagnostic push
@@ -1097,10 +1160,8 @@ void quiCocoaSetVsyncWake(uintptr_t handle, int on) {
 // link keeps ticking and works on every supported macOS.
 static void quiCocoaStartDisplayLink(QuiWindowBox* box) {
     if (box.displayLink) return;
-    atomic_int* flag = malloc(2 * sizeof(atomic_int));
+    QuiVsync* flag = calloc(1, sizeof(QuiVsync));
     if (flag == NULL) return;
-    atomic_init(&flag[0], 0);
-    atomic_init(&flag[1], 0);
     CVDisplayLinkRef link = NULL;
     if (CVDisplayLinkCreateWithActiveCGDisplays(&link) != kCVReturnSuccess || link == NULL) {
         free(flag);
@@ -1209,6 +1270,11 @@ void* quiCocoaEnterMetalMode(uintptr_t handle) {
         layer.colorspace = cs;
         CGColorSpaceRelease(cs);
         layer.framebufferOnly = YES;
+        // Two drawables, not the default three: a frame is rasterized on
+        // the CPU and the GPU only blits it, so the third never buys
+        // throughput, and each one is a full-window IOSurface (16 MB for a
+        // 1280x800 window at 2x).
+        layer.maximumDrawableCount = 2;
         layer.opaque = [box.window isOpaque];
         // During a live resize the old drawable stays pinned top-left
         // rather than stretched until the new-size frame arrives.
@@ -1238,7 +1304,24 @@ void* quiCocoaEnterMetalMode(uintptr_t handle) {
 int quiCocoaTakeFrameReady(uintptr_t handle) {
     QuiWindowBox* box = quiBox(handle);
     if (box == nil || box.vsync == NULL) return -1;
-    return atomic_exchange(box.vsync, 0) ? 1 : 0;
+    return atomic_exchange(&box.vsync->ready, 0) ? 1 : 0;
+}
+
+// quiCocoaVsyncInfo reports the display's refresh grid: how long ago the
+// refresh numbered seq was (ageNs; negative while it is still ahead — the
+// link reports the refresh its frame will show at), and the refresh
+// period. 0 = this window has no display link, or it has not fired yet.
+int quiCocoaVsyncInfo(uintptr_t handle, int64_t* ageNs, uint64_t* periodNs, uint64_t* seq) {
+    QuiWindowBox* box = quiBox(handle);
+    if (box == nil || box.vsync == NULL) return 0;
+    uint64_t host = atomic_load(&box.vsync->hostNs);
+    uint64_t period = atomic_load(&box.vsync->periodNs);
+    if (host == 0 || period == 0) return 0;
+    uint64_t nowNs = quiCocoaMachNs(mach_absolute_time());
+    *ageNs = (int64_t)nowNs - (int64_t)host;
+    *periodNs = period;
+    *seq = atomic_load(&box.vsync->seq);
+    return 1;
 }
 
 // --- displays --------------------------------------------------------

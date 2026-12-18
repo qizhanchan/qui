@@ -13,6 +13,17 @@ import (
 // lives behind the platform seam (see platform.go), so nothing here knows
 // which windowing backend is in use.
 type Window struct {
+	// videoSubmitter: where a remote page's video frames go
+	// (page_video.go).
+	videoSubmitter atomic.Pointer[VideoSubmitter]
+	// QUI_DEBUG_DAMAGE bookkeeping (window_damage_debug.go): the second's
+	// sources, and widget-attributed rects not yet seen by InvalidateRect.
+	damageDbg   *damageDebug
+	damageNoted int
+	// damageEpoch advances with every frame and layout; a widget whose
+	// InvalidateLayout already damaged its paint bounds in the current
+	// epoch has nothing new to damage (BaseWidget.InvalidateLayout).
+	damageEpoch uint64
 	// docNodeID / targetSeq are lazily allocated identities for the agent
 	// protocol: the DOM #document node and the window's target ID. See
 	// inspect_nodeid.go.
@@ -80,7 +91,9 @@ type Window struct {
 	// added first. nextHookID numbers filters and focus listeners so their
 	// removers stay valid as other entries come and go.
 	eventFilters []eventFilterEntry
-	nextHookID   int64
+	// resizeHooks run after a logical size change (OnResize).
+	resizeHooks []resizeHookEntry
+	nextHookID  int64
 	// focusVisible mirrors CSS :focus-visible's input-modality heuristic:
 	// true while the user drives with the keyboard (Tab / Shift+Tab, any
 	// key, or no interaction yet), false after a pointer press. Programmatic
@@ -220,16 +233,47 @@ type Window struct {
 	// dirtyRects / dirtyRectsOverflow / pixelScrolls: see window_dirty.go.
 	dirtyRects         []Rect
 	dirtyRectsOverflow bool
+	// contentDirty is the part of this frame's damage that came from a
+	// content change, as opposed to InvalidateCompositeRect's "repaint the
+	// same content here" (a sticky header moving over a scrolled view).
+	// Retained layers (ScrollView's content cache) re-render only it.
+	// contentCarry is content damage of frames that painted nothing,
+	// handed to the next painted frame (resetDirty); contentPainted marks
+	// that this frame's damage reached a paint.
+	contentCarry    []Rect
+	contentCarryAll bool
+	contentPainted  bool
+	contentDirty    []Rect
+	contentDirtyAll bool
+	// contentOwners[i] is the retained layer contentDirty[i] belongs to,
+	// contentCarryOwners likewise for contentCarry (see damageOwner);
+	// damageSrc is the widget whose invalidation is being recorded.
+	contentOwners      []damageOwner
+	contentCarryOwners []damageOwner
+	damageSrc          Widget
+	compositeOnlyInv   int
+	noInvalidation     int // WithoutInvalidation depth
 	pixelScrolls       []pixelScroll
-	// inLayoutPass + boundsChanged implement repaint scoping for layout
-	// changes: Step sets inLayoutPass around the frame's Measure+Layout;
-	// any widget whose bounds change during the pass sets boundsChanged
-	// (via BaseWidget.Layout → noteBoundsChange), which promotes the
-	// frame to a full-window repaint. A relayout that moves NOTHING (a
-	// text tick measuring to the same size) leaves only the explicitly
-	// invalidated rects dirty.
+	// inLayoutPass implements repaint scoping for layout changes: Step
+	// sets it around the frame's Measure+Layout; a widget whose bounds
+	// change during the pass is noted (BaseWidget.Layout →
+	// noteBoundsChange) and its extents before and after are repainted
+	// once the pass is over (flushMovedRects). boundsChanged: more moved
+	// than the list holds; movedUnion is the rectangle around the rest. A
+	// relayout that moves NOTHING (a text tick measuring to the same size)
+	// leaves only the explicitly invalidated rects dirty.
 	inLayoutPass  bool
 	boundsChanged bool
+	movedUnion    Rect
+	// movedWidgets / movedRects: the widgets a layout pass moved and
+	// their extents before it; movedFirst indexes them (noteBoundsChange).
+	movedWidgets []Widget
+	movedRects   []Rect
+	movedFirst   map[Widget]int
+	// jitters: widgets whose bounds changed by less than boundsEpsilon in
+	// this layout pass, settled at its end (noteBoundsChange).
+	jitters    []jitterEntry
+	jitterSeen map[Widget]struct{}
 	// animators run per-frame alongside Tickable widgets but don't have
 	// to live in the tree. Tween / Spring / Timeline register here.
 	// Done animators are pruned in-place during Step.
@@ -242,7 +286,46 @@ type Window struct {
 	// clears it once reached. framePainted records that the last Step
 	// painted, which buys the window another frame (see window_idle.go).
 	tickAt       time.Time
+	delayed      delayedJobs // PostJobAt (window_jobs.go)
 	framePainted bool
+
+	// Rest releases (window_rest.go): the last painted frame's time, the
+	// timer that posts rest(), the one-shot hooks, and whether the
+	// renderer's frame buffer was let go (the next frame repaints it all).
+	lastPaintAt   time.Time
+	restTimer     *time.Timer
+	restArmed     bool
+	restHooks     []func()
+	frameReleased bool
+	// tickWanted asks the next Step to walk the widget tree's Tickables
+	// even if nothing else would (an input event arrived); lastTreeTick is
+	// when that walk last ran (window_tick.go: treeTickDue).
+	tickWanted   bool
+	lastTreeTick time.Time
+	// treeTicking: the last tree walk's Tickables reported a change (an
+	// animation is running in the tree), so the next Step walks again.
+	treeTicking bool
+	// frameRasterized: the last Step painted widgets (not only a GPU
+	// redraw of retained draws). A Tickable that animates by invalidating
+	// rather than returning a rect keeps the walk going through it.
+	frameRasterized bool
+	// selfTickers: mounted SelfTicker widgets (window_tick.go).
+	selfTickers map[SelfTicker]struct{}
+	// frameClock is the animators' frame clock (window_frameclock.go).
+	frameClock frameClock
+	// vsyncFrame numbers the display refresh this Step's frame is timed on
+	// (0: the display's refresh clock is unknown); presentedVsync is the
+	// refresh the last presented frame was made for, presentedViewport the
+	// viewport it had. One frame per refresh: see presentedThisRefresh.
+	vsyncFrame        uint64
+	presentedVsync    uint64
+	presentedViewport Size
+	// vsyncForTest replaces the platform's refresh clock (tests).
+	vsyncForTest func() (age, period time.Duration, seq uint64, ok bool)
+	// hostDrivesOverlays: a page window whose host replays its
+	// compositor-safe overlay draws every refresh on its own
+	// (CompositorDriving).
+	hostDrivesOverlays bool
 	// gpuRedraw is a pending RequestGPURedraw: a frame that only replays
 	// retained draws (internal/render/retained.go). Atomic because any
 	// goroutine may request one.
@@ -253,6 +336,35 @@ type Window struct {
 	// inPaint marks the widget Draw pass (see window_paint_debug.go). The paint
 	// pass must be read-only; QUI_DEBUG_DRAW=1 enforces it.
 	inPaint bool
+	// paintGen numbers the current paint pass (paint_pass.go).
+	paintGen uint64
+	// scrollLayers: the scrollers a page window commits (page_scroll_layer.go).
+	scrollLayers scrollLayerState
+	// pageMark: see PageMeta.Mark (page windows only).
+	pageMark uint64
+	// locals: per-window package state (window_local.go).
+	locals map[any]any
+	// isPageWindow: a PageHost's window (set before it is registered).
+	isPageWindow bool
+	// Documents and content the agent reports (inspect_document.go).
+	docStatusMu sync.Mutex
+	docStatus   map[string]func() DocumentStatus
+	targetInfo  atomic.Pointer[TargetInfo]
+	// pacePaints: a page window on a free-running page thread paints at
+	// most once per frame interval; lastPagePaint is when it last did.
+	pacePaints    bool
+	lastPagePaint time.Time
+	// paintDeferred: this Step left its damage for the next paced frame.
+	paintDeferred bool
+	// holdCommit: a page window's frame in progress is not to be committed
+	// (Window.HoldCommit).
+	holdCommit bool
+	// tileBudget: the window's budget for rasterized tiles (tile_budget.go).
+	tileBudget *TileBudget
+	// drawSuppressed: boxes a layer composites separately (draw_suppress.go).
+	drawSuppressed map[Widget]struct{}
+	// drawTrace: TraceDraws' observer of draw calls, in paint order.
+	drawTrace func(Widget)
 
 	// inStep guards against synchronous redraws requested from platform
 	// event callbacks while a frame is already being produced. Resizing on
@@ -279,6 +391,10 @@ type Window struct {
 	popupFocusable bool
 	// cursorShape is the last cursor style requested by widgets.
 	cursorShape CursorShape
+	// hoverPoint is where the last mouse move put the pointer (window
+	// coordinates), for RefreshCursor; hoverPointOK once there was one.
+	hoverPoint   Point
+	hoverPointOK bool
 	// raw is the raw keyboard capture configuration (keyboard_raw.go).
 	raw rawKeyboardState
 	// keyCapture is system shortcut capture (keyboard_capture.go).
@@ -313,6 +429,26 @@ type Window struct {
 	// not caught — handlers should be defensive on their own. Cleared
 	// after firing so re-entry doesn't double-invoke.
 	onClose hookList[func()]
+	// rafCallbacks run at the start of the next frame
+	// (RequestAnimationFrame).
+	// Compositor thread (compositor_thread.go): the running thread, when
+	// the UI thread last presented, and the learned refresh period, both
+	// read by that thread.
+	comp          *compositorThread
+	lastPresent   atomic.Int64
+	refreshPeriod atomic.Int64
+	rafCallbacks  []func(time.Time)
+	// pctIndefinite: intrinsic-width probes in progress in this window's
+	// tree (layout.go pctIndefiniteOf).
+	pctIndefinite int
+	lastRAF       time.Time // frame time of the last callback run
+	lastRAFWall   time.Time
+	// rafStreak counts consecutive frames whose callbacks requested the
+	// next frame: a running requestAnimationFrame loop (IdleState.FrameLoop).
+	rafStreak int
+	// onFramePainted observers run after every painted frame
+	// (OnFramePainted).
+	onFramePainted hookList[func()]
 	// life holds close-request vetoes, activation / move / minimize
 	// callbacks and window ownership. See window_lifecycle.go.
 	life windowLifecycle
@@ -326,6 +462,8 @@ type Window struct {
 	// It is embedded by value so even a zero-value Window can accept the
 	// first PostJob concurrently without racing a lazy pointer install.
 	jobs windowJobQueue
+	// beforeLayout holds one-shot BeforeLayout callbacks.
+	beforeLayout []func()
 	// Event recording state. recorders is a fan-out list of
 	// listener functions; publishEventRecord notifies each one
 	// per dispatched event.
@@ -383,7 +521,15 @@ func newWindowFromConfig(plat platformApp, cfg platformWindowConfig) (*Window, e
 		cursorShape:    CursorDefault,
 	}
 	w.initUIThreadOwnership()
+	w.isPageWindow = isEmbeddedPlatform(pw)
+	// A window without a display (headless) would paint as fast as damage
+	// arrives — a spinner animation ran 270 frames a second in qb-shot,
+	// starving the page's scripts. Pace it like a page window.
+	if u, ok := platformOptional[contract.Unpaced](pw); ok && u.Unpaced() {
+		w.pacePaints = true
+	}
 	w.renderer = w.preferredRenderer(w.renderer)
+	w.syncTransparent()
 	// Whether the OS window has keyboard focus right now; onFocus tracks
 	// it from here on. Asked, not assumed: a process launched from a
 	// terminal is not necessarily the active app.
@@ -392,6 +538,7 @@ func newWindowFromConfig(plat platformApp, cfg platformWindowConfig) (*Window, e
 	}
 	// Force a full paint on the first frame.
 	w.dirtyRegion = Rect{W: float32(width), H: float32(height)}
+	w.contentDirtyAll = true
 	// One handler for every input and lifecycle event — see
 	// window_handler.go.
 	pw.setHandler(w)
@@ -404,26 +551,32 @@ func newWindowFromConfig(plat platformApp, cfg platformWindowConfig) (*Window, e
 	// Overlay panels are excluded: one is typically created AFTER the real
 	// window and lives for the whole process, so letting it win would hand
 	// the app's clipboard to a window that has no text input at all.
-	if cfg.Kind != WindowOverlayPanel && cfg.Kind != WindowPopup {
+	// Page windows (embedded backend) use the host's provider.
+	if cfg.Kind != WindowOverlayPanel && cfg.Kind != WindowPopup && !isEmbeddedPlatform(pw) {
 		SetClipboardProvider(newOSClipboard(pw))
 	}
 
 	// Re-paint + re-layout on theme switch. Widgets read CurrentTheme()
 	// fresh at Draw time, so no per-widget bookkeeping is needed —
 	// we just need to flush the current cached frame.
-	w.unsubscribeTheme = SubscribeTheme(func() {
+	// Theme and locale changes are announced on the app's UI thread; a page
+	// window (RFC 0005) runs on a page thread of its own, so it takes the
+	// change as a job.
+	refresh := func() {
 		w.Invalidate()
 		w.InvalidateLayout()
-	})
+	}
+	onOwnThread := refresh
+	if isEmbeddedPlatform(pw) {
+		onOwnThread = func() { w.PostJob(refresh) }
+	}
+	w.unsubscribeTheme = SubscribeTheme(onOwnThread)
 
 	// Same for language switches. Widgets resolve message keys inside
 	// Draw/Measure, so a re-layout is all that is needed — but it MUST
 	// be a re-layout and not a bare repaint: translated strings have
 	// different widths, so every text box may resize.
-	w.unsubscribeLocale = SubscribeLocale(func() {
-		w.Invalidate()
-		w.InvalidateLayout()
-	})
+	w.unsubscribeLocale = SubscribeLocale(onOwnThread)
 
 	// Install the platform-specific IME backend.
 	w.installIMEBackend()
@@ -772,6 +925,7 @@ func (w *Window) Destroy() {
 	}
 	w.assertUIThread("Window.Destroy")
 	defer unregisterLiveWindow(w)
+	defer w.closeTileBudget()
 	// Run any OnClose handlers first — even if the user calls Destroy
 	// manually (rather than going through the ShouldClose path), they
 	// should still get a chance to clean up subsystem resources before
@@ -821,3 +975,8 @@ func (w *Window) EnsureRoot() error {
 	}
 	return nil
 }
+
+// DamageEpoch is a counter that advances with every frame and layout
+// pass: geometry read from the widget tree at one epoch stays valid until
+// it changes (a cache key for derived layout data).
+func (w *Window) DamageEpoch() uint64 { return w.damageEpoch }

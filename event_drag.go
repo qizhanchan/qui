@@ -269,6 +269,8 @@ func (w *Window) dragEventFor(receiver Widget, kind EventType, at Point) DragEve
 		When:      time.Now(),
 		X:         p.X,
 		Y:         p.Y,
+		WindowX:   at.X,
+		WindowY:   at.Y,
 		Source:    w.dragCandidate,
 		Data:      data,
 	}

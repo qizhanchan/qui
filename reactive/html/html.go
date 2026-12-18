@@ -139,16 +139,18 @@ type Builder struct {
 	leafUpdate func(qui.Widget) reactive.Flags
 
 	// icon + drag/drop
-	icon       qui.VectorSource
-	iconColors bool // keep the icon's own colours (no tint)
-	image      image.Image
-	draggable  bool
-	dragKey    string
-	dragHandle bool
-	dragAxis   htmlcss.DragAxis
-	onDrop     func(sourceKey string)
-	onDragOver func(sourceKey string, after bool)
-	onDragEnd  func()
+	icon        qui.VectorSource
+	iconColors  bool // keep the icon's own colours (no tint)
+	image       image.Image
+	draggable   bool
+	dragKey     string
+	dragHandle  bool
+	dragAxis    htmlcss.DragAxis
+	onDrop      func(sourceKey string)
+	onDragOver  func(sourceKey string, after bool)
+	onDragEnd   func()
+	onDragMove  func(x, y float32)
+	onDragEndAt func(htmlcss.DragEnd)
 }
 
 // --- chainable setters ---
@@ -451,6 +453,15 @@ func (b *Builder) OnDragOver(fn func(sourceKey string, after bool)) *Builder {
 // — the place to clear a drop indicator.
 func (b *Builder) OnDragEnd(fn func()) *Builder { b.onDragEnd = fn; return b }
 
+// OnDragMove fires as this element's own drag moves, with the pointer in
+// window coordinates (possibly outside the window).
+func (b *Builder) OnDragMove(fn func(x, y float32)) *Builder { b.onDragMove = fn; return b }
+
+// OnDragEndAt is OnDragEnd with where the drag ended (window coordinates,
+// possibly outside the window) and whether a drop target took it — so a
+// tab released outside its strip can tear off into a window of its own.
+func (b *Builder) OnDragEndAt(fn func(htmlcss.DragEnd)) *Builder { b.onDragEndAt = fn; return b }
+
 // Ref hands the backing htmlcss element to fn — the escape hatch for
 // imperative needs the DSL doesn't cover (anchoring a popup to the
 // element's Bounds(), reading its Window(), …). fn runs after every render
@@ -676,6 +687,8 @@ func (b *Builder) Build() reactive.Element {
 			el.SetOnDrop(bb.onDrop)
 			el.SetOnDragOver(bb.onDragOver)
 			el.SetOnDragEnd(bb.onDragEnd)
+			el.SetOnDragMove(bb.onDragMove)
+			el.SetOnDragEndAt(bb.onDragEndAt)
 			if bb.icon != nil {
 				if bb.iconColors {
 					el.SetIconUntinted(bb.icon)

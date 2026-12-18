@@ -115,6 +115,16 @@ type PaintClipper interface {
 	PaintClip() Rect
 }
 
+// DamageClipper is a container that clips its children's painting
+// (overflow: hidden) without being a PaintClipper for geometry: repaint
+// damage from inside it is cut to DamageClip (in the same space as
+// PaintClip), as Blink maps a visual rect through ancestor overflow clips
+// (MapToVisualRectInAncestorSpace). A sprite strip sliding behind a small
+// clipped window damages the window, not the whole strip.
+type DamageClipper interface {
+	DamageClip() Rect
+}
+
 // PaintBoundsOf returns the visual extent of w — PaintBounds() if
 // implemented, otherwise Bounds(). Use this from any code that needs
 // to test "does w's painted pixels reach into this rect", e.g.
@@ -227,9 +237,62 @@ func RectInWindow(w Widget, r Rect) Rect {
 	return ancestorsToWindow(w, r)
 }
 
+// DamageBoundsInWindow is PaintBoundsInWindow for repaint damage: a
+// scroll view that keeps content pixels beyond its viewport (tile cache —
+// OffscreenContentKeeper) does not clip it, so damage to content outside
+// the viewport still reaches the cache. Chromium records raster
+// invalidations the same way: in the layer's own space, unclipped by the
+// scroller's viewport (blink RasterInvalidator → cc InvalidationRegion).
+// For anything but damage (geometry, hit tests) use PaintBoundsInWindow.
+func DamageBoundsInWindow(w Widget) Rect {
+	if w == nil {
+		return Rect{}
+	}
+	return mapToWindow(w, PaintBoundsOf(w), true)
+}
+
+// DamageRectInWindow is RectInWindow for repaint damage (see
+// DamageBoundsInWindow).
+func DamageRectInWindow(w Widget, r Rect) Rect {
+	if w == nil {
+		return Rect{}
+	}
+	if t, ok := w.(PaintTransformer); ok {
+		r = t.PaintTransform().TransformRect(r)
+	}
+	return mapToWindow(w, r, true)
+}
+
+// OffscreenContentKeeper is a clipping container that keeps pixels of its
+// content outside its clip (a tile-cached scroll view): damage there must
+// not be clipped away.
+type OffscreenContentKeeper interface {
+	KeepsOffscreenContent() bool
+}
+
 // ancestorsToWindow carries r, already in w's parent-facing paint space,
 // up through w's ancestors to window coordinates.
-func ancestorsToWindow(w Widget, r Rect) Rect {
+func ancestorsToWindow(w Widget, r Rect) Rect { return mapToWindow(w, r, false) }
+
+// mapToWindow is ancestorsToWindow; damage keeps what an
+// OffscreenContentKeeper's clip would cut.
+func mapToWindow(w Widget, r Rect, damage bool) Rect {
+	return mapToWindowClip(w, r, damage, true)
+}
+
+// UnclippedRectInWindow is RectInWindow without any ancestor's clip: where
+// r would be in the window, visible or not.
+func UnclippedRectInWindow(w Widget, r Rect) Rect {
+	if w == nil {
+		return Rect{}
+	}
+	if t, ok := w.(PaintTransformer); ok {
+		r = t.PaintTransform().TransformRect(r)
+	}
+	return mapToWindowClip(w, r, false, false)
+}
+
+func mapToWindowClip(w Widget, r Rect, damage, clip bool) Rect {
 	for cur := w; cur != nil; cur = cur.Parent() {
 		parent := cur.Parent()
 		if parent == nil {
@@ -241,9 +304,16 @@ func ancestorsToWindow(w Widget, r Rect) Rect {
 		if ct, ok := parent.(ChildPaintTransformer); ok {
 			r = ct.ChildPaintTransform().TransformRect(r)
 		}
-		if clipper, ok := parent.(PaintClipper); ok {
+		if clipper, ok := parent.(PaintClipper); ok && clip && !(damage && keepsOffscreen(parent)) {
 			if clip := clipper.PaintClip(); !clip.IsEmpty() {
 				if r = r.Intersect(clip); r.IsEmpty() {
+					return Rect{}
+				}
+			}
+		}
+		if dc, ok := parent.(DamageClipper); ok && damage && clip {
+			if c := dc.DamageClip(); !c.IsEmpty() {
+				if r = r.Intersect(c); r.IsEmpty() {
 					return Rect{}
 				}
 			}
@@ -253,6 +323,11 @@ func ancestorsToWindow(w Widget, r Rect) Rect {
 		}
 	}
 	return r
+}
+
+func keepsOffscreen(w Widget) bool {
+	k, ok := w.(OffscreenContentKeeper)
+	return ok && k.KeepsOffscreenContent()
 }
 
 // BaseWidget provides default behavior for widgets.
@@ -265,42 +340,36 @@ func ancestorsToWindow(w Widget, r Rect) Rect {
 // should call SetSelf(outer) right after construction. Unset self is
 // treated as "not a subclass, return the embedded widget as-is".
 type BaseWidget struct {
+	// damagedIn is the window damage epoch (+1) in which InvalidateLayout
+	// last damaged this widget's paint bounds.
+	damagedIn uint64
 	// nodeID is the lazily-allocated process-wide identity (see inspect_nodeid.go);
 	// accessed atomically. synthIDs holds the IDs of non-widget nodes this
 	// widget publishes (self-drawn accessible children).
-	nodeID   uint64
-	synthIDs map[string]NodeID
+	nodeID uint64
 
-	id        string
 	rect      Rect
 	style     Style
 	enabled   bool
 	parent    Widget
 	window    *Window
 	self      Widget
-	minSize   Size
-	maxSize   Size // zero = unconstrained on that axis
-	preferred Size // zero = no override on that axis; non-zero replaces Measure on that axis
-	tooltip   string
-	// tooltipKey, when set, resolves the tooltip from the catalog each
-	// time it is shown (tooltip is the fallback).
-	tooltipKey string
-	// axName overrides the widget's accessible name (SetAccessibleName).
-	axName    string
 	cursor    CursorShape // declared pointer shape (CSS `cursor`); see native_cursor.go
 	hasCursor bool        // whether cursor was declared at all
 	// pointerThrough declines pointer targeting so events reach whatever is
 	// behind (CSS pointer-events: none). See event_pointer.go.
 	pointerThrough bool
 	flex           FlexItem
-	grid           GridItem
-	absolute       AbsolutePosition
-	outOfFlow      bool         // taken out of normal flow (CSS position:absolute/fixed)
-	absCB          bool         // establishes a containing block for out-of-flow descendants
-	collapsed      bool         // removed from layout AND paint entirely (CSS display:none)
-	layoutDirty    bool         // only the root's flag is consulted; set via InvalidateLayout
-	measureMemo    measureCache // MeasureChild's memo; see layout_measure_cache.go
-	hooks          *widgetHooks // OnFocus / OnBlur / OnKeyDown; see widget_hooks.go
+	outOfFlow      bool  // taken out of normal flow (CSS position:absolute/fixed)
+	staticPos      Point // where an out-of-flow box would sit in flow (its static position)
+	staticSet      bool
+	viewportPos    ViewportPositioning // CSS position: fixed / sticky (see layout_viewport.go)
+	absCB          bool                // establishes a containing block for out-of-flow descendants
+	collapsed      bool                // removed from layout AND paint entirely (CSS display:none)
+	layoutDirty    bool                // only the root's flag is consulted; set via InvalidateLayout
+	measureMemo    measureCache        // MeasureChild's memo; see layout_measure_cache.go
+	hooks          *widgetHooks        // OnFocus / OnBlur / OnKeyDown; see widget_hooks.go
+	rarep          *widgetRare         // rarely-set fields, allocated on first write; see widget_rare.go
 }
 
 func NewBaseWidget() BaseWidget {
@@ -329,9 +398,9 @@ func (b *BaseWidget) Layout(rect Rect) {
 	if b.self != nil {
 		self = b.self
 	}
-	oldPaint := PaintBoundsInWindow(self)
+	oldPaint, oldRect := DamageBoundsInWindow(self), b.rect
 	b.rect = rect
-	b.window.noteBoundsChange(oldPaint, PaintBoundsInWindow(self))
+	b.window.noteBoundsChange(self, oldRect, oldPaint, DamageBoundsInWindow(self))
 }
 func (b *BaseWidget) Draw(Canvas)       {}
 func (b *BaseWidget) Handle(Event) bool { return false }
@@ -345,26 +414,26 @@ func (b *BaseWidget) Style() *Style {
 }
 func (b *BaseWidget) SetStyle(style Style) {
 	b.assertUIThread("BaseWidget.SetStyle")
-	next := style.Clone()
-	if stylesEqual(b.style, next) {
+	if stylesEqual(&b.style, &style) {
 		return
 	}
+	next := style.Clone()
 	self := Widget(b)
 	if b.self != nil {
 		self = b.self
 	}
-	oldPaint := PaintBoundsInWindow(self)
+	oldPaint := DamageBoundsInWindow(self)
 	layoutEqual := styleLayoutEqual(b.style, next)
 	b.style = next
 	if !layoutEqual {
 		b.InvalidateLayout()
 		if b.window != nil {
-			b.window.InvalidateRect(oldPaint)
+			b.window.InvalidateRectFrom(self, oldPaint)
 		}
 		return
 	}
 	if b.window != nil {
-		b.window.InvalidateRect(oldPaint.Union(PaintBoundsInWindow(self)))
+		b.window.InvalidateRectFrom(self, oldPaint.Union(DamageBoundsInWindow(self)))
 	}
 }
 
@@ -456,10 +525,10 @@ func (b *BaseWidget) SetParent(p Widget) {
 // hover tracker reads it directly, no AttachTooltip call needed.
 func (b *BaseWidget) TooltipText() string {
 	b.assertUIThread("BaseWidget.TooltipText")
-	if b.tooltipKey != "" {
-		return TranslateOr("", b.tooltipKey, b.tooltip, nil)
+	if b.rare().tooltipKey != "" {
+		return TranslateOr("", b.rare().tooltipKey, b.rare().tooltip, nil)
 	}
-	return b.tooltip
+	return b.rare().tooltip
 }
 
 // SetTooltipKey makes the tooltip come from the message catalog, resolved
@@ -467,8 +536,10 @@ func (b *BaseWidget) TooltipText() string {
 // text without a catalog. Pass key "" to go back to SetTooltip's text.
 func (b *BaseWidget) SetTooltipKey(key, fallback string) {
 	b.assertUIThread("BaseWidget.SetTooltipKey")
-	b.tooltipKey = key
-	b.tooltip = fallback
+	if r := b.rare(); r.tooltipKey != key || r.tooltip != fallback {
+		r = b.rareMut()
+		r.tooltipKey, r.tooltip = key, fallback
+	}
 }
 
 // SetAccessibleName overrides the name the AX tree (and agent selectors)
@@ -476,13 +547,15 @@ func (b *BaseWidget) SetTooltipKey(key, fallback string) {
 // visible label is a separate widget. "" restores the widget's own name.
 func (b *BaseWidget) SetAccessibleName(name string) {
 	b.assertUIThread("BaseWidget.SetAccessibleName")
-	b.axName = name
+	if b.rare().axName != name {
+		b.rareMut().axName = name
+	}
 }
 
-func (b *BaseWidget) accessibleNameOverride() string { return b.axName }
+func (b *BaseWidget) accessibleNameOverride() string { return b.rare().axName }
 
 // TooltipKey returns the tooltip's message key, or "".
-func (b *BaseWidget) TooltipKey() string { return b.tooltipKey }
+func (b *BaseWidget) TooltipKey() string { return b.rare().tooltipKey }
 
 // SetTooltip sets (or clears, with "") the hover-tooltip text. The tooltip
 // appears near the cursor when this widget is the topmost hovered node and
@@ -490,7 +563,9 @@ func (b *BaseWidget) TooltipKey() string { return b.tooltipKey }
 // right / bottom edges (see Window.showTooltip).
 func (b *BaseWidget) SetTooltip(text string) {
 	b.assertUIThread("BaseWidget.SetTooltip")
-	b.tooltip = text
+	if b.rare().tooltip != text {
+		b.rareMut().tooltip = text
+	}
 }
 
 // Window returns the window this widget tree is currently attached to.
@@ -524,7 +599,13 @@ func (b *BaseWidget) Invalidate() {
 	if b.self != nil {
 		self = b.self
 	}
-	b.window.InvalidateRect(PaintBoundsInWindow(self))
+	r := DamageBoundsInWindow(self)
+	if debugDamage {
+		b.window.noteDamage(damageLabel(self)+"←"+damageCallerAt(2), r)
+		b.window.damageNoted++
+	}
+	win := b.window
+	win.withDamageSource(self, func() { win.InvalidateRect(r) })
 }
 
 // InvalidateRect marks a widget-local sub-region as dirty: r is in the
@@ -538,7 +619,13 @@ func (b *BaseWidget) InvalidateRect(r Rect) {
 	if b.self != nil {
 		self = b.self
 	}
-	b.window.InvalidateRect(RectInWindow(self, r))
+	wr := DamageRectInWindow(self, r)
+	if debugDamage {
+		b.window.noteDamage(damageLabel(self)+"←"+damageCallerAt(2), wr)
+		b.window.damageNoted++
+	}
+	win := b.window
+	win.withDamageSource(self, func() { win.InvalidateRect(wr) })
 }
 
 // Self returns the outer embedding widget if one has been registered
@@ -618,22 +705,22 @@ func (b *BaseWidget) SetFlex(grow float32) {
 // Deprecated: use GridItemValue, SetGridItem, UpdateGridItem, or SetGridCell.
 func (b *BaseWidget) GridItem() *GridItem {
 	b.assertUIThread("BaseWidget.GridItem")
-	return &b.grid
+	return &b.rareMut().grid
 }
 
 // GridItemValue returns a snapshot of the widget's explicit grid placement.
 func (b *BaseWidget) GridItemValue() GridItem {
 	b.assertUIThread("BaseWidget.GridItemValue")
-	return b.grid
+	return b.rare().grid
 }
 
 // SetGridItem replaces grid placement and invalidates layout when changed.
 func (b *BaseWidget) SetGridItem(item GridItem) {
 	b.assertUIThread("BaseWidget.SetGridItem")
-	if b.grid == item {
+	if b.rare().grid == item {
 		return
 	}
-	b.grid = item
+	b.rareMut().grid = item
 	b.InvalidateLayout()
 }
 
@@ -643,7 +730,7 @@ func (b *BaseWidget) UpdateGridItem(update func(*GridItem)) {
 		return
 	}
 	b.assertUIThread("BaseWidget.UpdateGridItem")
-	next := b.grid
+	next := b.rare().grid
 	update(&next)
 	b.SetGridItem(next)
 }
@@ -659,23 +746,23 @@ func (b *BaseWidget) SetGridCell(col, row int) {
 // UpdateAbsolutePosition.
 func (b *BaseWidget) AbsolutePosition() *AbsolutePosition {
 	b.assertUIThread("BaseWidget.AbsolutePosition")
-	return &b.absolute
+	return &b.rareMut().absolute
 }
 
 // AbsolutePositionValue returns a snapshot of the widget's anchor geometry.
 func (b *BaseWidget) AbsolutePositionValue() AbsolutePosition {
 	b.assertUIThread("BaseWidget.AbsolutePositionValue")
-	return b.absolute
+	return b.rare().absolute
 }
 
 // SetAbsolutePosition replaces anchor geometry and invalidates layout when
 // changed.
 func (b *BaseWidget) SetAbsolutePosition(position AbsolutePosition) {
 	b.assertUIThread("BaseWidget.SetAbsolutePosition")
-	if b.absolute == position {
+	if b.rare().absolute == position {
 		return
 	}
-	b.absolute = position
+	b.rareMut().absolute = position
 	b.InvalidateLayout()
 }
 
@@ -685,7 +772,7 @@ func (b *BaseWidget) UpdateAbsolutePosition(update func(*AbsolutePosition)) {
 		return
 	}
 	b.assertUIThread("BaseWidget.UpdateAbsolutePosition")
-	next := b.absolute
+	next := b.rare().absolute
 	update(&next)
 	b.SetAbsolutePosition(next)
 }
@@ -817,6 +904,25 @@ func (b *BaseWidget) SetOutOfFlow(v bool) {
 	b.InvalidateLayout()
 }
 
+// SetStaticPosition records an out-of-flow widget's static position: the
+// border-box origin it would have had in its parent's flow (CSS 2.1
+// § 10.3.7 / 10.6.4). Container.Layout records it; an axis with no inset
+// (left / right, or top / bottom, both auto) is placed there.
+func (b *BaseWidget) SetStaticPosition(p Point) {
+	b.staticPos, b.staticSet = p, true
+}
+
+// StaticPosition reports the recorded static position.
+func (b *BaseWidget) StaticPosition() (Point, bool) { return b.staticPos, b.staticSet }
+
+// staticPositionOf reads a widget's static position, if it records one.
+func staticPositionOf(w Widget) (Point, bool) {
+	if sp, ok := w.(interface{ StaticPosition() (Point, bool) }); ok {
+		return sp.StaticPosition()
+	}
+	return Point{}, false
+}
+
 // Collapsed reports whether the widget is removed from its parent entirely
 // (CSS display:none): parents skip it when measuring, laying out siblings —
 // so flex/grid gaps don't leave a hole where it stood — and painting. Unlike
@@ -870,14 +976,16 @@ func (b *BaseWidget) SetMinSize(width, height float32) {
 	if height < 0 {
 		height = 0
 	}
-	b.minSize = Size{W: width, H: height}
+	if v := (Size{W: width, H: height}); b.rare().minSize != v {
+		b.rareMut().minSize = v
+	}
 	b.InvalidateLayout()
 }
 
 // MinSize returns the widget's minimum layout size constraint.
 func (b *BaseWidget) MinSize() Size {
 	b.assertUIThread("BaseWidget.MinSize")
-	return b.minSize
+	return b.rare().minSize
 }
 
 // SetMaxSize caps the widget's layout size on either axis. A zero value
@@ -893,7 +1001,9 @@ func (b *BaseWidget) SetMaxSize(width, height float32) {
 	if height < 0 {
 		height = 0
 	}
-	b.maxSize = Size{W: width, H: height}
+	if v := (Size{W: width, H: height}); b.rare().maxSize != v {
+		b.rareMut().maxSize = v
+	}
 	b.InvalidateLayout()
 }
 
@@ -901,7 +1011,7 @@ func (b *BaseWidget) SetMaxSize(width, height float32) {
 // means unconstrained.
 func (b *BaseWidget) MaxSize() Size {
 	b.assertUIThread("BaseWidget.MaxSize")
-	return b.maxSize
+	return b.rare().maxSize
 }
 
 // SetPreferredSize overrides the widget's natural Measure() result on
@@ -920,7 +1030,9 @@ func (b *BaseWidget) SetPreferredSize(width, height float32) {
 	if height < 0 {
 		height = 0
 	}
-	b.preferred = Size{W: width, H: height}
+	if v := (Size{W: width, H: height}); b.rare().preferred != v {
+		b.rareMut().preferred = v
+	}
 	b.InvalidateLayout()
 }
 
@@ -928,7 +1040,7 @@ func (b *BaseWidget) SetPreferredSize(width, height float32) {
 // an axis means "no override; use Measure()".
 func (b *BaseWidget) PreferredSize() Size {
 	b.assertUIThread("BaseWidget.PreferredSize")
-	return b.preferred
+	return b.rare().preferred
 }
 
 // SetFixedWidth pins the widget's width by setting both min and max
@@ -941,8 +1053,8 @@ func (b *BaseWidget) SetFixedWidth(w float32) {
 	if w < 0 {
 		w = 0
 	}
-	b.minSize.W = w
-	b.maxSize.W = w
+	b.rareMut().minSize.W = w
+	b.rareMut().maxSize.W = w
 	b.InvalidateLayout()
 }
 
@@ -953,8 +1065,8 @@ func (b *BaseWidget) SetFixedHeight(h float32) {
 	if h < 0 {
 		h = 0
 	}
-	b.minSize.H = h
-	b.maxSize.H = h
+	b.rareMut().minSize.H = h
+	b.rareMut().maxSize.H = h
 	b.InvalidateLayout()
 }
 
@@ -968,8 +1080,8 @@ func (b *BaseWidget) SetFixedSize(w, h float32) {
 	if h < 0 {
 		h = 0
 	}
-	b.minSize = Size{W: w, H: h}
-	b.maxSize = Size{W: w, H: h}
+	b.rareMut().minSize = Size{W: w, H: h}
+	b.rareMut().maxSize = Size{W: w, H: h}
 	b.InvalidateLayout()
 }
 
@@ -983,14 +1095,16 @@ func (b *BaseWidget) SetFixedSize(w, h float32) {
 // order. Empty IDs are skipped by selector matching entirely.
 func (b *BaseWidget) ID() string {
 	b.assertUIThread("BaseWidget.ID")
-	return b.id
+	return b.rare().id
 }
 
 // SetID assigns a stable identifier. Pass "" to clear. Does not
 // invalidate layout or repaint; IDs are introspection metadata only.
 func (b *BaseWidget) SetID(id string) {
 	b.assertUIThread("BaseWidget.SetID")
-	b.id = id
+	if b.rare().id != id {
+		b.rareMut().id = id
+	}
 }
 
 // InvalidateLayout marks the widget tree as needing a Measure+Layout
@@ -1013,13 +1127,40 @@ func (b *BaseWidget) InvalidateLayout() {
 	b.assertUIThread("BaseWidget.InvalidateLayout")
 	if b.window != nil {
 		b.window.assertNotPainting("InvalidateLayout")
+		// Paint bounds only move in a layout, and a frame consumes the
+		// damage: a repeat before either adds nothing (25,000 appends to
+		// one parent in a script would each re-union its children).
+		if epoch := b.window.damageEpoch + 1; b.damagedIn != epoch {
+			b.damagedIn = epoch
+			self := Widget(b)
+			if b.self != nil {
+				self = b.self
+			}
+			b.window.InvalidateRectFrom(self, DamageBoundsInWindow(self))
+		}
+	}
+	b.markLayoutDirty()
+}
+
+// InvalidateOwnLayout drops this widget's own cached measurements and
+// layout record and repaints it, WITHOUT marking its ancestors: for a
+// parent in the middle of its Layout that changes state this widget's
+// measured size does not depend on, and lays the widget out next (a scroll
+// container learning its content's extent). InvalidateLayout there would
+// wipe the memo of every ancestor mid-pass — they re-measure — and leave
+// their layout records stale, so the next frame laid the whole tree out
+// again.
+func (b *BaseWidget) InvalidateOwnLayout() {
+	b.assertUIThread("BaseWidget.InvalidateOwnLayout")
+	if b.window != nil {
+		b.window.assertNotPainting("InvalidateOwnLayout")
 		self := Widget(b)
 		if b.self != nil {
 			self = b.self
 		}
-		b.window.InvalidateRect(PaintBoundsInWindow(self))
+		b.window.InvalidateRect(DamageBoundsInWindow(self))
 	}
-	b.markLayoutDirty()
+	b.measureMemo.invalidate()
 }
 
 // markLayoutDirty walks up the Parent chain and records layout
@@ -1097,6 +1238,13 @@ func AttachWindowTree(widget Widget, w *Window) {
 
 func attachWindowTree(widget Widget, w *Window) {
 	if aw, ok := widget.(windowAware); ok {
+		if _, st := widget.(SelfTicker); st {
+			var old *Window
+			if o, ok := widget.(interface{ Window() *Window }); ok {
+				old = o.Window()
+			}
+			noteSelfTicker(widget, old, w)
+		}
 		aw.SetWindow(w)
 	}
 	if children, ok := widget.(childLister); ok {

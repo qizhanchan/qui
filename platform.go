@@ -236,6 +236,7 @@ type platformHandler interface {
 	onResize(w, h int)
 	onFramebufferResize(w, h int)
 	onRefresh()
+	onGeometry(w, h, fbW, fbH int)
 	onFileDrop(paths []string, x, y float64)
 	onPreedit(text string, cursor int)
 	onCommitText(text string)

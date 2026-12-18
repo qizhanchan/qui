@@ -74,6 +74,8 @@ type RadioButton struct {
 	// changed the control — a browser's synthetic click. Optional.
 	OnKeyActivate func()
 	spaceArmed    bool // Space went down on this control; its keyup acts
+	// NoPressToggle: a mouse press does not select (see CheckBox).
+	NoPressToggle bool
 
 	// Color knobs — same convention as CheckBox. Zero A on any field
 	// falls back to the raw HTML default (see NewRadioButton).
@@ -278,7 +280,9 @@ func (r *RadioButton) Handle(event Event) bool {
 			r.Invalidate()
 		case EventMouseDown:
 			if r.Bounds().Contains(Point{X: e.X, Y: e.Y}) && e.Button == MouseButtonLeft {
-				r.group.Select(r)
+				if !r.NoPressToggle {
+					r.group.Select(r)
+				}
 				return true
 			}
 		}

@@ -46,9 +46,9 @@ func TestCanvasDrawCallback(t *testing.T) {
 	el.SetCanvasDraw(func(cv qui.Canvas, b qui.Rect) { painted = true })
 	res.Engine.Restyle()
 
-	leaf, ok := el.canvasWidget.(*canvasLeaf)
+	leaf, ok := el.ctl().canvasWidget.(*canvasLeaf)
 	if !ok {
-		t.Fatalf("canvas backing is %T, want *canvasLeaf", el.canvasWidget)
+		t.Fatalf("canvas backing is %T, want *canvasLeaf", el.ctl().canvasWidget)
 	}
 	if leaf.placeholder {
 		t.Error("wired canvas still shows the placeholder leaf")
@@ -71,7 +71,7 @@ func TestCanvasDefaultSize(t *testing.T) {
 	el.SetCanvasDraw(func(cv qui.Canvas, b qui.Rect) {})
 	res.Engine.Restyle()
 
-	leaf := el.canvasWidget.(*canvasLeaf)
+	leaf := el.ctl().canvasWidget.(*canvasLeaf)
 	if got := leaf.Measure(qui.Size{}); got.W != 300 || got.H != 150 {
 		t.Errorf("default canvas measured %vx%v, want 300x150", got.W, got.H)
 	}
@@ -83,9 +83,9 @@ func TestCanvasPlaceholder(t *testing.T) {
 	res := RenderDoc(`<body><canvas id="c"></canvas></body>`, ``, Options{})
 	el := res.ByID["c"].(*El)
 
-	leaf, ok := el.canvasWidget.(*canvasLeaf)
+	leaf, ok := el.ctl().canvasWidget.(*canvasLeaf)
 	if !ok {
-		t.Fatalf("un-wired canvas backing is %T, want *canvasLeaf placeholder", el.canvasWidget)
+		t.Fatalf("un-wired canvas backing is %T, want *canvasLeaf placeholder", el.ctl().canvasWidget)
 	}
 	if !leaf.placeholder {
 		t.Error("un-wired canvas did not use the placeholder leaf")
@@ -108,8 +108,8 @@ func TestCanvasCustomWidget(t *testing.T) {
 	el.SetCanvas(custom)
 	res.Engine.Restyle()
 
-	if el.canvasWidget != qui.Widget(custom) {
-		t.Fatalf("canvas backing is %T, want the custom widget", el.canvasWidget)
+	if el.ctl().canvasWidget != qui.Widget(custom) {
+		t.Fatalf("canvas backing is %T, want the custom widget", el.ctl().canvasWidget)
 	}
 	if custom.Style().Width != 200 || custom.Style().Height != 100 {
 		t.Errorf("custom widget sized %vx%v, want 200x100 from CSS",

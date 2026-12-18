@@ -126,11 +126,11 @@ func TestPopupPaletteFromCSS(t *testing.T) {
 		root.SetElementChildren([]qui.Widget{sel, scroller})
 		return root
 	})
-	s := sel.backing.(*widgets.Select)
+	s := sel.ctl().backing.(*widgets.Select)
 	if s.DropdownColors.Background != (qui.Color{R: 0x10 / 255.0, G: 0x10 / 255.0, B: 0x10 / 255.0, A: 1}) {
 		t.Fatalf("select dropdown ignored --popup-background: %+v", s.DropdownColors.Background)
 	}
-	if scroller.scrollView == nil || scroller.scrollView.BarColors.Thumb != (qui.Color{R: 1, A: 1}) {
+	if scroller.scr().scrollView == nil || scroller.scr().scrollView.BarColors.Thumb != (qui.Color{R: 1, A: 1}) {
 		t.Fatal("scrollbar-color not applied")
 	}
 	if win.TooltipStyle().Background != (qui.Color{R: 0x20 / 255.0, G: 0x20 / 255.0, B: 0x20 / 255.0, A: 1}) {
@@ -208,10 +208,10 @@ func TestScrollbarWidthNoneHidesBar(t *testing.T) {
 		root.SetElementChildren([]qui.Widget{hidden, shown})
 		return root
 	})
-	if hidden.scrollView == nil || !hidden.scrollView.HideBar {
+	if hidden.scr().scrollView == nil || !hidden.scr().scrollView.HideBar {
 		t.Fatal("scrollbar-width: none did not hide the bar")
 	}
-	if shown.scrollView == nil || shown.scrollView.HideBar {
+	if shown.scr().scrollView == nil || shown.scr().scrollView.HideBar {
 		t.Fatal("scrollbar-width: thin must keep the bar")
 	}
 }

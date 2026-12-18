@@ -3,6 +3,8 @@ package gfx
 import (
 	"image"
 	"math"
+	"runtime"
+	"sync"
 )
 
 // ColorFilter transforms every pixel of a source buffer through a
@@ -96,6 +98,46 @@ func InvertColorFilter() MatrixColorFilter {
 // content edge — the composite honors the returned Rect).
 type ImageFilter interface {
 	ApplyImage(src *image.RGBA) *image.RGBA
+}
+
+// InputMargined is an ImageFilter that knows its reach: a pixel of its
+// output depends on input pixels at most InputMargin() device pixels away
+// (in either axis); negative when it cannot tell. A canvas then renders a
+// filtered layer only around what its clip shows — the clip grown by the
+// margin — instead of the whole layer: a small repaint over a large
+// blurred backdrop costs what it covers, as in Chromium, where a filter
+// effect maps its damage through the filter's bounds (cc's
+// FilterOperations::MapRect) instead of re-rendering the render surface.
+type InputMargined interface {
+	InputMargin() int
+}
+
+// FilterGrid is the grid, anchored at a filtered layer's origin, that a
+// partial render of the layer is aligned to: filters that work at reduced
+// resolution (BlurImageFilter) average blocks of up to this size, and a
+// partial render must cut the layer on the same block boundaries as a
+// whole one to produce the same pixels.
+const FilterGrid = 8
+
+// InputMargin implements InputMargined.
+func (f DropShadowImageFilter) InputMargin() int {
+	if f.Color.A <= 0 {
+		return 0
+	}
+	halo := int(math.Ceil(float64(max(f.Blur, 0) * 3)))
+	dx := int(math.Ceil(math.Abs(float64(f.Offset.X))))
+	dy := int(math.Ceil(math.Abs(float64(f.Offset.Y))))
+	return halo + max(dx, dy) + 2*FilterGrid
+}
+
+// InputMargin implements InputMargined: three box passes of the radius,
+// plus the blocks a reduced-resolution blur averages and interpolates.
+func (f BlurImageFilter) InputMargin() int {
+	if f.Radius < 0.5 {
+		return 0
+	}
+	r := int(f.Radius + 0.5)
+	return 3*r + 3*FilterGrid
 }
 
 // DropShadowImageFilter renders a Gaussian-ish drop shadow of the
@@ -288,8 +330,24 @@ func (f BlurImageFilter) ApplyImage(src *image.RGBA) *image.RGBA {
 	}
 	r := int(f.Radius + 0.5)
 	b := src.Bounds()
+	// A wide blur loses nothing to running at reduced resolution: average
+	// k×k blocks, blur with r/k, and upsample bilinearly. A 16px CSS
+	// backdrop blur at 2× (a sticky header's frosted glass, repainted on
+	// every scroll step) costs a sixteenth of the full-resolution passes.
+	if k := blurDownsample(r); k > 1 && b.Dx() >= 2*k && b.Dy() >= 2*k {
+		small := downsampleRGBA(src, k)
+		blurred := BlurImageFilter{Radius: float32(r) / float32(k)}.ApplyImage(small)
+		out := upsampleRGBA(blurred, b, k)
+		if blurred != small {
+			PutRGBA(blurred)
+		}
+		PutRGBA(small)
+		return out
+	}
 	// Ping-pong between two scratch images; src itself is never written.
-	a, c := image.NewRGBA(b), image.NewRGBA(b)
+	// Both are fully written by the first passes; a is scratch only.
+	a, c := GetRGBA(b, false), GetRGBA(b, false)
+	defer PutRGBA(a)
 	boxBlurPass(src, a, r, true)
 	boxBlurPass(a, c, r, false)
 	for pass := 1; pass < 3; pass++ {
@@ -420,4 +478,181 @@ func Clamp255(v float32) uint8 {
 		return 255
 	}
 	return uint8(v)
+}
+
+// blurDownsample is the reduction factor for a box-blur radius r.
+func blurDownsample(r int) int {
+	switch {
+	case r >= 16:
+		return 4
+	case r >= 6:
+		return 2
+	}
+	return 1
+}
+
+// downsampleRGBA averages k×k blocks of src (premultiplied, so a plain
+// mean is correct); a partial block at the right / bottom edge averages
+// the pixels it has. The result's origin is (0, 0).
+func downsampleRGBA(src *image.RGBA, k int) *image.RGBA {
+	b := src.Bounds()
+	w, h := (b.Dx()+k-1)/k, (b.Dy()+k-1)/k
+	dst := GetRGBA(image.Rect(0, 0, w, h), false) // every pixel written
+	for y := 0; y < h; y++ {
+		y0, y1 := b.Min.Y+y*k, min(b.Min.Y+(y+1)*k, b.Max.Y)
+		for x := 0; x < w; x++ {
+			x0, x1 := b.Min.X+x*k, min(b.Min.X+(x+1)*k, b.Max.X)
+			var sum [4]int
+			for sy := y0; sy < y1; sy++ {
+				i := src.PixOffset(x0, sy)
+				for sx := x0; sx < x1; sx++ {
+					sum[0] += int(src.Pix[i])
+					sum[1] += int(src.Pix[i+1])
+					sum[2] += int(src.Pix[i+2])
+					sum[3] += int(src.Pix[i+3])
+					i += 4
+				}
+			}
+			n := (y1 - y0) * (x1 - x0)
+			o := dst.PixOffset(x, y)
+			for ch := 0; ch < 4; ch++ {
+				dst.Pix[o+ch] = uint8((sum[ch] + n/2) / n)
+			}
+		}
+	}
+	return dst
+}
+
+// upsampleRGBA scales small (origin 0,0, one pixel per k×k block of the
+// target) back up to bounds with bilinear filtering between block centers,
+// clamping at the edges.
+func upsampleRGBA(small *image.RGBA, bounds image.Rectangle, k int) *image.RGBA {
+	if k == 2 || k == 4 || k == 8 {
+		return upsampleRGBAFixed(small, bounds, k)
+	}
+	return upsampleRGBAFloat(small, bounds, k)
+}
+
+// upsampleRGBAFixed is upsampleRGBA for a power-of-two k in 8.8 fixed
+// point. The bilinear weights are then multiples of 1/(2k) — exact in 8
+// bits — so every output byte equals the float version's (which a test
+// pins); it runs several times faster, which matters to a backdrop blur
+// repainted on every scroll frame.
+func upsampleRGBAFixed(small *image.RGBA, bounds image.Rectangle, k int) *image.RGBA {
+	dst := GetRGBA(bounds, false) // every pixel written
+	sw, sh := small.Bounds().Dx(), small.Bounds().Dy()
+	w, h := bounds.Dx(), bounds.Dy()
+	// Per target column / row: the two source indexes and the weight of
+	// the second, in 1/256.
+	axis := func(n, sn int) (a, b []int32, t []uint32) {
+		a, b, t = make([]int32, n), make([]int32, n), make([]uint32, n)
+		for i := 0; i < n; i++ {
+			// f = (i + 0.5)/k - 0.5, in units of 1/(2k).
+			f2 := 2*i + 1 - k
+			i0 := f2 / (2 * k)
+			if f2 < 0 {
+				i0 = -1
+			}
+			t[i] = uint32((f2 - i0*2*k) * 256 / (2 * k))
+			a[i], b[i] = int32(clampInt(i0, 0, sn-1)), int32(clampInt(i0+1, 0, sn-1))
+		}
+		return
+	}
+	xa, xb, tx := axis(w, sw)
+	ya, yb, ty := axis(h, sh)
+	sp := small.Pix
+	base := small.PixOffset(small.Rect.Min.X, small.Rect.Min.Y)
+	rows := func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			ra := sp[base+int(ya[y])*small.Stride:]
+			rb := sp[base+int(yb[y])*small.Stride:]
+			wy := ty[y]
+			vy := 256 - wy
+			o := dst.PixOffset(bounds.Min.X, bounds.Min.Y+y)
+			out := dst.Pix[o : o+w*4 : o+w*4]
+			for x := 0; x < w; x++ {
+				pa, pb := int(xa[x])*4, int(xb[x])*4
+				wx := tx[x]
+				vx := 256 - wx
+				a0, a1 := ra[pa:pa+4:pa+4], ra[pb:pb+4:pb+4]
+				b0, b1 := rb[pa:pa+4:pa+4], rb[pb:pb+4:pb+4]
+				d := out[x*4 : x*4+4 : x*4+4]
+				d[0] = uint8(((uint32(a0[0])*vx+uint32(a1[0])*wx)*vy + (uint32(b0[0])*vx+uint32(b1[0])*wx)*wy + 32768) >> 16)
+				d[1] = uint8(((uint32(a0[1])*vx+uint32(a1[1])*wx)*vy + (uint32(b0[1])*vx+uint32(b1[1])*wx)*wy + 32768) >> 16)
+				d[2] = uint8(((uint32(a0[2])*vx+uint32(a1[2])*wx)*vy + (uint32(b0[2])*vx+uint32(b1[2])*wx)*wy + 32768) >> 16)
+				d[3] = uint8(((uint32(a0[3])*vx+uint32(a1[3])*wx)*vy + (uint32(b0[3])*vx+uint32(b1[3])*wx)*wy + 32768) >> 16)
+			}
+		}
+	}
+	// Rows are independent: a large target is filled in parallel bands.
+	ParallelRows(w, h, rows)
+	return dst
+}
+
+// parallelBandPixels is the least work worth a goroutine of its own: a
+// band of this many pixels takes a few hundred microseconds, well over
+// what starting a goroutine and waking a thread for it costs. Bands of 32
+// rows — 0.1 ms each on a sticky header's backdrop, filtered on every
+// scroll frame — spent more in the scheduler than in the filter.
+const parallelBandPixels = 1 << 18
+
+// ParallelRows calls rows(y0, y1) over [0, h) for an image w wide: once
+// when it is small, otherwise in bands run in parallel — as many as there
+// are processors, each at least parallelBandPixels. The bands must be
+// independent.
+func ParallelRows(w, h int, rows func(y0, y1 int)) {
+	n := w * h / parallelBandPixels
+	if p := runtime.GOMAXPROCS(0); n > p {
+		n = p
+	}
+	if n < 2 || h < 2*n {
+		rows(0, h)
+		return
+	}
+	band := (h + n - 1) / n
+	var wg sync.WaitGroup
+	for y := band; y < h; y += band {
+		y0, y1 := y, min(y+band, h)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rows(y0, y1)
+		}()
+	}
+	rows(0, min(band, h)) // the first band on this goroutine
+	wg.Wait()
+}
+
+func upsampleRGBAFloat(small *image.RGBA, bounds image.Rectangle, k int) *image.RGBA {
+	dst := GetRGBA(bounds, false) // every pixel written
+	sw, sh := small.Bounds().Dx(), small.Bounds().Dy()
+	inv := 1 / float32(k)
+	for y := 0; y < bounds.Dy(); y++ {
+		fy := (float32(y)+0.5)*inv - 0.5
+		y0 := int(fy)
+		if fy < 0 {
+			y0 = -1
+		}
+		ty := fy - float32(y0)
+		ya, yb := clampInt(y0, 0, sh-1), clampInt(y0+1, 0, sh-1)
+		o := dst.PixOffset(bounds.Min.X, bounds.Min.Y+y)
+		for x := 0; x < bounds.Dx(); x++ {
+			fx := (float32(x)+0.5)*inv - 0.5
+			x0 := int(fx)
+			if fx < 0 {
+				x0 = -1
+			}
+			tx := fx - float32(x0)
+			xa, xb := clampInt(x0, 0, sw-1), clampInt(x0+1, 0, sw-1)
+			p00, p01 := small.PixOffset(xa, ya), small.PixOffset(xb, ya)
+			p10, p11 := small.PixOffset(xa, yb), small.PixOffset(xb, yb)
+			for ch := 0; ch < 4; ch++ {
+				top := float32(small.Pix[p00+ch])*(1-tx) + float32(small.Pix[p01+ch])*tx
+				bot := float32(small.Pix[p10+ch])*(1-tx) + float32(small.Pix[p11+ch])*tx
+				dst.Pix[o+ch] = uint8(top*(1-ty) + bot*ty + 0.5)
+			}
+			o += 4
+		}
+	}
+	return dst
 }

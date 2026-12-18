@@ -561,13 +561,17 @@ func showContextMenuStyled(window *Window, x, y float32, items []*MenuItem, st m
 	// would overflow the bottom and clamp it horizontally. A right-click
 	// near the bottom edge then shows the full menu growing upward,
 	// matching the VSCode / GoLand result.
-	win := window.Size()
-	natural := list.Measure(Size{W: win.W, H: 1 << 20})
-	top, budget := placeMenuY(win.H, y, y, natural.H)
-	size := list.Measure(Size{W: win.W, H: budget}) // caps + wraps a scroll if needed
-	x = clampMenuX(win.W, x, size.W)
-	popup.showAtSize(window, x, top, size)
-	window.SetFocus(list)
+	// In a popup window of its own (popup_window.go) the room is the
+	// display, so the menu hangs from the click point however short the
+	// window is; as an overlay it is the window.
+	room := popup.room(window, Point{X: x, Y: y})
+	natural := list.Measure(Size{W: room.W, H: 1 << 20})
+	top, budget := placeMenuY(room.H, y-room.Y, y-room.Y, natural.H)
+	size := list.Measure(Size{W: room.W, H: budget}) // caps + wraps a scroll if needed
+	x = room.X + clampMenuX(room.W, x-room.X, size.W)
+	popup.keyFocus = list
+	popup.showAtSize(window, x, room.Y+top, size)
+	popup.focusContent(list)
 	return popup
 }
 
@@ -663,8 +667,8 @@ func showContextMenuForAnchor(window *Window, anchorFn func() Rect, items []*Men
 	if popup == nil {
 		return nil
 	}
-	winSize := window.Size()
-	measureSize := winSize
+	room := popup.room(window, Point{X: anchorFn().X, Y: anchorFn().Y})
+	measureSize := Size{W: room.W, H: room.H}
 	if width > 0 {
 		measureSize.W = width
 	}
@@ -711,7 +715,8 @@ func showMenuBarDropdown(window *Window, anchorFn func() Rect, items []*MenuItem
 	if popup == nil {
 		return nil
 	}
-	size := list.Measure(window.Size())
+	room := popup.room(window, Point{X: anchorFn().X, Y: anchorFn().Y})
+	size := list.Measure(Size{W: room.W, H: room.H})
 	return showAnchoredPopupGap(window, popup, list, anchorFn, size, 0, true, true)
 }
 
@@ -732,7 +737,12 @@ func showAnchoredPopupGap(window *Window, popup *Popup, focus Widget, anchorFn f
 	// menu follow a trigger that moves when the window resizes.
 	place := func(firstShow bool) {
 		anchor := anchorFn()
-		winSize := window.Size()
+		// The room's coordinates are the window's; the placement math runs
+		// in the room's own (origin at its top-left) and maps back.
+		room := popup.room(window, Point{X: anchor.X, Y: anchor.Y})
+		anchor.X -= room.X
+		anchor.Y -= room.Y
+		winSize := Size{W: room.W, H: room.H}
 		s := size
 		var x, y float32
 		if scrollable {
@@ -765,10 +775,15 @@ func showAnchoredPopupGap(window *Window, popup *Popup, focus Widget, anchorFn f
 				lv.style.corners = CornerRadii{}
 			}
 		}
+		x += room.X
+		y += room.Y
 		if firstShow {
+			if focus != nil && takeFocus {
+				popup.keyFocus = focus
+			}
 			popup.showAtSize(window, x, y, s)
 			if focus != nil && takeFocus {
-				window.SetFocus(focus)
+				popup.focusContent(focus)
 			}
 			return
 		}
@@ -803,12 +818,14 @@ func showMenuPopup(window *Window, parent *Popup, closeParent func(), x, y float
 	}
 	// A submenu that would run off the right edge opens to the left of its
 	// parent instead of being slid back over the parent panel.
-	size := MeasureConstrained(list, window.Size())
-	if size.W > 0 && x+size.W > window.Size().W && x-size.W >= 0 {
+	room := popup.room(window, Point{X: x, Y: y})
+	size := MeasureConstrained(list, Size{W: room.W, H: room.H})
+	if size.W > 0 && x+size.W > room.X+room.W && x-size.W >= room.X {
 		x -= size.W
 	}
+	popup.keyFocus = list
 	popup.ShowAt(window, x, y)
-	window.SetFocus(list)
+	popup.focusContent(list)
 	return popup
 }
 
@@ -825,6 +842,21 @@ func buildMenuPopup(window *Window, parent *Popup, items []*MenuItem) (*Popup, *
 // align with its trigger text, distinct selectedBg). The provided style
 // is treated as a starting point; gutter collapse for label-only menus
 // still happens here.
+// menuLabelOffset is where a row's label starts, from the row's left edge
+// (mirrors the left-to-right row layout in the row's Draw).
+func menuLabelOffset(st menuStyle) float32 {
+	cursor := st.leadingSpace
+	if st.labelInset > 0 {
+		cursor = st.labelInset
+	} else if st.gutterW > 0 {
+		cursor += st.gutterW
+	}
+	if st.iconW > 0 {
+		cursor += st.iconW
+	}
+	return cursor
+}
+
 func buildMenuPopupStyled(window *Window, parent *Popup, closeParent func(), items []*MenuItem, st menuStyle) (*Popup, *menuListView) {
 	// Snapshot the incoming style BEFORE the gutter collapse below:
 	// submenus inherit the palette but re-decide their own gutter from
@@ -938,7 +970,7 @@ func buildMenuPopupStyled(window *Window, parent *Popup, closeParent func(), ite
 				// InteractionBoundsOf maps through a scrolling menu's
 				// transform; Bounds() is content-space and opened submenus
 				// at the wrong Y after a scroll.
-				row := InteractionBoundsOf(itemWidgets[idx])
+				row := popup.toOwner(InteractionBoundsOf(itemWidgets[idx]))
 				y := row.Y
 				if subStyle.labelInset > 0 {
 					y -= subStyle.menuPadV
@@ -947,7 +979,7 @@ func buildMenuPopupStyled(window *Window, parent *Popup, closeParent func(), ite
 				// menu's rows stop short of its scrollbar.
 				right := row.X + row.W
 				if list != nil {
-					if lb := list.Bounds(); lb.W > 0 {
+					if lb := popup.toOwner(list.Bounds()); lb.W > 0 {
 						right = lb.X + lb.W
 					}
 				}
@@ -1012,7 +1044,7 @@ func buildMenuPopupStyled(window *Window, parent *Popup, closeParent func(), ite
 			// transform away from window space); the aim test compares
 			// against overlay bounds, so map out.
 			if row != nil {
-				p = LocalPointToWindow(row, p)
+				p = popup.toOwnerPoint(LocalPointToWindow(row, p))
 			}
 			pointer, movedAt = p, time.Now()
 			if openSub != nil && openSubIdx == idx {
@@ -1042,7 +1074,7 @@ func buildMenuPopupStyled(window *Window, parent *Popup, closeParent func(), ite
 				// arrive or come to rest.
 				if MenuHoverDelay > 0 && openSub != nil && aimSet &&
 					time.Since(movedAt) < MenuHoverDelay &&
-					menuAiming(aimFrom, pointer, openSub.Bounds()) {
+					menuAiming(aimFrom, pointer, openSub.OwnerBounds()) {
 					afterMenuHoverDelay(window, settle)
 					return
 				}
@@ -1742,15 +1774,18 @@ func (v *menuSeparatorView) Draw(canvas Canvas) {
 // popup, Left closes a submenu, Right opens one.
 type menuListView struct {
 	BaseWidget
-	content    *Container
-	scroll     *ScrollView // non-nil when the list is taller than the window
-	items      []*MenuItem
-	rows       []Widget // parallel to items; see buildMenuPopupStyled
-	focused    int
-	closeChain func()
-	closeSelf  func()
-	isSub      bool
-	style      menuStyle
+	// nativeShadow: the menu is in a popup window of its own, whose native
+	// shadow stands in for the elevation it paints as an overlay.
+	nativeShadow bool
+	content      *Container
+	scroll       *ScrollView // non-nil when the list is taller than the window
+	items        []*MenuItem
+	rows         []Widget // parallel to items; see buildMenuPopupStyled
+	focused      int
+	closeChain   func()
+	closeSelf    func()
+	isSub        bool
+	style        menuStyle
 }
 
 // menuViewportMargin is the space kept clear above and below a menu that has
@@ -1966,7 +2001,9 @@ func (lv *menuListView) Draw(canvas Canvas) {
 	if lv.content == nil {
 		return
 	}
-	if lv.style.elevation > 0 {
+	if lv.nativeShadow {
+		// The window edge would cut the shadow off, leaving its corners.
+	} else if lv.style.elevation > 0 {
 		DrawElevation(canvas, lv.Bounds(), lv.style.radius, lv.style.elevation)
 	} else if lv.style.shadow != (ElevationSpec{}) {
 		canvas.DrawShadow(lv.Bounds(), lv.style.radius, lv.style.shadow, CurrentTheme().Shadow)
@@ -2543,3 +2580,6 @@ func registerItems(reg *AcceleratorRegistry, items []*MenuItem, parentEnabled fu
 		}
 	}
 }
+
+// SetNativeShadow implements nativeShadowed.
+func (lv *menuListView) SetNativeShadow(on bool) { lv.nativeShadow = on }

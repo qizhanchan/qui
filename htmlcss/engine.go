@@ -40,10 +40,11 @@ func Render(htmlSrc, cssSrc string, opts Options) qui.Widget {
 // RenderResult). Use it when you need to locate specific HTML elements'
 // widgets — e.g. to drive them in tests or wire extra behavior.
 func RenderDoc(htmlSrc, cssSrc string, opts Options) RenderResult {
-	dom := ParseHTML(htmlSrc)
+	dom := parseHTML(htmlSrc, opts.ScriptDOM)
 	css := cssSrc
-	if embedded := collectStyleText(dom); embedded != "" {
-		css = css + "\n" + embedded
+	styleTexts := collectStyleTexts(dom)
+	if len(styleTexts) > 0 {
+		css = css + "\n" + strings.Join(styleTexts, "\n") + "\n"
 	}
 	vw := float32(defaultViewportWidth)
 	if opts.ViewportWidth > 0 {
@@ -51,15 +52,41 @@ func RenderDoc(htmlSrc, cssSrc string, opts Options) RenderResult {
 	} else if opts.Window != nil {
 		vw = opts.Window.Size().W
 	}
-	eng := NewStyleEngineViewport(css, vw)
+	if opts.Window != nil {
+		SetDevicePixelRatio(opts.Window.DevicePixelRatio())
+	}
+	// Each <style> is a sheet of its own for the parse cache; css stays the
+	// document's whole text, as SetCSS / SetCSSSheets compare against it.
+	eng := newStyleEngineParts(css, append([]string{cssSrc}, styleTexts...), viewportSize{vw, opts.ViewportHeight})
 	eng.opts = opts
+	if opts.Window != nil {
+		eng.ownerWin.Store(opts.Window)
+	}
+	if opts.Web {
+		eng.web = true
+	}
+	eng.sheet.FontFamilies = opts.FontFamilies
 
 	body := findTag(dom, "body")
+	if opts.DocumentRoot {
+		// A browser document: <html> is the root box (it carries the page
+		// background and owns body's margins), <head> is skipped.
+		body = findTag(dom, "html")
+	}
 	if body == nil {
 		body = dom
 	}
-	styles := resolveStyles(dom, eng.sheet)
+	// The static build prunes display:none subtrees using a first cascade
+	// of the DOM. A browser document skips that pass — its Restyle below
+	// is the one cascade, and hidden subtrees cost little next to running
+	// every selector against every element twice.
+	var styles map[*Node]*ComputedStyle
+	if !opts.DocumentRoot {
+		styles = resolveStyles(dom, eng.sheet)
+	}
+	eng.allowDeclarative = true
 	root := eng.buildStaticEl(body, styles)
+	eng.allowDeclarative = false
 	if root == nil {
 		// Empty document → an empty block element so the window has a root.
 		root = eng.NewEl("body")
@@ -99,20 +126,32 @@ func RenderFiles(htmlPath, cssPath string, opts Options) (qui.Widget, error) {
 // collectStyleText concatenates the text content of every <style>
 // element in the document.
 func collectStyleText(root *Node) string {
-	var sb strings.Builder
+	texts := collectStyleTexts(root)
+	if len(texts) == 0 {
+		return ""
+	}
+	return strings.Join(texts, "\n") + "\n"
+}
+
+// collectStyleTexts lists the text of every <style> in document order
+// (inert <template> content left out).
+func collectStyleTexts(root *Node) []string {
+	var out []string
 	var walk func(*Node)
 	walk = func(n *Node) {
 		if n.isElement("style") {
-			sb.WriteString(textContent(n))
-			sb.WriteByte('\n')
+			out = append(out, textContent(n))
 			return
+		}
+		if n.isElement("template") {
+			return // inert content: its styles apply only once a script clones it in
 		}
 		for _, c := range n.Children {
 			walk(c)
 		}
 	}
 	walk(root)
-	return sb.String()
+	return out
 }
 
 func dirOf(path string) string {

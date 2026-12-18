@@ -251,3 +251,24 @@ func (s *SequenceHeader) supported() error {
 	}
 	return nil
 }
+
+// CodecConfigurationRecord returns the av1C box payload for this sequence
+// (AV1-ISOBMFF §2.3.3) followed by configOBUs: what VideoToolbox's
+// format description carries.
+func (s *SequenceHeader) CodecConfigurationRecord(configOBUs []byte) []byte {
+	b := make([]byte, 4, 4+len(configOBUs))
+	b[0] = 0x81 // marker, version 1
+	b[1] = byte(s.Profile&7)<<5 | byte(s.opLevel[0]&31)
+	var hi, twelve, mono byte
+	if s.BitDepth > 8 {
+		hi = 1
+	}
+	if s.BitDepth == 12 {
+		twelve = 1
+	}
+	if s.MonoChrome {
+		mono = 1
+	}
+	b[2] = byte(s.opTier[0]&1)<<7 | hi<<6 | twelve<<5 | mono<<4 | byte(s.SubX&1)<<3 | byte(s.SubY&1)<<2 | byte(s.ChromaSamplePos&3)
+	return append(b, configOBUs...)
+}

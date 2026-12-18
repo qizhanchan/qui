@@ -80,13 +80,13 @@ func newControlFixture(t *testing.T, row string) *controlFixture {
 	eng.Restyle()
 	root.Layout(qui.Rect{W: 400, H: 200})
 	el.ensureBacking()
-	if el.backing == nil {
+	if el.ctl().backing == nil {
 		t.Fatalf("%s: no backing control", row)
 	}
 
 	b := el.Bounds()
 	f := &controlFixture{el: el, win: win, pt: qui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}, state: map[string]func() string{}}
-	switch w := el.backing.(type) {
+	switch w := el.ctl().backing.(type) {
 	case *widgets.Input:
 		// Caret at the end, press near the left edge: the press moves it.
 		f.pt.X = b.X + 6
@@ -121,9 +121,9 @@ func newControlFixture(t *testing.T, row string) *controlFixture {
 		f.state["keydown"] = v
 		f.state["pointerdown"] = v
 	default:
-		t.Fatalf("%s: unexpected backing %T", row, el.backing)
+		t.Fatalf("%s: unexpected backing %T", row, el.ctl().backing)
 	}
-	win.SetFocus(el.backing)
+	win.SetFocus(el.ctl().backing)
 	return f
 }
 

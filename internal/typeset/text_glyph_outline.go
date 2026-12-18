@@ -3,15 +3,54 @@ package typeset
 import (
 	"sort"
 
-	gtfont "github.com/go-text/typesetting/font"
-	gtot "github.com/go-text/typesetting/font/opentype"
-	"github.com/go-text/typesetting/shaping"
+	gtfont "github.com/qizhanchan/qui/third_party/typesetting/font"
+	gtot "github.com/qizhanchan/qui/third_party/typesetting/font/opentype"
+	"github.com/qizhanchan/qui/third_party/typesetting/shaping"
 
 	"github.com/qizhanchan/qui/internal/gfx"
 )
 
 type shapedLineCanvas interface {
 	DrawShapedLine(line *ShapedLine, rect gfx.Rect, color gfx.Color, fontSpec gfx.Font)
+}
+
+// CSS text layout supplies its baseline explicitly; native controls may
+// continue to center glyphs inside a field through DrawShapedLine.
+type baselineLineCanvas interface {
+	DrawShapedLineAtBaseline(*ShapedLine, float32, float32, gfx.Color, gfx.Font)
+}
+
+// asShapedCanvas / asBaselineCanvas find the optional shaped-line drawing
+// interfaces on canvas or on a canvas it wraps (gfx.CanvasWrapper): a page
+// window draws its content through probe wrappers, and missing the
+// baseline route there put text with a line-height smaller than its glyph
+// box ~3px too high (stripe.com's nav).
+func asShapedCanvas(canvas gfx.Canvas) (shapedLineCanvas, bool) {
+	for i := 0; canvas != nil && i < 8; i++ {
+		if c, ok := canvas.(shapedLineCanvas); ok {
+			return c, true
+		}
+		w, ok := canvas.(gfx.CanvasWrapper)
+		if !ok {
+			break
+		}
+		canvas = w.UnwrapCanvas()
+	}
+	return nil, false
+}
+
+func asBaselineCanvas(canvas gfx.Canvas) (baselineLineCanvas, bool) {
+	for i := 0; canvas != nil && i < 8; i++ {
+		if c, ok := canvas.(baselineLineCanvas); ok {
+			return c, true
+		}
+		w, ok := canvas.(gfx.CanvasWrapper)
+		if !ok {
+			break
+		}
+		canvas = w.UnwrapCanvas()
+	}
+	return nil, false
 }
 
 func ShapedLineCapHeight(fontSpec gfx.Font) float32 {
@@ -43,10 +82,11 @@ func AppendGlyphOutline(path *gfx.Path, run *shaping.Output, glyph shaping.Glyph
 	scale := FixedToPx(run.Size) / float32(run.Face.Upem())
 	originX := penX + FixedToPx(glyph.XOffset)
 	originY := baseline - FixedToPx(glyph.YOffset)
+	slant := SyntheticItalic(run.Face, fontSpec)
 	point := func(p gtot.SegmentPoint) (float32, float32) {
 		x := originX + p.X*scale
 		y := originY - p.Y*scale
-		if fontSpec.Italic {
+		if slant {
 			x += p.Y * scale * ItalicFallbackShearFactor
 		}
 		return x, y

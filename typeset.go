@@ -20,6 +20,10 @@ type (
 	// the text color, as a solid line, at the auto (font-derived) thickness — so
 	// callers that don't set it keep the historical behavior.
 	DecorationPaint = typeset.DecorationPaint
+	// AppliedDecoration is one decorating box's lines and paint.
+	AppliedDecoration = typeset.AppliedDecoration
+	// AppliedDecorations are the decorations applied to text, outermost first.
+	AppliedDecorations = typeset.AppliedDecorations
 
 	// EmojiProvider returns a rasterized RGBA bitmap for the given emoji
 	// sequence at approximately the given font size. The sequence is a
@@ -57,6 +61,9 @@ type (
 
 	// InlineLayoutOptions configures line breaking and placement.
 	InlineLayoutOptions = typeset.InlineLayoutOptions
+	// InlineTokenCache keeps a run's tokenization between layouts
+	// (InlineLayoutOptions.Tokens).
+	InlineTokenCache = typeset.InlineTokenCache
 
 	// InlineLine is one laid-out line of an inline layout.
 	InlineLine = typeset.InlineLine
@@ -166,9 +173,15 @@ const (
 	// InlineMiddle centers the box vertically on the baseline (CSS
 	// vertical-align: middle, approximated as baseline-centered).
 	InlineMiddle = typeset.InlineMiddle
+	// InlineBaselineMiddle centers the box exactly on the baseline.
+	InlineBaselineMiddle = typeset.InlineBaselineMiddle
 
 	// InlineTop / InlineBottom align the box to the line box top / bottom.
 	InlineTop = typeset.InlineTop
+	// InlineTextTop / InlineTextBottom align the box to the parent's
+	// content area (vertical-align: text-top / text-bottom).
+	InlineTextTop    = typeset.InlineTextTop
+	InlineTextBottom = typeset.InlineTextBottom
 
 	// TabCenter centres the run between this tab and the next one (or the
 	// end of the line) on the stop.
@@ -293,6 +306,27 @@ func EmojiClusterEnd(runes []rune, start int) int { return typeset.EmojiClusterE
 // default — an unknown name would silently render as the default anyway.
 func FontFamilyRegistered(name string) bool { return typeset.FontFamilyRegistered(name) }
 
+// SetFontFamilySegments declares the families holding family's other
+// unicode-range segments (a web font split by @font-face unicode-range):
+// they follow family in every font chain that uses it.
+func SetFontFamilySegments(family string, segments []string) {
+	typeset.SetFontFamilySegments(family, segments)
+}
+
+// EnableSystemFonts makes family names the app never registered resolve
+// to fonts installed on the machine (every weight and style of the
+// family is registered on first use). Off by default: an app renders
+// exactly the fonts it registered. A browser turns it on.
+func EnableSystemFonts(on bool) { typeset.EnableSystemFonts(on) }
+
+// PreloadSystemFontIndex scans (or loads the cached index of) installed
+// fonts now — call it at startup, off the UI thread, to keep the first
+// lookup instant.
+func PreloadSystemFontIndex() { typeset.PreloadSystemFontIndex() }
+
+// SystemFontFamilyInstalled reports whether family is installed.
+func SystemFontFamilyInstalled(family string) bool { return typeset.SystemFontFamilyInstalled(family) }
+
 // FontRegistryGeneration returns a counter that changes every time the font
 // registry is mutated (SetDefaultFont, fallback registration, a GL renderer
 // reset). Cheap enough to read on every cache lookup.
@@ -334,6 +368,19 @@ func LoadFontFromFile(path string) error { return typeset.LoadFontFromFile(path)
 // LoadFontVariantFromBytes registers a variant from in-memory font data.
 func LoadFontVariantFromBytes(family string, weight FontWeight, italic bool, data []byte) error {
 	return typeset.LoadFontVariantFromBytes(family, weight, italic, data)
+}
+
+// LoadFontVariantsFromBytes registers one font (parsed once) under several
+// weights of a family — a variable font serving a CSS font-weight range.
+func LoadFontVariantsFromBytes(family string, weights []FontWeight, italic bool, data []byte) error {
+	return typeset.LoadFontVariantsFromBytes(family, weights, italic, data)
+}
+
+// LoadFontVariantsWidthFromBytes registers one font under several weights
+// of a family at a font-stretch width range in percent (an @font-face
+// with a font-stretch descriptor); matching prefers the closest width.
+func LoadFontVariantsWidthFromBytes(family string, weights []FontWeight, italic bool, lo, hi float32, data []byte) error {
+	return typeset.LoadFontVariantsWidthFromBytes(family, weights, italic, lo, hi, data)
 }
 
 // LoadFontVariantFromFile registers a family variant straight from a font
@@ -401,7 +448,7 @@ func SetDefaultFontFeatures(features ...string) {
 	if !typeset.SetDefaultFontFeatures(features) {
 		return
 	}
-	for _, w := range LiveWindows() {
+	for _, w := range allLiveWindows() {
 		w.PostJob(func() {
 			w.InvalidateLayout()
 			w.Invalidate()
@@ -477,3 +524,27 @@ func TextXHeightCenterY(rect Rect, fontSpec Font) float32 {
 }
 
 func ToPoints(px float32) float32 { return typeset.ToPoints(px) }
+
+// TextOutline shapes text as one line and returns its glyph outlines with
+// the pen starting at (x, baseline), and the line's advance. Glyphs
+// without outlines (color emoji) are skipped but keep their advance.
+func TextOutline(text string, font Font, x, baseline float32) (*Path, float32) {
+	return typeset.TextOutline(text, font, x, baseline)
+}
+
+// FontVerticalMetrics is font's ascent and descent in pixels, both positive.
+func FontVerticalMetrics(font Font) (ascent, descent float32) {
+	return typeset.FontVerticalMetrics(font)
+}
+
+// FontMetricsFor returns the font's vertical metrics in 26.6 fixed-point units.
+func FontMetricsFor(spec Font) font.Metrics { return typeset.FontMetricsFor(spec) }
+
+// SetWebFontMetrics enables browser-specific platform font metrics.
+func SetWebFontMetrics(on bool) { typeset.SetWebFontMetrics(on) }
+
+// CSSInlineMetrics returns a browser inline line's ascent and descent,
+// including the leading on each side of the baseline.
+func CSSInlineMetrics(f Font, scale float32) (float32, float32) {
+	return typeset.CSSInlineMetrics(f, scale)
+}

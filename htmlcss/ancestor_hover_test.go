@@ -37,14 +37,14 @@ func TestAncestorHoverRevealsAndHidesDescendant(t *testing.T) {
 	// the hover trigger, and registered with the engine so the row's hover
 	// boundary invalidates the dependents.
 	for _, dep := range []*El{delEl, txtEl} {
-		if len(dep.stateTriggers) != 1 || dep.stateTriggers[0].el != rowEl || !dep.stateTriggers[0].hover {
+		if len(dep.lay().stateTriggers) != 1 || dep.lay().stateTriggers[0].el != rowEl || !dep.lay().stateTriggers[0].hover {
 			t.Errorf("%s stateTriggers = %+v, want exactly the .row as a hover trigger",
-				dep.attrs["class"], dep.stateTriggers)
+				dep.attrs["class"], dep.lay().stateTriggers)
 		}
 	}
 	eng := delEl.engine
-	if eng == nil || !eng.stateDeps[rowEl][delEl] || !eng.stateDeps[rowEl][txtEl] {
-		t.Error("engine.stateDeps[row] missing del/txt — row's hover boundary won't repaint them")
+	if eng == nil || !rowEl.lay().stateDependents[delEl] || !rowEl.lay().stateDependents[txtEl] {
+		t.Error("row.stateDependents missing del/txt — row's hover boundary won't repaint them")
 	}
 
 	root.Layout(qui.Rect{X: 0, Y: 0, W: 200, H: 40})
@@ -109,8 +109,8 @@ func TestSelfHoverNotTriggeredByAncestor(t *testing.T) {
 		t.Fatalf("missing els: row=%v btn=%v", rowEl, btnEl)
 	}
 	// No ancestor-hover dependency → no trigger links recorded.
-	if len(btnEl.stateTriggers) != 0 {
-		t.Errorf("btn.stateTriggers = %+v for a self-:hover-only sheet (over-linking)", btnEl.stateTriggers)
+	if len(btnEl.lay().stateTriggers) != 0 {
+		t.Errorf("btn.stateTriggers = %+v for a self-:hover-only sheet (over-linking)", btnEl.lay().stateTriggers)
 	}
 
 	root.Layout(qui.Rect{X: 0, Y: 0, W: 200, H: 40})

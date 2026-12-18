@@ -1,6 +1,7 @@
 package widgets
 
 import (
+	"math"
 	"strings"
 	"time"
 	"unicode"
@@ -49,6 +50,12 @@ const (
 //	    func(idx int, value string) { log.Println("picked:", value) })
 //	cb.SelectedIdx = 1  // pre-select "1x"
 type Select struct {
+	// WebMetrics enables browser geometry for the raw HTML trigger.
+	WebMetrics bool
+	// NoAppearance removes the platform arrow and extra native theme sizing
+	// for CSS appearance:none; the control still opens its option popup.
+	NoAppearance     bool
+	BackgroundShader func(Rect) Shader
 	BaseWidget
 	Items []string
 	// ItemDisabled marks unselectable options, parallel to Items (a shorter
@@ -61,6 +68,9 @@ type Select struct {
 	// as an HTTP-method picker.
 	ItemColors  []Color
 	SelectedIdx int
+	// AlignSelected opens a raw-HTML select's list with the selected option
+	// over the field (a macOS pop-up button) instead of below it.
+	AlignSelected bool
 	// Label is the floating label — rests in the content area at
 	// body-large size when the field is unselected + unfocused, floats up
 	// to body-small when selected or focused. Outlined variant cuts a
@@ -432,6 +442,13 @@ func (cb *Select) native() bool {
 // case the text starts at border + padding-left and the arrow sits
 // border + padding-right in (never tighter than the UA gap).
 func (cb *Select) nativeInsets() (lead, trail, arrowGap float32) {
+	if cb.NoAppearance {
+		st := &cb.States.Base
+		return st.Padding.Left + st.BorderSize + st.BorderWidths.Left, st.Padding.Right + st.BorderSize + st.BorderWidths.Right, 0
+	}
+	if cb.WebMetrics && cb.States.Base.Padding == (Insets{}) {
+		return 2, 16, 4
+	}
 	pad, ok := nativeBoxPadding(&cb.States.Base)
 	if !ok {
 		return htmlSelLeadPad, htmlSelTrailPad, htmlSelArrowGap
@@ -802,6 +819,14 @@ func (cb *Select) Measure(available Size) Size {
 			width = available.W
 		}
 		height := htmlControlHeight
+		if cb.WebMetrics {
+			height = webControlHeight(&cb.States.Base, cb.States.Base.Padding)
+			if !cb.NoAppearance {
+				height += 2
+			}
+			width = float32(math.Ceil(float64(width)))
+			return Size{W: width, H: height}
+		}
 		if pad, ok := nativeBoxPadding(&cb.States.Base); ok {
 			height = nativePaddedHeight(&cb.States.Base, pad)
 		}
@@ -842,6 +867,11 @@ func (cb *Select) Draw(canvas Canvas) {
 	// stays transparent so its border does the work.
 	if cb.Variant != SelectOutlined && style.Background.A > 0 {
 		canvas.FillRoundedRect(b, radius, style.Background)
+	}
+	if cb.BackgroundShader != nil {
+		if shader := cb.BackgroundShader(b); shader != nil {
+			canvas.DrawShape(ShapeRRect{Rect: b, Radius: radius}, Paint{Shader: shader, AntiAlias: true})
+		}
 	}
 
 	accent := style.Border
@@ -940,6 +970,9 @@ func (cb *Select) Draw(canvas Canvas) {
 // pyramid built from FillRect rows — same "no path rendering" tradeoff
 // as TreeView's chevron, but exact spec geometry (10×5 inside 24×24).
 func (cb *Select) drawChevron(canvas Canvas, field Rect, color Color) {
+	if cb.NoAppearance {
+		return
+	}
 	theme := CurrentTheme()
 	if cb.native() {
 		cb.drawNativeChevron(canvas, field)
@@ -1143,8 +1176,9 @@ func (cb *Select) openDropdown() {
 	popup.ClickThrough = true
 	// Measure against the window width so rows report their intrinsic text
 	// width (rather than being constrained — and clipped — to the trigger).
-	winW := w.Size().W
-	size := list.Measure(Size{W: winW, H: w.Size().H})
+	room := popup.room(w, Point{X: InteractionBoundsOf(cb).X, Y: InteractionBoundsOf(cb).Y})
+	winW := room.W
+	size := list.Measure(Size{W: winW, H: room.H})
 	if cb.native() {
 		// Raw-HTML <select>: widen the dropdown to fit the widest option
 		// (e.g. full font names like "Times New Roman") like a browser does,
@@ -1166,8 +1200,17 @@ func (cb *Select) openDropdown() {
 	// The select keeps keyboard focus while its list is open (as in a
 	// browser: document.activeElement stays the <select>) and forwards the
 	// list's navigation keys from Handle.
+	// The list stays where it opened: the page under it does not scroll.
+	popup.BlockScroll = true
 	if showAnchoredPopupGap(w, popup, list, func() Rect { return InteractionBoundsOf(cb) }, size, 2, false, false) == nil {
 		return
+	}
+	if cb.AlignSelected && cb.native() {
+		// Placed over the field at once — the list never visibly moves.
+		// The opening press's release still belongs to the field
+		// (Popup.Opener), so its click completes underneath.
+		popup.Opener = cb
+		cb.alignSelectedRow(popup, list, selRow)
 	}
 	cb.list = list
 	// Open on the current option, as a browser does: Enter keeps it,
@@ -1188,6 +1231,27 @@ func (cb *Select) openDropdown() {
 	if cb.OnOpen != nil {
 		cb.OnOpen()
 	}
+}
+
+// alignSelectedRow moves an open list so its selected row lies over the
+// field, its text where the field's text is — a macOS pop-up button (and
+// Chrome's <select> there). A list that does not fit the window, and so
+// scrolls, keeps its anchored placement.
+func (cb *Select) alignSelectedRow(popup *Popup, list *menuListView, row int) {
+	w := cb.Window()
+	if w == nil || popup.Scrolls() || list.scroll != nil || row < 0 || row >= len(list.rows) || list.rows[row] == nil {
+		return
+	}
+	anchor := InteractionBoundsOf(cb)
+	pb := popup.Bounds() // the rows' space: the popup's own window, if it has one
+	rb := list.rows[row].Bounds()
+	y := anchor.Y + anchor.H/2 - (rb.Y - pb.Y) - rb.H/2
+	lead, _, _ := cb.nativeInsets()
+	x := anchor.X + lead - (rb.X - pb.X + menuLabelOffset(list.style))
+	room := popup.room(w, Point{X: anchor.X, Y: anchor.Y})
+	y = max(min(y, room.Y+room.H-pb.H-popupEdge), room.Y+popupEdge)
+	x = max(min(x, room.X+room.W-pb.W-popupEdge), room.X+popupEdge)
+	popup.RelayoutAt(x, y, Size{W: pb.W, H: pb.H})
 }
 
 func (cb *Select) closeDropdown() {
@@ -1273,4 +1337,17 @@ func (cb *Select) selectIndex(idx int) {
 	if cb.OnOptionChange != nil && idx >= 0 {
 		cb.OnOptionChange(idx, cb.option(idx))
 	}
+}
+
+// InlineBaseline aligns the selected label with surrounding CSS text.
+func (cb *Select) InlineBaseline() float32 {
+	if cb.WebMetrics {
+		if cb.NoAppearance {
+			st := &cb.States.Base
+			above, _ := CSSInlineMetrics(st.Font, st.LineHeight)
+			return above + st.Padding.Top + st.BorderSize + st.BorderWidths.Top
+		}
+		return webControlBaseline(&cb.States.Base, cb.States.Base.Padding) + 1
+	}
+	return 0
 }

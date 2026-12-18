@@ -25,7 +25,7 @@ func TestOutlineNoneDropsNativeFocusRing(t *testing.T) {
 	input := func(id string) *widgets.Input {
 		el := res.ByID[id].(*El)
 		el.ensureBacking()
-		return el.backing.(*widgets.Input)
+		return el.ctl().backing.(*widgets.Input)
 	}
 
 	// Without outline:none the native ring stays (a color-only :focus rule

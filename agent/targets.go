@@ -29,10 +29,19 @@ func hostOf(ctx *qui.ProtocolContext) (*Server, *session) {
 
 type targetInfo struct {
 	TargetID string `json:"targetId"`
-	Type     string `json:"type" desc:"page (a window)"`
+	Type     string `json:"type" desc:"page: a window, or a page window (a page thread's window shown in a PageView — parentId names the window showing it)"`
 	Title    string `json:"title"`
 	URL      string `json:"url"`
 	Attached bool   `json:"attached"`
+	// qui extensions: the page-window tree (RFC 0008 §3.2).
+	ParentID     string        `json:"parentId,omitempty" desc:"qui: for a page window, the window whose PageView shows it"`
+	ChildTargets []childTarget `json:"childTargets,omitempty" desc:"qui: page windows shown in this window; active = on screen now (not a background tab)"`
+	Default      bool          `json:"default,omitempty" desc:"qui: the target a call without one goes to"`
+}
+
+type childTarget struct {
+	TargetID string `json:"targetId"`
+	Active   bool   `json:"active"`
 }
 
 func infoFor(s *Server, w *qui.Window) targetInfo {
@@ -44,7 +53,23 @@ func infoFor(s *Server, w *qui.Window) targetInfo {
 			break
 		}
 	}
-	return targetInfo{TargetID: id, Type: "page", Title: w.Title(), URL: "qui://" + id, Attached: attached}
+	ti := w.TargetInfo()
+	info := targetInfo{TargetID: id, Type: "page", Title: ti.Title, URL: ti.URL, Attached: attached}
+	if info.URL == "" {
+		info.URL = "qui://" + id
+	}
+	if host, _ := w.EmbeddingWindow(); host != nil {
+		info.ParentID = host.TargetID()
+	}
+	for _, p := range qui.PageWindows() {
+		if host, shown := p.EmbeddingWindow(); host == w {
+			info.ChildTargets = append(info.ChildTargets, childTarget{TargetID: p.TargetID(), Active: shown})
+		}
+	}
+	if d, err := s.windowFor(&session{server: s}, ""); err == nil && d == w {
+		info.Default = true
+	}
+	return info
 }
 
 // announceTarget buffers a Target lifecycle event and sends it to the
@@ -123,6 +148,9 @@ func targetDomain() qui.ProtocolDomain {
 					s, _ := hostOf(ctx)
 					out := targetInfosResult{TargetInfos: []targetInfo{}}
 					for _, w := range s.windows() {
+						out.TargetInfos = append(out.TargetInfos, infoFor(s, w))
+					}
+					for _, w := range qui.PageWindows() {
 						out.TargetInfos = append(out.TargetInfos, infoFor(s, w))
 					}
 					return out, nil

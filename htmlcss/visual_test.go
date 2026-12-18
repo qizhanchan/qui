@@ -53,7 +53,7 @@ func TestBackgroundImageURLSetsShader(t *testing.T) {
 	css := `#hero { background-image: url(` + tinyPNGDataURI(t) + `); }`
 	res := RenderDoc(`<body><div id="hero">x</div></body>`, css, Options{})
 	el := res.ByID["hero"].(*El)
-	if el.bgImg == nil {
+	if el.media().bgImg == nil {
 		t.Fatal("background-image url() should load an image")
 	}
 	if el.Box.BackgroundShader == nil {
@@ -71,12 +71,12 @@ func TestParseTransformSkewMatrixOrigin(t *testing.T) {
 	if ts, ok := parseTransform("matrix(1,0,0,1,30,40)", 16); !ok || ts.matrix == nil || ts.matrix.TX != 30 || ts.matrix.TY != 40 {
 		t.Errorf("matrix() should set the affine matrix, got %+v", ts)
 	}
-	ox, oy, ok := parseTransformOrigin("left bottom")
-	if !ok || ox != 0 || oy != 1 {
-		t.Errorf("transform-origin left bottom = (%v,%v), want (0,1)", ox, oy)
+	o, ok := parseTransformOrigin("left bottom", 16)
+	if !ok || o.fx != 0 || o.fy != 1 {
+		t.Errorf("transform-origin left bottom = %+v, want (0,1)", o)
 	}
-	if ox, oy, _ := parseTransformOrigin("25% 75%"); ox != 0.25 || oy != 0.75 {
-		t.Errorf("transform-origin 25%% 75%% = (%v,%v)", ox, oy)
+	if o, _ := parseTransformOrigin("25% 75%", 16); o.fx != 0.25 || o.fy != 0.75 {
+		t.Errorf("transform-origin 25%% 75%% = %+v", o)
 	}
 }
 
@@ -88,9 +88,9 @@ func TestParseBoxShadowMultiLayer(t *testing.T) {
 	if layers[1].Y != 4 || layers[1].Blur != 8 {
 		t.Errorf("second layer = %+v, want Y=4 Blur=8", layers[1])
 	}
-	// inset layers are dropped.
-	if got := parseBoxShadows("inset 0 0 4px #000", 16); len(got) != 0 {
-		t.Errorf("inset shadow should be dropped, got %d", len(got))
+	// Inset layers retain their placement for the painter.
+	if got := parseBoxShadows("inset 0 0 4px #000", 16); len(got) != 1 || !got[0].Inset {
+		t.Errorf("inset shadow lost: %+v", got)
 	}
 }
 
@@ -140,8 +140,8 @@ func TestBeforeAfterContent(t *testing.T) {
 	res := RenderDoc(`<body><span id="s">core</span></body>`,
 		`#s::before{content:"[";} #s::after{content:"]";}`, Options{})
 	el := res.ByID["s"].(*El)
-	if el.pbText != "[" || el.paText != "]" {
-		t.Fatalf("pseudo content = before %q after %q, want [ and ]", el.pbText, el.paText)
+	if el.gen().pbText != "[" || el.gen().paText != "]" {
+		t.Fatalf("pseudo content = before %q after %q, want [ and ]", el.gen().pbText, el.gen().paText)
 	}
 	// The generated content folds into a single inline run with the text.
 	res.Root.Layout(qui.Rect{X: 0, Y: 0, W: 300, H: 100})
@@ -163,11 +163,11 @@ func TestBeforeAfterAttrContent(t *testing.T) {
 	res := RenderDoc(`<body><a id="s" href="https://x" data-label="Docs">core</a></body>`,
 		`#s::before{content:attr(data-label) ": ";} #s::after{content:" (" attr(href) ")";}`, Options{})
 	el := res.ByID["s"].(*El)
-	if el.pbText != "Docs: " {
-		t.Errorf("::before attr content = %q, want %q", el.pbText, "Docs: ")
+	if el.gen().pbText != "Docs: " {
+		t.Errorf("::before attr content = %q, want %q", el.gen().pbText, "Docs: ")
 	}
-	if el.paText != " (https://x)" {
-		t.Errorf("::after attr content = %q, want %q", el.paText, " (https://x)")
+	if el.gen().paText != " (https://x)" {
+		t.Errorf("::after attr content = %q, want %q", el.gen().paText, " (https://x)")
 	}
 }
 

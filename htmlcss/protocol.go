@@ -44,7 +44,10 @@ func projectDOMView(w *qui.Window, tree *qui.AccessibilityTree) *qui.DOMViewNode
 
 func domViewOf(d *DOMNode) *qui.DOMViewNode {
 	if d.el != nil && d.el.isTextSeg() {
-		return &qui.DOMViewNode{NodeID: d.NodeID, NodeType: qui.DOMTextNode, NodeValue: d.Text}
+		return &qui.DOMViewNode{NodeID: d.NodeID, NodeType: qui.DOMTextNode, NodeValue: d.Text, AX: d.ax}
+	}
+	if d.el != nil && d.el.IsComment() {
+		return &qui.DOMViewNode{NodeID: d.NodeID, NodeType: qui.DOMCommentNode, NodeValue: d.Text}
 	}
 	v := &qui.DOMViewNode{NodeID: d.NodeID, NodeType: qui.DOMElementNode, LocalName: d.Tag, AX: d.ax, Display: d.Display}
 	if d.ID != "" {

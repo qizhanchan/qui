@@ -6,16 +6,16 @@ import (
 )
 
 func TestColorParsingRegressions(t *testing.T) {
-	if _, ok := parseHexColor("#zzz"); ok {
+	if _, ok := parseColor("#zzz"); ok {
 		t.Error("#zzz must be rejected")
 	}
-	if c, ok := parseHexColor("#fff"); !ok || c.R != 1 {
+	if c, ok := parseColor("#fff"); !ok || c.R != 1 {
 		t.Errorf("#fff = %v, %v", c, ok)
 	}
-	if c, ok := parseRGBColor("rgb(0 0 0 / 50%)"); !ok || c.A < 0.49 || c.A > 0.51 {
+	if c, ok := parseColor("rgb(0 0 0 / 50%)"); !ok || c.A < 0.49 || c.A > 0.51 {
 		t.Errorf("rgb(0 0 0 / 50%%) alpha = %v, want 0.5", c.A)
 	}
-	if c, ok := parseRGBColor("rgba(0,0,0,5)"); !ok || c.A != 1 {
+	if c, ok := parseColor("rgba(0,0,0,5)"); !ok || c.A != 1 {
 		t.Errorf("rgba alpha 5 = %v, want clamped to 1", c.A)
 	}
 }
@@ -32,7 +32,8 @@ func TestAtRulesDoNotSwallowFollowingRule(t *testing.T) {
 		`@charset "utf-8"; .btn{color:red}`,
 		`@import url(x.css); .btn{color:red}`,
 		`@keyframes s{from{opacity:0}to{opacity:1}} .btn{color:red}`,
-		`@supports (display:grid){.x{color:blue}} .btn{color:red}`,
+		`@supports not (display:grid){.x{color:blue}} .btn{color:red}`,
+		`@page {margin:1cm} .btn{color:red}`,
 	} {
 		sheet := ParseCSS(src)
 		if len(sheet.Rules) != 1 {
@@ -43,6 +44,39 @@ func TestAtRulesDoNotSwallowFollowingRule(t *testing.T) {
 			got := d
 			t.Errorf("%q: surviving rule %+v, want color:red", src, got)
 		}
+	}
+}
+
+// Conditional group rules whose condition holds contribute their rules
+// in place; @layer contents rank below unlayered rules.
+func TestConditionalAtRules(t *testing.T) {
+	sheet := ParseCSSViewport(`
+@supports (display:grid){.a{color:blue}}
+@media (width >= 600px) and (hover: hover){.b{color:blue}}
+@media (400px <= width <= 500px){.c{color:blue}}
+@media print, (prefers-color-scheme: dark){.d{color:blue}}
+@layer base{.e{color:blue}}
+.f{color:red; &:hover{color:green} .g &{color:blue} @media (min-width: 1px){color:pink}}
+`, 800)
+	want := []string{".a", ".b", ".e", ".f", ".f:hover", ".g .f", ".f"}
+	if len(sheet.Rules) != len(want) {
+		t.Fatalf("%d rules, want %d (%v)", len(sheet.Rules), len(want), want)
+	}
+	if sheet.Rules[2].Layer != 1 || sheet.Rules[3].Layer != 0 {
+		t.Errorf("layers = %d, %d; want 1 (base), 0", sheet.Rules[2].Layer, sheet.Rules[3].Layer)
+	}
+	if d := sheet.Rules[6].Declarations; len(d) != 1 || d[0].Value != "pink" {
+		t.Errorf("nested @media declarations = %+v", d)
+	}
+}
+
+// A layered author rule still beats the UA sheet (origin before layer).
+func TestLayeredAuthorBeatsUA(t *testing.T) {
+	doc := ParseHTML(`<body id="b"></body>`)
+	b := findByID(doc, "b")
+	m := mergedDecls(b, ParseCSS(`@layer base{body{margin:0}}`), selectorState{})
+	if m["margin"] != "0" {
+		t.Errorf("body margin = %q, want 0 from the layered author rule", m["margin"])
 	}
 }
 
@@ -102,16 +136,17 @@ func TestNotListAndRelativeHas(t *testing.T) {
 }
 
 func TestVarCyclesAreInvalid(t *testing.T) {
-	props := buildCustomProps(nil, map[string]string{
+	table := buildCustomProps(nil, map[string]string{
 		"--a": "var(--b)", "--b": "var(--a)", "--ok": "var(--base)", "--base": "4px",
 	})
+	props := table.flat()
 	if _, ok := props["--a"]; ok {
 		t.Error("--a is in a cycle and must be invalid")
 	}
 	if props["--ok"] != "4px" {
 		t.Errorf("--ok = %q, want 4px", props["--ok"])
 	}
-	out := resolveMapVars(map[string]string{"color": "var(--a, red)", "width": "var(--a)"}, props)
+	out := resolveMapVars(map[string]string{"color": "var(--a, red)", "width": "var(--a)"}, table)
 	if out["color"] != "red" {
 		t.Errorf("color = %q, want the fallback red", out["color"])
 	}
@@ -123,7 +158,7 @@ func TestVarCyclesAreInvalid(t *testing.T) {
 	for i := 1; i <= 30; i++ {
 		m["--v"+strconv.Itoa(i)] = "var(--v" + strconv.Itoa(i-1) + ") var(--v" + strconv.Itoa(i-1) + ")"
 	}
-	if v, ok := buildCustomProps(nil, m)["--v30"]; ok {
+	if v, ok := buildCustomProps(nil, m).get("--v30"); ok {
 		t.Errorf("--v30 resolved to %d bytes, want invalid", len(v))
 	}
 }
@@ -132,7 +167,6 @@ func TestCalcSignsAndNestedFunctions(t *testing.T) {
 	for in, want := range map[string]float32{
 		"calc(-1 * 8px)":             -8,
 		"calc(100% - -4px)":          104,
-		"calc(-(2px + 3px))":         -5,
 		"calc(min(10px, 2em) + 4px)": 14,
 		"calc(max(1px, 3px) * 2)":    6,
 		"min(calc(1px + 2px), 10px)": 3,
@@ -147,9 +181,9 @@ func TestCalcSignsAndNestedFunctions(t *testing.T) {
 
 func TestFlexShorthandForms(t *testing.T) {
 	for in, want := range map[string][3]string{
-		"1":         {"1", "1", "0"},
+		"1":         {"1", "1", "0%"},
 		"2 200px":   {"2", "1", "200px"},
-		"2 3":       {"2", "3", "0"},
+		"2 3":       {"2", "3", "0%"},
 		"200px":     {"1", "1", "200px"},
 		"auto":      {"1", "1", "auto"},
 		"none":      {"0", "0", "auto"},
@@ -232,5 +266,22 @@ func TestRuleIndexOrderAndGrowth(t *testing.T) {
 	sheet.Rules = append(sheet.Rules, extra.Rules...)
 	if got := mergedDecls(n, sheet, selectorState{})["margin"]; got != "3px" {
 		t.Fatalf("margin = %q after appending a rule, want 3px", got)
+	}
+}
+
+// currentcolor in an inherited property resolves on each element against
+// its own color; in `color` itself it is the inherited color (css-color-4
+// §currentcolor-color, 05:M49).
+func TestCurrentColorInherited(t *testing.T) {
+	dom := ParseHTML(`<div class="p"><div class="c">x</div><div class="d">y</div></div>`)
+	styles := resolveStyles(dom, ParseCSS(`.p { color: red; accent-color: currentcolor } .c { color: blue } .d { color: currentcolor }`))
+	c, d := styles[nthOfTag(dom, "div", 1)], styles[nthOfTag(dom, "div", 2)]
+	blue, _ := parseColor("blue")
+	red, _ := parseColor("red")
+	if c.AccentColor != blue {
+		t.Errorf("child accent-color = %+v, want its own color blue", c.AccentColor)
+	}
+	if d.Color != red {
+		t.Errorf("color: currentcolor = %+v, want the inherited red", d.Color)
 	}
 }

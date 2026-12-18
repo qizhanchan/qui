@@ -84,6 +84,10 @@ type AXNode struct {
 	// should invalidate a WaitTreeStable).
 	Options  []AXOption `json:"options,omitempty"`
 	Children []*AXNode  `json:"children,omitempty"`
+	// OmittedNodes counts descendants left out of a budgeted read (RFC
+	// 0008 §3.6); read them with the node as the root. Zero in a whole
+	// tree.
+	OmittedNodes int `json:"omittedNodes,omitempty"`
 
 	// widget is the back-reference used by selector resolution to map
 	// matched AXNodes to live Widget pointers. Not serialized.

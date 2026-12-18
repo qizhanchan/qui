@@ -85,6 +85,15 @@ type Source interface {
 	Close() error
 }
 
+// suspender is a Source that can release its video decoders while the
+// player is idle (VideoView's idle suspend): Suspend drops the decoders,
+// their reference pictures and the decode-ahead frames; NextVideoFrame
+// then reports io.EOF until the next SeekVideo, which starts a new decoder
+// at the seek target. The scrub decoder restarts on its next DecodeAt.
+type suspender interface {
+	Suspend()
+}
+
 // ScrubDecoder is an isolated single-frame fetcher. Synchronous: each
 // DecodeAt blocks the caller until a frame at-or-after the target
 // timestamp is decoded. The returned VideoFrame is pre-Retained;

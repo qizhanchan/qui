@@ -111,6 +111,10 @@ var Host struct {
 type (
 	// Focuser reports whether the window currently has keyboard focus.
 	Focuser interface{ IsFocused() bool }
+	// Unpaced marks a window whose present never blocks on a display
+	// (headless): the engine paces its paints to one per frame interval
+	// itself, like Chromium's synthetic BeginFrameSource in headless mode.
+	Unpaced interface{ Unpaced() bool }
 	// Iconifier reports whether the window is minimized.
 	Iconifier interface{ IsIconified() bool }
 	// CapsLocker reports the live Caps Lock state.

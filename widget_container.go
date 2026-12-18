@@ -1,6 +1,7 @@
 package qui
 
 import (
+	"slices"
 	"sort"
 	"time"
 )
@@ -49,6 +50,27 @@ type Container struct {
 	// that should only appear while the tab is hovered. Optional.
 	OnHoverChange func(hovering bool)
 	hovering      bool
+
+	// laidOut records the last completed Layout (see layoutCurrent).
+	laidOut struct {
+		rect    Rect
+		version uint64
+		epoch   measureEpoch
+		win     *Window // laid out while attached to (Layout hooks act on attach)
+		ok      bool
+	}
+}
+
+// layoutCurrent reports whether laying the container out at rect would
+// change nothing: the last Layout had the same rect, nothing in the subtree
+// invalidated layout since (markLayoutDirty bumps the measure memo's
+// version on every ancestor) and no global measure input changed. A
+// relayout after a script edits one paragraph of a long page then walks
+// the paragraph's ancestors and the boxes that moved, not every box.
+func (c *Container) layoutCurrent(rect Rect) bool {
+	l := &c.laidOut
+	return l.ok && l.rect == rect && l.version == c.measureMemo.version &&
+		l.win == c.window && l.epoch == currentMeasureEpoch() && !layoutCacheVerify.Load()
 }
 
 func NewContainer(layout Layout, children ...Widget) *Container {
@@ -150,6 +172,9 @@ func (c *Container) SetChildren(children ...Widget) {
 		return
 	}
 	c.assertUIThread("Container.SetChildren")
+	if c.appendChildren(children) {
+		return
+	}
 	// Membership goes through a set: a linear scan per child made this
 	// O(n²), ~13 ms for a 1,350-row list on every append.
 	next := make([]Widget, 0, len(children))
@@ -196,15 +221,70 @@ func (c *Container) SetChildren(children ...Widget) {
 		c.repairChild(child)
 	}
 
-	if cap(c.children) < len(next) {
+	switch {
+	case len(next) == 0:
+		c.children = nil
+	case cap(c.children) < len(next):
 		c.children = make([]Widget, len(next))
-	} else {
+	default:
+		// A dropped child must not stay reachable through the array's
+		// tail: a script DOM's removed subtree lived as long as the parent
+		// it had left.
+		if n := len(c.children); n > len(next) {
+			clear(c.children[len(next):n])
+		}
 		c.children = c.children[:len(next)]
 	}
 	copy(c.children, next)
 	if !unchanged {
 		c.InvalidateLayout()
 	}
+}
+
+// appendChildren is SetChildren's fast path for an unchanged list and an
+// append (a DOM appendChild): children is the current list, possibly
+// followed by new widgets not yet children here. Only those are attached —
+// no sets. false when children is anything else.
+func (c *Container) appendChildren(children []Widget) bool {
+	n := len(c.children)
+	if len(children) == n {
+		// The same list again (a re-sync): keep it, only repairing
+		// parent / window links as the slow path would.
+		for i := 0; i < n; i++ {
+			if children[i] != c.children[i] || children[i] == nil {
+				return false
+			}
+		}
+		for _, w := range c.children {
+			c.repairChild(w)
+		}
+		return true
+	}
+	if len(children) < n {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		if children[i] != c.children[i] {
+			return false
+		}
+	}
+	extra := children[n:]
+	for i, w := range extra {
+		if w == nil || w.Parent() == c.parentWidget() {
+			return false
+		}
+		for _, v := range extra[:i] {
+			if v == w {
+				return false
+			}
+		}
+	}
+	for _, w := range extra {
+		c.attachChild(w) // the list keeps it either way, as SetChildren does
+		c.children = append(c.children, w)
+	}
+	c.InvalidateLayout()
+	return true
 }
 
 // ClearChildren detaches every child subtree.
@@ -315,7 +395,7 @@ func (c *Container) ReleaseChildForTransfer(child Widget) bool {
 	if index < 0 {
 		return false
 	}
-	c.children = append(c.children[:index], c.children[index+1:]...)
+	c.children = slices.Delete(c.children, index, index+1) // zeroes the vacated slot
 	if child.Parent() == c.parentWidget() {
 		child.SetParent(nil)
 	}
@@ -409,7 +489,7 @@ func (c *Container) Measure(available Size) Size {
 	// Out-of-flow (position:absolute/fixed) children don't contribute to the
 	// container's intrinsic size — measure only in-flow children.
 	children := c.inFlowChildren()
-	if len(children) == 0 {
+	if em, ok := c.LayoutEngine.(EmptyMeasurer); len(children) == 0 && !(ok && em.MeasuresEmpty()) {
 		return Size{
 			W: padding.Horizontal(),
 			H: padding.Vertical(),
@@ -445,14 +525,25 @@ func (c *Container) Measure(available Size) Size {
 
 func (c *Container) Layout(rect Rect) {
 	c.assertUIThread("Container.Layout")
+	if c.layoutCurrent(rect) {
+		return
+	}
+	// The version as the pass starts: an invalidation during it (a child
+	// adjusting itself) leaves the record stale, so the next pass runs.
+	version, epoch := c.measureMemo.version, currentMeasureEpoch()
 	c.BaseWidget.Layout(rect)
 	if c.LayoutEngine == nil {
 		return
 	}
+	defer func() {
+		c.laidOut.rect, c.laidOut.version, c.laidOut.epoch = rect, version, epoch
+		c.laidOut.win, c.laidOut.ok = c.window, true
+	}()
 	// Border + padding: a border is part of the box, so children start
 	// inside it (CSS) instead of under it.
 	content := rect.Inset(c.style.ContentInsets())
 	c.LayoutEngine.Apply(c.inFlowChildren(), content)
+	c.recordStaticPositions(content)
 	// If this container is a containing block (a positioned element, or the
 	// root), position the out-of-flow descendants anchored to it now that its
 	// box is known. The descendants were skipped by the flow above.
@@ -478,14 +569,118 @@ func (c *Container) selfOrContainer() Widget {
 // descendant's AbsolutePosition anchors + explicit size drive placement,
 // reusing the same axis solver AbsoluteLayout uses.
 func (c *Container) layoutAbsoluteDescendants(cb Rect) {
+	if m, ok := c.LayoutEngine.(AbsoluteSpaceMapper); ok {
+		cb = m.AbsoluteSpace(cb)
+	}
+	prov, _ := c.LayoutEngine.(AbsoluteCBProvider)
 	for _, ch := range c.collectAbsoluteDescendants(c.selfOrContainer()) {
-		pos := AbsolutePositionOf(ch).resolvedIn(cb, ch)
-		x, w := resolveAnchorAxis(pos.Anchor, AnchorLeft, AnchorRight,
-			pos.Left, pos.Right, pos.Width, cb.X, cb.W, ch, true)
-		y, h := resolveAnchorAxis(pos.Anchor, AnchorTop, AnchorBottom,
-			pos.Top, pos.Bottom, pos.Height, cb.Y, cb.H, ch, false)
-		clamped := applyConstraints(Size{W: w, H: h}, widgetMinSize(ch), widgetMaxSize(ch))
-		ch.Layout(Rect{X: x, Y: y, W: clamped.W, H: clamped.H})
+		if prov != nil && ch.Parent() == c.selfOrContainer() {
+			if r, ok := prov.AbsoluteContainingBlock(ch, cb); ok {
+				// Auto insets place it at the area's start corner.
+				if sp, ok := ch.(interface{ SetStaticPosition(Point) }); ok {
+					sp.SetStaticPosition(Point{X: r.X, Y: r.Y})
+				}
+				placeAbsoluteInArea(ch, r)
+				continue
+			}
+		}
+		placeAbsolute(ch, cb)
+	}
+}
+
+// StaticPositioner is implemented by a layout engine that decides its
+// container's absolutely positioned children's static positions (a CSS
+// flex container aligns one as its sole item). The point is the child's
+// margin-box start corner; content is the container's content box.
+type StaticPositioner interface {
+	StaticPosition(child Widget, content Rect) (Point, bool)
+}
+
+// EmptyMeasurer is implemented by a layout engine whose content has a
+// size without any children (a CSS grid's explicit tracks): Measure is
+// asked even when the container has no in-flow children.
+type EmptyMeasurer interface {
+	MeasuresEmpty() bool
+}
+
+// AbsoluteSpaceMapper is implemented by a layout engine that lays its
+// children out in a coordinate space other than its container's own (a
+// writing-mode boundary, see widgets.Box.ChildMatrix): AbsoluteSpace maps
+// the container's padding box into that space, where its out-of-flow
+// descendants are placed.
+type AbsoluteSpaceMapper interface {
+	AbsoluteSpace(padding Rect) Rect
+}
+
+// AbsoluteCBProvider is implemented by a layout engine that gives its
+// container's absolutely positioned children a containing block other than
+// the padding box — a CSS grid's grid area (css-grid-2 §9.1). padding is
+// the container's padding box.
+type AbsoluteCBProvider interface {
+	AbsoluteContainingBlock(child Widget, padding Rect) (Rect, bool)
+}
+
+// recordStaticPositions gives each out-of-flow child the position its
+// hypothetical in-flow box would have (CSS 2.1 § 10.3.7): below the
+// previous in-flow sibling at the content's start edge — or, for a box
+// that was inline-level, on the line right after an inline-level previous
+// sibling. Only flow layouts stack; in a flex / grid container the static
+// position is the content box's start corner.
+func (c *Container) recordStaticPositions(content Rect) {
+	_, flow := c.LayoutEngine.(FlowLayout)
+	if !flow {
+		if fl, ok := c.LayoutEngine.(*FlowLayout); ok && fl != nil {
+			flow = true
+		}
+	}
+	var prev Widget
+	for _, ch := range c.children {
+		if isCollapsed(ch) {
+			continue
+		}
+		if !isOutOfFlow(ch) {
+			prev = ch
+			continue
+		}
+		sp, ok := ch.(interface{ SetStaticPosition(Point) })
+		if !ok {
+			continue
+		}
+		if spr, ok := c.LayoutEngine.(StaticPositioner); ok {
+			if p, ok := spr.StaticPosition(ch, content); ok {
+				sp.SetStaticPosition(p)
+				continue
+			}
+		}
+		p := Point{X: content.X, Y: content.Y}
+		if a, ok := ch.(interface{ StaticAnchor() Widget }); ok {
+			if w := a.StaticAnchor(); w != nil {
+				ab := w.Bounds()
+				sp.SetStaticPosition(Point{X: ab.X, Y: ab.Y})
+				continue
+			}
+		}
+		if flow && prev != nil {
+			pb := prev.Bounds()
+			ie, hasEnd := prev.(interface{ InlineEnd() (Point, bool) })
+			var end Point
+			if hasEnd {
+				end, hasEnd = ie.InlineEnd()
+			}
+			switch {
+			case AbsolutePositionOf(ch).InlineStatic && hasEnd:
+				p = end
+			case AbsolutePositionOf(ch).InlineStatic && flowLevelOf(prev) == FlowInline:
+				p = Point{X: pb.X + pb.W, Y: pb.Y}
+			default:
+				p.Y = pb.Y + pb.H
+				if st := prev.Style(); st != nil {
+					p.Y += st.Margin.Bottom
+				}
+			}
+		}
+		// The absolute placer adds margins to this static border position.
+		sp.SetStaticPosition(p)
 	}
 }
 
@@ -528,7 +723,7 @@ func (c *Container) Draw(canvas Canvas) {
 	if c.Self() != nil {
 		self = c.Self()
 	}
-	if isWidgetEffectivelyHidden(self) {
+	if isWidgetEffectivelyHidden(self) || DrawSuppressed(self) {
 		return
 	}
 	// Ask the canvas for its clip bounds. If we're in a dirty-region paint
@@ -670,4 +865,14 @@ func (c *Container) flowLayout() (FlowLayout, bool) {
 		}
 	}
 	return FlowLayout{}, false
+}
+
+func (c *Container) columnsLayout() bool {
+	switch l := c.LayoutEngine.(type) {
+	case ColumnsLayout:
+		return true
+	case *ColumnsLayout:
+		return l != nil
+	}
+	return false
 }

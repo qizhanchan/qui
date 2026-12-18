@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><style>
+@font-face { font-family: GoRegular; src: url("../../../widgets/scripts/web/go-regular.ttf"); }
+/* 03 rows 23, 60, 61: caption-side comes from the cascade (and inherits),
+   border-spacing takes a horizontal and a vertical length, rowspan=0 spans
+   to the end of its row group and no rowspan crosses a row group. */
+body { margin: 0; padding: 0; font: 16px/20px GoRegular; }
+.case { height: 120px; border-top: 1px solid #ccc; }
+table { border-spacing: 0; }
+td { padding: 0; width: 40px; height: 20px; background: #ddd; }
+.bottom { caption-side: bottom; }
+#t3 { border-spacing: 10px 4px; }
+#t4 { border-spacing: 6px; }
+</style></head><body>
+<div class="case"><table id="t1"><caption id="c1" class="bottom">cap</caption><tr><td id="d1">a</td></tr></table></div>
+<div class="case"><table id="t2" class="bottom"><caption id="c2">cap</caption><tr><td id="d2">a</td></tr></table></div>
+<div class="case"><table id="t3"><tr><td id="e1">a</td><td id="e2">b</td></tr><tr><td id="e3">c</td><td id="e4">d</td></tr></table></div>
+<div class="case"><table id="t4"><tr><td id="f1">a</td><td id="f2">b</td></tr></table></div>
+<div class="case"><table id="t5">
+<tbody><tr><td id="g1" rowspan="0">a</td><td id="g2">b</td></tr><tr><td id="g3">c</td></tr><tr><td id="g4">d</td></tr></tbody>
+<tbody><tr><td id="g5">e</td><td id="g6">f</td></tr></tbody>
+</table></div>
+<div class="case"><table id="t6">
+<tbody><tr><td id="h1" rowspan="5">a</td><td id="h2">b</td></tr><tr><td id="h3">c</td></tr></tbody>
+<tbody><tr><td id="h4">e</td><td id="h5">f</td></tr></tbody>
+</table></div>
+</body></html>

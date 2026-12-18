@@ -141,3 +141,41 @@ func TestAbsoluteRightAnchorHonorsMinWidth(t *testing.T) {
 		t.Errorf("right anchor should remain pinned after min-size clamp, X=%v want 100", a.Bounds().X)
 	}
 }
+
+// css-position-3 §4.1 / css-align-3 §6: both insets set and a definite
+// size — the size wins, then auto margins or self-alignment place the box
+// in the inset-modified containing block.
+func TestAbsoluteInsetModifiedContainingBlock(t *testing.T) {
+	cb := Rect{W: 200, H: 100}
+	place := func(pos AbsolutePosition, mod func(s *Style)) Rect {
+		a := newSized(0, 0)
+		pos.Anchor = AnchorLeft | AnchorRight | AnchorTop | AnchorBottom
+		a.SetAbsolutePosition(pos)
+		if mod != nil {
+			mod(a.Style())
+		}
+		AbsoluteLayout{}.Apply([]Widget{a}, cb)
+		return a.Bounds()
+	}
+	if r := place(AbsolutePosition{Width: 40, Height: 20}, nil); r.X != 0 || r.W != 40 || r.Y != 0 || r.H != 20 {
+		t.Errorf("normal: %v, want 40x20 at the start", r)
+	}
+	if r := place(AbsolutePosition{Width: 40, Height: 20, RTL: true}, nil); r.X != 160 {
+		t.Errorf("rtl normal: X = %v, want 160", r.X)
+	}
+	if r := place(AbsolutePosition{Width: 40, Height: 20}, func(s *Style) {
+		s.MarginLeftAuto, s.MarginRightAuto, s.MarginTopAuto, s.MarginBottomAuto = true, true, true, true
+	}); r.X != 80 || r.Y != 40 {
+		t.Errorf("auto margins: %v, want centered at 80,40", r)
+	}
+	if r := place(AbsolutePosition{Width: 40, Height: 20, JustifySelf: SelfAlignEnd, AlignSelf: SelfAlignCenter}, nil); r.X != 160 || r.Y != 40 {
+		t.Errorf("end / center: %v, want 160,40", r)
+	}
+	// Overflowing the IMCB by default stays inside the containing block.
+	if r := place(AbsolutePosition{Top: 20, Bottom: 10, Height: 120, AlignSelf: SelfAlignCenter}, nil); r.Y != 0 {
+		t.Errorf("default overflow: Y = %v, want 0", r.Y)
+	}
+	if r := place(AbsolutePosition{Top: 20, Bottom: 10, Height: 120, AlignSelf: SelfAlignCenter, AlignOverflow: OverflowAlignUnsafe}, nil); r.Y != -5 {
+		t.Errorf("unsafe overflow: Y = %v, want -5", r.Y)
+	}
+}

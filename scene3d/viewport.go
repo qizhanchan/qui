@@ -102,6 +102,9 @@ func (v *Viewport) InvalidateScene() {
 
 // Tick implements Tickable for Continuous viewports. The returned
 // Rect is the widget's current bounds so the window repaints us.
+// TicksSelf registers Viewport with its window's SelfTicker registry.
+func (*Viewport) TicksSelf() {}
+
 func (v *Viewport) Tick(now time.Time) qui.Rect {
 	if v == nil || !v.Continuous {
 		return qui.Rect{}

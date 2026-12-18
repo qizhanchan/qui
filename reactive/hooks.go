@@ -357,6 +357,7 @@ func (r *Runtime) runEffectQueue(pending *[]effectRef) {
 		return
 	}
 	refs := append([]effectRef(nil), (*pending)...)
+	clear(*pending) // the tail must not keep unmounted hosts alive
 	*pending = (*pending)[:0]
 	queue := make([]queuedEffect, 0, len(refs))
 	for _, ref := range refs {

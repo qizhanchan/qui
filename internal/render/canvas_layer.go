@@ -38,6 +38,12 @@ type layerFrame struct {
 	// SaveLayer — the mask stays nil there so composite is a straight
 	// blit through paint.BlendMode.
 	clipMask *image.Alpha
+	// holes are the device rects ClearRect punched while this layer was
+	// the target. Compositing the layer back would only cover them with
+	// what the parent already holds (a clipped box's own background), so
+	// PopLayer clears them in the parent too: a hole is a window for a
+	// retained draw beneath the 2D frame (video), through every layer.
+	holes []image.Rectangle
 }
 
 // layerStack is the ImageCanvas-side companion to CanvasState. Stored
@@ -222,6 +228,23 @@ func blendPorterDuff(mode gfx.BlendMode, sr, sg, sb, sa, dr, dg, db, da float32)
 			sa + da - sa*da
 	case gfx.BlendPlus:
 		return sr + dr, sg + dg, sb + db, sa + da
+	case gfx.BlendOverlay, gfx.BlendDarken, gfx.BlendLighten, gfx.BlendColorDodge, gfx.BlendColorBurn,
+		gfx.BlendHardLight, gfx.BlendSoftLight, gfx.BlendDifference, gfx.BlendExclusion,
+		gfx.BlendHue, gfx.BlendSaturation, gfx.BlendColor, gfx.BlendLuminosity:
+		// compositing-1 §5.1 with a blend function B on unpremultiplied
+		// colors: Co = Cs·(1−Ab) + Cb·(1−As) + As·Ab·B(cs, cb).
+		if sa <= 0 {
+			return dr, dg, db, da
+		}
+		if da <= 0 {
+			return sr, sg, sb, sa
+		}
+		bl := gfx.BlendColors(mode, [3]float32{sr / sa, sg / sa, sb / sa}, [3]float32{dr / da, dg / da, db / da})
+		k := sa * da
+		return sr*(1-da) + dr*(1-sa) + k*bl[0],
+			sg*(1-da) + dg*(1-sa) + k*bl[1],
+			sb*(1-da) + db*(1-sa) + k*bl[2],
+			sa + da*(1-sa)
 	}
 	// BlendSrcOver — the default. Premultiplied SrcOver:
 	//   Cout = Cs + Cd*(1-Sa)

@@ -1197,6 +1197,9 @@ func (c *Chart) visualMapRange() (float32, float32) {
 }
 
 // Tick advances the entrance/update animation and forwards child ticks.
+// TicksSelf registers Chart with its window's SelfTicker registry.
+func (*Chart) TicksSelf() {}
+
 func (c *Chart) Tick(now time.Time) Rect {
 	dirty := c.Container.Tick(now)
 	if !c.animating {

@@ -183,6 +183,9 @@ type StateFrame struct {
 	// coordinates. The bottom-most frame is the identity; window.go
 	// pushes a Scale(dpr, dpr) at frame start for HiDPI.
 	Matrix Matrix
+	// AA is the antialiased part of the clip (rounded-rect clips), nil
+	// when Clip alone is the clip. Shared, never mutated.
+	AA *AAClip
 }
 
 // scaleX / scaleY accessors keep the historical "axis-aligned scale"
@@ -230,6 +233,9 @@ func (s *CanvasState) SurfaceBounds() Rect { return s.Stack[0].Clip }
 // ImageFilter is the one legitimate caller — the widened clip applies to
 // an offscreen whose composite re-imposes the outer clip.
 func (s *CanvasState) SetClip(physical Rect) { s.top().Clip = physical }
+
+// SetAAClip replaces the current frame's antialiased clip.
+func (s *CanvasState) SetAAClip(aa *AAClip) { s.top().AA = aa }
 
 // top returns the current (mutable) frame. The pointer is only valid
 // until the next Save() / RestoreTo(): both can reallocate the

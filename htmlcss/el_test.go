@@ -662,3 +662,103 @@ func TestElExplicitARIARole(t *testing.T) {
 		t.Fatalf("Role without attribute = %q, want implicit button", got)
 	}
 }
+
+// :empty sees a live element's own text (El.text): a text-leaf <span>
+// keeps no child text node, and GitHub hides its counters with
+// `.Counter:empty { display: none }`. Whitespace is content too (Chrome).
+func TestElEmptySeesOwnText(t *testing.T) {
+	eng := NewStyleEngine(`span:empty { display: none }`)
+	root := eng.NewEl("div")
+	full, empty, space := eng.NewEl("span"), eng.NewEl("span"), eng.NewEl("span")
+	full.SetTextContent("5k+")
+	space.SetTextContent(" ")
+	root.SetElementChildren([]qui.Widget{full, empty, space})
+	eng.SetRoot(root)
+	win := qui.NewTestWindow(qui.Size{W: 200, H: 200})
+	win.SetRoot(root)
+	eng.Restyle()
+	for _, c := range []struct {
+		name string
+		el   *El
+		want string
+	}{{"text", full, "inline"}, {"no text", empty, "none"}, {"whitespace", space, "inline"}} {
+		if got := c.el.ComputedStyle().Display; got != c.want {
+			t.Errorf("%s: display %q, want %q", c.name, got, c.want)
+		}
+	}
+	full.SetTextContent("")
+	eng.Restyle()
+	if got := full.ComputedStyle().Display; got != "none" {
+		t.Errorf("text removed: display %q, want none", got)
+	}
+}
+
+// A restyle that rebuilds an inline run detaches and re-adds its controls;
+// the keyboard focus a script gave an <input> in the run must survive it
+// (GitHub's branch filter, focused on open, took no keys until clicked).
+func TestFocusSurvivesInlineRunRebuild(t *testing.T) {
+	eng := NewStyleEngine(`.big { font-size: 20px }`)
+	p := eng.NewEl("p")
+	label := eng.NewEl("span")
+	label.SetTextContent("Find ")
+	in := eng.NewEl("input")
+	in.SetAttr("type", "text")
+	p.SetElementChildren([]qui.Widget{label, in})
+	eng.SetRoot(p)
+	win := qui.NewTestWindow(qui.Size{W: 400, H: 300})
+	win.SetRoot(p)
+	eng.Restyle()
+	p.Layout(qui.Rect{W: 400, H: 300})
+	if !in.RequestFocus() {
+		t.Fatal("input did not take focus")
+	}
+	focused := win.Focused()
+	p.SetAttr("class", "big") // restyle: the run is rebuilt
+	eng.Restyle()
+	p.Layout(qui.Rect{W: 400, H: 300})
+	win.DrainJobsForTest()
+	if got := win.Focused(); got != focused {
+		t.Fatalf("focus after the run was rebuilt: %T, want the input's %T", got, focused)
+	}
+}
+
+func TestDOMGenerationMoves(t *testing.T) {
+	eng := NewStyleEngine("")
+	p, c := eng.NewEl("div"), eng.NewEl("span")
+	steps := []func(){
+		func() { p.InsertElementChild(c, nil) },
+		func() { c.SetAttr("class", "x") },
+		func() { c.RemoveAttr("class") },
+		func() { p.RemoveElementChild(c) },
+	}
+	for i, step := range steps {
+		g := DOMGeneration()
+		step()
+		if DOMGeneration() == g {
+			t.Fatalf("step %d left DOMGeneration unchanged", i)
+		}
+	}
+	g := DOMGeneration()
+	c.SetAttr("id", "a")
+	c.SetAttr("id", "a") // no change
+	if DOMGeneration() != g+1 {
+		t.Fatalf("an unchanged attribute moved DOMGeneration")
+	}
+}
+
+// A flex row stretches an <input>'s El; its field must fill it so the text
+// centers in the taller box (GitHub's branch filter, Chrome).
+func TestStretchedInputFieldFillsItsBox(t *testing.T) {
+	_, res := renderWeb(t, `<!doctype html><html><head><style>
+body{margin:0;font:14px/20px sans-serif}
+.w{display:inline-flex;height:32px;width:300px;border:1px solid blue;box-sizing:border-box}
+.w input{display:block;border:0;padding:1px 8px;line-height:20px;font:inherit;width:100%}
+</style></head><body><span class=w><input id=i value="x"></span></body></html>`)
+	e := res.ByID["i"].(*El)
+	if b := e.Bounds(); b.H != 30 {
+		t.Fatalf("input box %v, want stretched to 30", b)
+	}
+	if kb := e.ctl().backing.Bounds(); kb.H != 30 {
+		t.Fatalf("field %v does not fill its 30px box", kb)
+	}
+}

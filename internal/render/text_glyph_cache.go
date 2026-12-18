@@ -41,8 +41,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	gtfont "github.com/go-text/typesetting/font"
-	"github.com/go-text/typesetting/shaping"
+	gtfont "github.com/qizhanchan/qui/third_party/typesetting/font"
+	"github.com/qizhanchan/qui/third_party/typesetting/shaping"
 	"golang.org/x/image/math/fixed"
 
 	"github.com/qizhanchan/qui/internal/gfx"
@@ -191,6 +191,9 @@ func (c *glyphMaskCache) Stats() (entries, bytes int) {
 }
 
 func (b *CPUBackend) blendCoverage(cov []float32, bounds, clip image.Rectangle, col gfx.Color) {
+	if g := b.aaBegin(bounds.Intersect(clip)); g != nil {
+		defer b.aaEnd(g)
+	}
 	img := b.target(bounds.Intersect(clip))
 	if img == nil {
 		return
@@ -408,7 +411,7 @@ func (c imageCanvas) drawShapedLineMasks(bl glyphMaskBlender, mode int32, line *
 				ix, fx, kx := splitSubpixel(dev.X, exactX)
 				iy, _, ky := splitSubpixel(dev.Y, true)
 				key := glyphMaskKey{face: run.Face, Gid: glyph.GlyphID, size: run.Size, scale: scaleBits,
-					italic: fontSpec.Italic, Fx: kx, fy: ky}
+					italic: typeset.SyntheticItalic(run.Face, fontSpec), Fx: kx, fy: ky}
 				g := glyphCache.Get(key)
 				if g == nil {
 					// Rasterise outside the cache lock; masks are immutable.

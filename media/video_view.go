@@ -60,6 +60,9 @@ func vvSample(tag string, every int) bool {
 type VideoView struct {
 	qui.BaseWidget
 
+	// transparent: no letterbox fill (SetTransparentBackground).
+	transparent bool
+
 	mu        sync.Mutex
 	src       Source
 	track     *VideoTrackInfo
@@ -94,6 +97,9 @@ type VideoView struct {
 	// drains. invalidatePump signals it on every seek; capacity 1 coalesces
 	// a seek's two bumps.
 	pumpWake chan struct{}
+	// presentWake tells presentLoop (video_view_present.go) a frame was
+	// parked; capacity 1 coalesces.
+	presentWake chan struct{}
 
 	// resumeSeek / resumePTS record that a frame step moved the clock and
 	// the displayed picture through the scrub session, leaving the playback
@@ -126,13 +132,41 @@ type VideoView struct {
 	// retained is set once Draw has registered a retained draw (see
 	// qui.RetainedCompositorCanvas). From then on a new frame costs a
 	// redraw-only frame and the picture survives repaints of the rest of
-	// the window without the view repainting itself. drawSrc / physDst are
-	// what the draw composites. UI thread.
+	// the window without the view repainting itself. UI thread.
 	retained bool
-	drawSrc  qui.Rect
-	physDst  qui.Rect
+	// remote: Draw named a video surface of a page in another process
+	// (video_view_remote.go); surfaceID is that surface. Guarded by mu.
+	remote    bool
+	surfaceID uint64
+	remoteSub qui.VideoSubmitter
+	// submitted: the frame version last handed to remoteSub for surfaceID
+	// (0: none) — a frame goes across once, however often it is drawn.
+	submitted uint64
+	// drawWin is the window whose retained draw shows the frames (set by
+	// Draw): presentLoop asks its compositor for redraws.
+	drawWin atomic.Pointer[qui.Window]
+
+	// holding: the view is playing but its clock is held until the
+	// pump has a frame (video_view_hold.go); holdFrom is the media time
+	// video last made progress at. Guarded by mu. pumpEOF: the pump is
+	// parked at the end of the stream.
+	holding  bool
+	holdFrom time.Duration
+	pumpEOF  atomic.Bool
+
+	// expired counts parked frames dropped because a later one was due
+	// too (pumpLoop); presented counts frames made current (promoteDue).
+	// HTMLVideoElement.getVideoPlaybackQuality / requestVideoFrameCallback
+	// read them through FrameStats.
+	expired   atomic.Uint64
+	presented atomic.Uint64
 
 	scrub ScrubDecoder // lazy
+
+	// Idle suspend (video_view_idle.go); guarded by mu.
+	idleTimer    *time.Timer
+	idleGen      uint64
+	suspendCount int // for tests
 
 	onReady      func()
 	onTimeUpdate func(time.Duration)
@@ -155,6 +189,7 @@ func NewVideoView() *VideoView {
 	}
 	v.pumpReady = sync.NewCond(&v.pumpMu)
 	v.pumpWake = make(chan struct{}, 1)
+	v.presentWake = make(chan struct{}, 1)
 	v.SetSelf(v)
 	return v
 }
@@ -185,6 +220,7 @@ func (v *VideoView) drainPumpFrame() {
 // will see the new gen and discard before parking).
 func (v *VideoView) invalidatePump() {
 	v.seekGen.Add(1)
+	v.pumpEOF.Store(false)
 	// Wake a pump parked at end of stream: the seek that follows may have
 	// restarted the decoder (see pumpLoop).
 	select {
@@ -243,6 +279,17 @@ func (v *VideoView) Open(path string) error {
 		v.fail(err)
 		return err
 	}
+	return v.OpenSource(src)
+}
+
+// OpenSource installs an already-open Source (from OpenStream) in place
+// of any previous one, exactly like Open does for a path. The view takes
+// ownership of src: it is closed on error, on the next Open and on
+// Destroy. Returns ErrNoTrack (closing src) when it has no video.
+func (v *VideoView) OpenSource(src Source) error {
+	if src == nil {
+		return ErrNoTrack
+	}
 	if src.VideoTrack() == nil {
 		_ = src.Close()
 		return ErrNoTrack
@@ -290,6 +337,7 @@ func (v *VideoView) Open(path string) error {
 		v.clock = newWallClock()
 	}
 	v.clock.SetRate(v.rate)
+	v.syncIdleLocked()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	v.pumpCancel = cancel
@@ -339,6 +387,7 @@ func (v *VideoView) Open(path string) error {
 // StateError (only Open leaves that state). Decoder is always running
 // ahead; only the clock pauses.
 func (v *VideoView) Play() error {
+	ready := v.videoReady()
 	v.mu.Lock()
 	if v.destroyed {
 		v.mu.Unlock()
@@ -374,7 +423,8 @@ func (v *VideoView) Play() error {
 	}
 	v.resumeSeek = false
 	v.state = StatePlaying
-	v.clock.Play()
+	v.startClockLocked(ready && !doSeek)
+	v.syncIdleLocked()
 	v.mu.Unlock()
 	if doSeek && src != nil {
 		_ = v.seekAndInvalidate(src, seekAt)
@@ -395,7 +445,9 @@ func (v *VideoView) Pause() error {
 		return ErrNoTrack
 	}
 	v.state = StatePaused
+	v.holding = false
 	v.clock.Pause()
+	v.syncIdleLocked()
 	v.mu.Unlock()
 	return nil
 }
@@ -419,12 +471,14 @@ func (v *VideoView) Stop() error {
 	src := v.src
 	v.state = StatePaused
 	v.clock.SeekTo(0)
+	v.holding = false
 	v.clock.Pause()
 	v.resumeSeek = false
 	if v.currentFrame != nil {
 		v.currentFrame.Release()
 		v.currentFrame = nil
 	}
+	v.syncIdleLocked()
 	v.mu.Unlock()
 	return v.seekAndInvalidate(src, 0)
 }
@@ -448,8 +502,8 @@ func (v *VideoView) SeekTo(t time.Duration) error {
 	if t < 0 {
 		t = 0
 	}
-	if v.track != nil && t > v.track.Duration && v.track.Duration > 0 {
-		t = v.track.Duration
+	if d := trackDuration(v.src, v.track); d > 0 && t > d {
+		t = d
 	}
 	src := v.src
 	v.resumeSeek = false
@@ -463,6 +517,12 @@ func (v *VideoView) SeekTo(t time.Duration) error {
 		v.currentFrame = nil
 	}
 	v.clock.SeekTo(t)
+	if v.state == StatePlaying {
+		// Chromium prerolls after a seek: time stands still until the
+		// renderers have data at the new position.
+		v.startClockLocked(false)
+	}
+	v.syncIdleLocked()
 	v.mu.Unlock()
 	return v.seekAndInvalidate(src, t)
 }
@@ -475,7 +535,25 @@ func (v *VideoView) Duration() time.Duration {
 	if v.track == nil {
 		return 0
 	}
-	return v.track.Duration
+	return trackDuration(v.src, v.track)
+}
+
+// liveDuration is implemented by sources whose length changes while they
+// play (Media Source Extensions: the page sets it, live streams grow).
+type liveDuration interface {
+	CurrentDuration() time.Duration
+}
+
+// trackDuration is the playable length: the source's live duration when
+// it has one, else the track's.
+func trackDuration(src Source, track *VideoTrackInfo) time.Duration {
+	if ld, ok := src.(liveDuration); ok {
+		return ld.CurrentDuration()
+	}
+	if track == nil {
+		return 0
+	}
+	return track.Duration
 }
 
 // Position returns the current playback position from the clock.
@@ -611,6 +689,7 @@ func (v *VideoView) step(direction int) error {
 	// Pause first — frame-step semantics are explicit single-shot.
 	v.state = StatePaused
 	v.clock.Pause()
+	v.syncIdleLocked()
 	v.mu.Unlock()
 
 	if track == nil {
@@ -625,8 +704,8 @@ func (v *VideoView) step(direction int) error {
 	if target < 0 {
 		target = 0
 	}
-	if track.Duration > 0 && target > track.Duration {
-		target = track.Duration
+	if d := trackDuration(v.src, track); d > 0 && target > d {
+		target = d
 	}
 	frame, err := v.DecodeFrameAt(target)
 	if err != nil {
@@ -759,6 +838,7 @@ func (v *VideoView) OnError(fn func(error)) {
 func (v *VideoView) Destroy() {
 	v.mu.Lock()
 	v.destroyed = true
+	v.syncIdleLocked()
 	src := v.src
 	cancel := v.pumpCancel
 	done := v.pumpDone
@@ -806,6 +886,7 @@ func (v *VideoView) Destroy() {
 			v.retained = false
 		})
 	}
+	v.endRemote()
 }
 
 // pumpLoop runs in the background, repeatedly calling NextVideoFrame
@@ -830,7 +911,12 @@ func (v *VideoView) Destroy() {
 // discarded. Callers (SeekTo / Stop / loop-restart) bump seekGen via
 // invalidatePump before calling src.SeekVideo.
 func (v *VideoView) pumpLoop(ctx context.Context, src Source, done chan struct{}) {
-	defer close(done)
+	presented := make(chan struct{})
+	go v.presentLoop(ctx, presented)
+	defer func() {
+		<-presented
+		close(done)
+	}()
 
 	for {
 		gen := v.seekGen.Load()
@@ -847,13 +933,21 @@ func (v *VideoView) pumpLoop(ctx context.Context, src Source, done chan struct{}
 				// goroutine. Parking here also closes the race between
 				// "EOF decided" and "seek happened" that a restart-on-seek
 				// scheme has.
-				vvDebugf("pumpLoop parked at EOF")
+				vvDebugf("view %p: pumpLoop parked at EOF", v)
+				v.pumpEOF.Store(true)
+				v.signalPresent()
+				reopened, stopWait := v.waitReopen(ctx, src)
 				select {
 				case <-ctx.Done():
+					stopWait()
 					return
 				case <-v.pumpWake:
-					continue
+				case <-reopened:
+					vvDebugf("view %p: stream reopened", v)
 				}
+				stopWait()
+				v.pumpEOF.Store(false)
+				continue
 			}
 			vvDebugf("pumpLoop error: %v", err)
 			v.failFromPump(ctx, err)
@@ -864,6 +958,25 @@ func (v *VideoView) pumpLoop(ctx context.Context, src Source, done chan struct{}
 		}
 		v.pumpMu.Lock()
 		for v.pumpFrame != nil && ctx.Err() == nil {
+			// pumpMu then mu is the allowed order (see pumpMu).
+			playing, clock := v.playingClock()
+			// Expire the parked frame when the new one is due too: the
+			// clock is past both, so the parked one would only ever be
+			// shown late (Chromium's VideoRendererAlgorithm::
+			// RemoveExpiredFrames keeps the last due frame and drops the
+			// ones before it). Without this a decoder that fell behind —
+			// the page thread busy for seconds while the audio clock ran
+			// on — replayed every late frame, one per Tick, and the
+			// picture trailed the sound until it had caught up.
+			if playing && v.seekGen.Load() == gen {
+				if now := clock.HostTime(); frame.PTS() <= now && v.pumpFrame.PTS() <= now {
+					old := v.pumpFrame
+					v.pumpFrame = nil
+					old.Release()
+					v.expired.Add(1)
+					break
+				}
+			}
 			v.pumpReady.Wait()
 		}
 		if ctx.Err() != nil {
@@ -884,7 +997,99 @@ func (v *VideoView) pumpLoop(ctx context.Context, src Source, done chan struct{}
 		}
 		v.pumpFrame = frame
 		v.pumpMu.Unlock()
+		v.signalPresent()
 	}
+}
+
+// reopenableSource is a Source whose end can be undone: MSE, where an
+// append after endOfStream reopens the stream.
+type reopenableSource interface {
+	WaitVideoReopen(ctx context.Context) bool
+}
+
+// waitReopen returns a channel closed when src reopens after its end, and
+// a func that stops waiting. A source that cannot reopen never closes it.
+func (v *VideoView) waitReopen(ctx context.Context, src Source) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	rs, ok := src.(reopenableSource)
+	if !ok {
+		return ch, func() {}
+	}
+	wctx, cancel := context.WithCancel(ctx)
+	go func() {
+		if rs.WaitVideoReopen(wctx) {
+			close(ch)
+		}
+	}()
+	return ch, cancel
+}
+
+// signalPresent wakes presentLoop.
+func (v *VideoView) signalPresent() {
+	select {
+	case v.presentWake <- struct{}{}:
+	default:
+	}
+}
+
+// FrameStats reports the frames made current so far, the decoded frames
+// dropped unshown because they came due too late, and the media time of
+// the current frame (-1 without one). Any goroutine.
+func (v *VideoView) FrameStats() (presented, dropped uint64, mediaTime time.Duration) {
+	v.mu.Lock()
+	mediaTime = -1
+	if v.currentFrame != nil {
+		mediaTime = v.currentFrame.PTS()
+	}
+	v.mu.Unlock()
+	return v.presented.Load(), v.expired.Load(), mediaTime
+}
+
+// playingClock reports whether the view is playing (and not holding a
+// stepped picture) and its clock. Any goroutine; takes mu.
+func (v *VideoView) playingClock() (bool, Clock) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.state == StatePlaying && !v.resumeSeek, v.clock
+}
+
+// promoteDue makes the parked frame current when it has come due (or
+// unconditionally with showNext) and reports whether it did. Any
+// goroutine: Tick on the UI thread, presentLoop for a remote view.
+func (v *VideoView) promoteDue(clockNow time.Duration, showNext bool) bool {
+	v.pumpMu.Lock()
+	pf := v.pumpFrame
+	if pf == nil || (pf.PTS() > clockNow && !showNext) {
+		if pf != nil && vvSample("not_due", 60) {
+			vvDebugf("not_due pumpPTS=%v clock=%v", pf.PTS(), clockNow)
+		} else if pf == nil && vvSample("starved", 60) {
+			vvDebugf("starved (no pumpFrame) clock=%v", clockNow)
+		}
+		v.pumpMu.Unlock()
+		return false
+	}
+	v.pumpFrame = nil
+	v.pumpReady.Signal()
+	v.pumpMu.Unlock()
+
+	v.presented.Add(1)
+	v.mu.Lock()
+	old := v.currentFrame
+	v.currentFrame = pf
+	v.holdFrom = max(v.holdFrom, pf.PTS())
+	sink := v.frameSink
+	v.mu.Unlock()
+	if old != nil {
+		old.Release()
+	}
+	if sink != nil {
+		pf.Retain()
+		sink(pf)
+	}
+	if vvSample("promote", 30) {
+		vvDebugf("promote pts=%v clock=%v", pf.PTS(), clockNow)
+	}
+	return true
 }
 
 // Tick implements qui.Tickable. Promotes the parked frame into
@@ -899,51 +1104,28 @@ func (v *VideoView) Tick(_ time.Time) qui.Rect {
 	}
 	c := v.clock
 	clockNow := c.HostTime()
-	sink := v.frameSink
 	track := v.track
+	src := v.src
 	loop := v.loop
 	state := v.state
 	endedCB := v.onEnded
 	timeCB := v.onTimeUpdate
 	resumeSeek := v.resumeSeek
+	// A paused view without a picture (after a seek or Stop) shows the
+	// first frame the pump delivers even if its PTS is past the clock:
+	// seekAndInvalidate's second pass may drop the frame at the target,
+	// and the clock does not move until Play, so it would show nothing.
+	showNext := state != StatePlaying && v.currentFrame == nil
 	v.mu.Unlock()
 
 	// Peek the parked frame; promote if due. Held under pumpMu so
 	// pumpLoop doesn't race when refilling the slot. A pending step
 	// (resumeSeek) suppresses promotion: the parked frame comes from the
 	// playback decoder's old position and would replace the stepped picture.
-	promoted := false
-	v.pumpMu.Lock()
-	if pf := v.pumpFrame; pf != nil && !resumeSeek && pf.PTS() <= clockNow {
-		v.pumpFrame = nil
-		v.pumpReady.Signal()
-		v.pumpMu.Unlock()
+	promoted := !resumeSeek && v.promoteDue(clockNow, showNext)
+	v.updateHold()
 
-		v.mu.Lock()
-		old := v.currentFrame
-		v.currentFrame = pf
-		v.mu.Unlock()
-		if old != nil {
-			old.Release()
-		}
-		if sink != nil {
-			pf.Retain()
-			sink(pf)
-		}
-		promoted = true
-		if vvSample("promote", 30) {
-			vvDebugf("promote pts=%v clock=%v", pf.PTS(), clockNow)
-		}
-	} else {
-		if pf := v.pumpFrame; pf != nil && vvSample("not_due", 60) {
-			vvDebugf("not_due pumpPTS=%v clock=%v", pf.PTS(), clockNow)
-		} else if v.pumpFrame == nil && vvSample("starved", 60) {
-			vvDebugf("starved (no pumpFrame) clock=%v", clockNow)
-		}
-		v.pumpMu.Unlock()
-	}
-
-	if state == StatePlaying && track != nil && track.Duration > 0 && clockNow >= track.Duration {
+	if d := trackDuration(src, track); state == StatePlaying && track != nil && d > 0 && clockNow >= d {
 		v.mu.Lock()
 		if loop {
 			v.clock.SeekTo(0)
@@ -959,6 +1141,7 @@ func (v *VideoView) Tick(_ time.Time) qui.Rect {
 		} else {
 			v.state = StateEnded
 			v.clock.Pause()
+			v.syncIdleLocked()
 			v.mu.Unlock()
 		}
 		if endedCB != nil {
@@ -977,7 +1160,11 @@ func (v *VideoView) Tick(_ time.Time) qui.Rect {
 		// (or soon, while the decoder has none ready yet).
 		w := v.Window()
 		if promoted && w != nil {
-			w.RequestGPURedraw()
+			if v.isRemote() {
+				v.submitRemote(w.VideoSubmitter())
+			} else {
+				w.RequestGPURedraw()
+			}
 		}
 		if state == StatePlaying && w != nil {
 			wait := 5 * time.Millisecond
@@ -1055,17 +1242,33 @@ func (v *VideoView) HitTest(p qui.Point) qui.Widget {
 	return nil
 }
 
+// SetTransparentBackground leaves the letterbox (and the whole rect before
+// the first frame) unpainted, so what is behind the view shows — an HTML
+// <video>, which paints only its picture.
+func (v *VideoView) SetTransparentBackground(on bool) {
+	if v.transparent != on {
+		v.transparent = on
+		v.Invalidate()
+	}
+}
+
 // Draw paints the letterbox background and registers the retained
 // compositor draw showing the current frame. Without a GPU-presenting
 // canvas (tests, CPU presentation) only the background is painted.
 func (v *VideoView) Draw(canvas qui.Canvas) {
-	rc, ok := canvas.(qui.RetainedCompositorCanvas)
+	queue, ok := retainedQueue(canvas)
 	if !ok {
+		if vc, isVideo := canvas.(qui.VideoSurfaceCanvas); isVideo {
+			if sub := v.Window().VideoSubmitter(); sub != nil {
+				v.drawRemote(canvas, vc, sub)
+				return
+			}
+		}
 		if vvSample("draw_nogpu", 60) {
 			vvDebugf("Draw: canvas has no compositor (CPU presentation)")
 		}
 		bg := v.Style().Background
-		if bg == (qui.Color{}) {
+		if bg == (qui.Color{}) && !v.transparent {
 			bg = qui.Color{R: 0.10, G: 0.10, B: 0.12, A: 1}
 		}
 		canvas.FillRect(v.Bounds(), bg)
@@ -1092,7 +1295,7 @@ func (v *VideoView) Draw(canvas qui.Canvas) {
 	// the whole rect, but bg keeps a clean border when the frame hasn't
 	// arrived yet.
 	bg := v.Style().Background
-	if bg == (qui.Color{}) {
+	if bg == (qui.Color{}) && !v.transparent {
 		bg = qui.Color{R: 0, G: 0, B: 0, A: 1}
 	}
 	canvas.FillRect(bounds, bg)
@@ -1111,16 +1314,19 @@ func (v *VideoView) Draw(canvas qui.Canvas) {
 	}
 	canvas.ClearRect(bounds)
 	m := canvas.CurrentMatrix()
-	v.drawSrc, v.physDst = src, m.TransformRect(dst)
-	rc.QueueRetainedDraw(v, m.TransformRect(bounds), v.composite)
+	// The geometry is captured: on a page thread the draw runs on the
+	// host's threads while this one goes on (CrossThreadRetainedCanvas).
+	pdst := m.TransformRect(dst)
+	queue(v, m.TransformRect(bounds), func(c qui.Compositor) { v.composite(c, src, pdst) })
 	v.retained = true
+	v.drawWin.Store(v.Window())
 }
 
 // composite is the retained draw: it shows whatever frame is current when
 // the window's frame is produced, so a RequestGPURedraw picks up a new one.
-func (v *VideoView) composite(c qui.Compositor) {
+func (v *VideoView) composite(c qui.Compositor, src, dst qui.Rect) {
 	v.mu.Lock()
-	frame, src, dst := v.currentFrame, v.drawSrc, v.physDst
+	frame := v.currentFrame
 	// Hold a reference across the draw: Destroy / SeekTo may release the
 	// current frame from another goroutine while it is being uploaded.
 	if frame != nil {
@@ -1226,6 +1432,7 @@ func (v *VideoView) setFailed(err error) func(error) {
 	v.state = StateError
 	v.lastErr = err
 	v.resumeSeek = false
+	v.holding = false
 	if v.clock != nil {
 		v.clock.Pause()
 	}

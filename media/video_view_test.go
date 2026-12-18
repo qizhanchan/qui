@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/qizhanchan/qui"
 )
@@ -41,14 +42,24 @@ type fakeFrame struct {
 	pts  time.Duration
 	w, h int
 	refs atomic.Int32
+	yuv  bool // Composite hands over 4:2:0 planes (a remote view's submit)
 }
 
-func (f *fakeFrame) PTS() time.Duration                                     { return f.pts }
-func (f *fakeFrame) Width() int                                             { return f.w }
-func (f *fakeFrame) Height() int                                            { return f.h }
-func (f *fakeFrame) Composite(qui.Compositor, any, qui.Rect, qui.Rect) bool { return true }
-func (f *fakeFrame) Retain()                                                { f.refs.Add(1) }
-func (f *fakeFrame) Release()                                               { f.refs.Add(-1) }
+func (f *fakeFrame) PTS() time.Duration { return f.pts }
+func (f *fakeFrame) Width() int         { return f.w }
+func (f *fakeFrame) Height() int        { return f.h }
+func (f *fakeFrame) Composite(c qui.Compositor, key any, src, dst qui.Rect) bool {
+	if f.yuv {
+		px := make([]byte, f.w*f.h)
+		p := unsafe.Pointer(&px[0])
+		y := qui.YUVPlane{Pix: p, W: f.w, H: f.h, Stride: f.w}
+		uv := qui.YUVPlane{Pix: p, W: f.w / 2, H: f.h / 2, Stride: f.w / 2}
+		return c.DrawYUV420(key, uint64(f.pts), [3]qui.YUVPlane{y, uv, uv}, [9]float32{}, [3]float32{}, [3]float32{}, src, dst)
+	}
+	return true
+}
+func (f *fakeFrame) Retain()  { f.refs.Add(1) }
+func (f *fakeFrame) Release() { f.refs.Add(-1) }
 
 type fakeSource struct {
 	track  *VideoTrackInfo
@@ -56,6 +67,8 @@ type fakeSource struct {
 	pos    time.Duration // next PTS to emit
 	step   time.Duration // PTS increment per frame
 	end    time.Duration // emit io.EOF once pos > end
+	yuv    bool          // frames carry planes (fakeFrame.yuv)
+	gate   chan struct{} // when set, no frame before it is closed
 	closed atomic.Bool
 
 	// Observability for lifecycle tests (VideoView re-Open / frame step).
@@ -88,6 +101,16 @@ func (s *fakeSource) NextVideoFrame(ctx context.Context) (VideoFrame, error) {
 		return nil, io.EOF
 	}
 	s.mu.Lock()
+	gate := s.gate
+	s.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	s.mu.Lock()
 	pos := s.pos
 	s.pos += s.step
 	s.mu.Unlock()
@@ -97,7 +120,7 @@ func (s *fakeSource) NextVideoFrame(ctx context.Context) (VideoFrame, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	f := &fakeFrame{pts: pos, w: s.track.Width, h: s.track.Height}
+	f := &fakeFrame{pts: pos, w: s.track.Width, h: s.track.Height, yuv: s.yuv}
 	f.refs.Store(1)
 	return f, nil
 }
@@ -247,7 +270,7 @@ func TestVideoViewPositionFollowsClock(t *testing.T) {
 	if err := v.Open("ignored"); err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	v.Play()
+	playWhenReady(t, v)
 	tick(250 * time.Millisecond)
 	if got := v.Position(); got != 250*time.Millisecond {
 		t.Errorf("Position after 250ms wall = %v, want 250ms", got)
@@ -399,7 +422,7 @@ func TestVideoViewStopRewinds(t *testing.T) {
 	if err := v.Open("ignored"); err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	v.Play()
+	playWhenReady(t, v)
 	tick(200 * time.Millisecond)
 	if got := v.Position(); got != 200*time.Millisecond {
 		t.Errorf("pre-Stop Position = %v, want 200ms", got)
@@ -918,4 +941,167 @@ func TestVideoViewDestroyedIsClosed(t *testing.T) {
 	if got := v.State(); got != StateIdle {
 		t.Errorf("state after Destroy = %v, want StateIdle", got)
 	}
+}
+
+// A decoder that fell behind the clock (the UI thread busy while the audio
+// clock ran on) does not replay its late frames one per Tick: the pump
+// expires a parked frame as soon as a later one is due too, so the first
+// Tick after the stall shows a frame at the clock.
+func TestVideoViewExpiresLateFrames(t *testing.T) {
+	tick := virtualClock(t)
+	restore := swapBackend(t, &fakeBackend{})
+	defer restore()
+
+	v := NewVideoView()
+	defer v.Destroy()
+	if err := v.Open("ignored"); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	playWhenReady(t, v)
+	tick(600 * time.Millisecond) // no Tick: the UI thread is "busy"
+	deadline := time.Now().Add(2 * time.Second)
+	for v.expired.Load() < 30 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if n := v.expired.Load(); n < 30 {
+		t.Fatalf("expired %d frames, want the ~35 late ones", n)
+	}
+	time.Sleep(5 * time.Millisecond)
+	v.Tick(time.Time{})
+	f := v.CurrentFrame()
+	if f == nil {
+		t.Fatal("no frame after the stall")
+	}
+	if pts := f.PTS(); pts < 550*time.Millisecond || pts > 600*time.Millisecond {
+		t.Errorf("first frame after the stall at %v, want the one due at 600ms", pts)
+	}
+}
+
+type countSubmitter struct {
+	mu   sync.Mutex
+	pts  []uint64
+	ends int
+}
+
+func (s *countSubmitter) SubmitVideoFrame(_ uint64, f qui.VideoFrameData) {
+	s.mu.Lock()
+	s.pts = append(s.pts, f.Version)
+	s.mu.Unlock()
+}
+func (s *countSubmitter) EndVideo(uint64) { s.mu.Lock(); s.ends++; s.mu.Unlock() }
+func (s *countSubmitter) count() int      { s.mu.Lock(); defer s.mu.Unlock(); return len(s.pts) }
+
+// A remote view's frames reach its submitter without any Tick: they are
+// presented off the UI thread, as Chromium's VideoFrameSubmitter does.
+func TestVideoViewRemotePresentsWithoutTick(t *testing.T) {
+	tick := virtualClock(t)
+	restore := swapBackend(t, &fakeBackend{makeSource: func() *fakeSource {
+		s := newFakeSource()
+		s.yuv = true
+		return s
+	}})
+	defer restore()
+
+	v := NewVideoView()
+	defer v.Destroy()
+	if err := v.Open("ignored"); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	sub := &countSubmitter{}
+	v.mu.Lock()
+	v.remote, v.remoteSub, v.surfaceID = true, sub, 7
+	v.mu.Unlock()
+	v.Play()
+	deadline := time.Now().Add(2 * time.Second)
+	for sub.count() < 5 && time.Now().Before(deadline) {
+		tick(20 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond)
+	}
+	if n := sub.count(); n < 5 {
+		t.Fatalf("submitted %d frames without a Tick, want >= 5", n)
+	}
+}
+
+// playWhenReady plays once the pump has a frame, so the clock starts at
+// once instead of waiting for video (video_view_hold.go).
+func playWhenReady(t *testing.T, v *VideoView) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !v.videoReady() {
+		if time.Now().After(deadline) {
+			t.Fatal("no video frame")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := v.Play(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Play holds the clock (and so the sound) until the decoder has a frame,
+// and a stall of video longer than videoUnderflowThreshold holds it
+// again: Chromium's RendererImpl waits for every renderer to have data.
+func TestVideoViewClockWaitsForVideo(t *testing.T) {
+	tick := virtualClock(t)
+	gate := make(chan struct{})
+	restore := swapBackend(t, &fakeBackend{makeSource: func() *fakeSource {
+		s := newFakeSource()
+		s.end = 10 * time.Second
+		s.track.Duration = 10 * time.Second
+		s.gate = gate
+		return s
+	}})
+	defer restore()
+
+	v := NewVideoView()
+	defer v.Destroy()
+	if err := v.Open("ignored"); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	v.Play()
+	tick(time.Second)
+	if got := v.Position(); got != 0 {
+		t.Fatalf("clock ran to %v with no video frame", got)
+	}
+	close(gate) // frames flow
+	deadline := time.Now().Add(2 * time.Second)
+	for v.Position() == 0 && time.Now().Before(deadline) {
+		tick(10 * time.Millisecond)
+		time.Sleep(time.Millisecond)
+	}
+	if v.Position() == 0 {
+		t.Fatal("clock never started once video had a frame")
+	}
+}
+
+// Play after an idle suspend seeks the decoder back to the picture; the
+// pump's end of stream from before the suspend does not count as video
+// being ready, so the clock waits for the new frames.
+func TestVideoViewPlayAfterSuspendWaitsForSeek(t *testing.T) {
+	tick := virtualClock(t)
+	gate := make(chan struct{})
+	restore := swapBackend(t, &fakeBackend{})
+	defer restore()
+
+	v := NewVideoView()
+	defer v.Destroy()
+	if err := v.Open("ignored"); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	v.pumpEOF.Store(true) // as if parked at the end before the suspend
+	v.mu.Lock()
+	v.resumeSeek, v.resumePTS = true, 0
+	v.mu.Unlock()
+	fs := v.src.(*fakeSource)
+	fs.mu.Lock()
+	fs.gate = gate // the re-seeked decoder has no frame yet
+	fs.mu.Unlock()
+	v.drainPumpFrame()
+	v.Play()
+	v.updateHold()
+	tick(time.Second)
+	if got := v.Position(); got != 0 {
+		t.Fatalf("clock ran to %v on a stale end of stream", got)
+	}
+	close(gate)
 }
